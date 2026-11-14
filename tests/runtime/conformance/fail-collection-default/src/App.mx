@@ -1,0 +1,16 @@
+export const windowConfig = { title: "fail-collection-default", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <text>fail-collection-default</text>
+    </body>
+  )
+}
+
+function run() {
+  function f(m = new Map()) {
+    return m.size
+  }
+  console.log(f)
+}

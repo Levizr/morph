@@ -1,0 +1,15 @@
+export const windowConfig = { title: "fail-collection-destructure", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <text>fail-collection-destructure</text>
+    </body>
+  )
+}
+
+function run() {
+  const m = new Map()
+  const { size } = m
+  console.log(size)
+}

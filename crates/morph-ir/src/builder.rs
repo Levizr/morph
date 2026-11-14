@@ -200,13 +200,24 @@ impl IRBuilder {
                         continue;
                     }
                     extra_headers.extend(include_lines(&includes));
+                    let collection_ty = collection_const_type(&cst.rhs, &classes);
                     let ty = reactive_const_type(&cst.rhs, ty.as_deref(), &ambient_types)
+                        .or_else(|| collection_ty.clone())
                         .or_else(|| class_instance_type(&cst.rhs));
                     if let Some(ty) = ty {
                         const_types.insert(cst.name.clone(), ty.clone());
                         ambient_types.insert(cst.name.clone(), ty);
                     }
-                    premain.push(format!("auto {} = []() {{ return ({}); }};", cst.name, expr));
+                    if let Some(collection_ty) = collection_ty {
+                        // `m()` must return the same collection every time;
+                        // a fresh value per call would drop every mutation.
+                        premain.push(format!(
+                            "auto {} = []() -> {}& {{ static {} value = ({}); return value; }};",
+                            cst.name, collection_ty, collection_ty, expr
+                        ));
+                    } else {
+                        premain.push(format!("auto {} = []() {{ return ({}); }};", cst.name, expr));
+                    }
                     ambient_vars.insert(cst.name.clone(), format!("{}()", cst.name));
                     reactive_consts.push(cst.name.clone());
                 }
@@ -1208,7 +1219,9 @@ impl IRBuilder {
             // Seed the wrapper's C++ type so member access at use sites
             // picks brackets for JsObject/JsValue (`user["name"]`), dot
             // for native vectors/strings, and `?.` keeps the same shape.
+            let collection_ty = collection_const_type(&cst.rhs, &local_frame.classes);
             let ty = reactive_const_type(&cst.rhs, out.ty.as_deref(), &local_frame.types)
+                .or_else(|| collection_ty.clone())
                 .or_else(|| class_instance_type(&cst.rhs));
             if let Some(ty) = ty {
                 frame.types.insert(cst.name.clone(), ty.clone());
@@ -1226,7 +1239,15 @@ impl IRBuilder {
                 frame.vars.insert(mangled, expr.to_string());
                 continue;
             }
-            ctx.premain.push(format!("auto {mangled} = []() {{ return ({expr}); }};"));
+            if let Some(collection_ty) = collection_ty {
+                // Collections keep one identity across every read; the
+                // usual fresh-value lambda would drop mutations.
+                ctx.premain.push(format!(
+                    "auto {mangled} = []() -> {collection_ty}& {{ static {collection_ty} value = ({expr}); return value; }};"
+                ));
+            } else {
+                ctx.premain.push(format!("auto {mangled} = []() {{ return ({expr}); }};"));
+            }
             if !ctx.const_names.contains(&mangled) {
                 ctx.const_names.push(mangled);
             }
@@ -4356,10 +4377,27 @@ fn normalize_object_members(src: &str, types: &HashMap<String, String>) -> Strin
             }
             let word = &src[start..j];
             let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+            let ty = types.get(word);
             let is_object = !preceded_by_dot
-                && types.get(word).is_some_and(|ty| {
+                && ty.is_some_and(|ty| {
                     matches!(ty.as_str(), "JsObject" | "JsValue" | "JsLateValue")
                 });
+            let is_collection = !preceded_by_dot
+                && ty.is_some_and(|ty| matches!(ty.as_str(), "morph::Map" | "morph::Set"));
+            if is_collection {
+                // Emit-time translation loses the module-global type map;
+                // `.size` is a property in JS but a method in the runtime.
+                out.push_str(word);
+                i = j;
+                if src[i..].starts_with(".size")
+                    && !src[i + 5..].starts_with('(')
+                    && !src[i + 5..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+                {
+                    out.push_str(".size()");
+                    i += 5;
+                }
+                continue;
+            }
             if is_object {
                 out.push_str(word);
                 i = j;
@@ -4438,6 +4476,23 @@ fn class_instance_type(rhs: &str) -> Option<String> {
         None
     } else {
         Some(format!("std::shared_ptr<{name}>"))
+    }
+}
+
+/// C++ type for `new Map(...)` / `new Set(...)` when the constructor name
+/// is not a user-declared class. Collections must keep a single identity
+/// across reads, so their consts lower to a static-returning lambda.
+fn collection_const_type(rhs: &str, classes: &morpher::ClassMetadata) -> Option<String> {
+    let rest = rhs.trim_start().strip_prefix("new ")?;
+    let name: String =
+        rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
+    if name.is_empty() || classes.names.contains(&name) {
+        return None;
+    }
+    match name.as_str() {
+        "Map" => Some("morph::Map".to_string()),
+        "Set" => Some("morph::Set".to_string()),
+        _ => None,
     }
 }
 

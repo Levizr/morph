@@ -50,6 +50,18 @@ CASES = {}
 EXPECTED_REJECTIONS = {
     "array_sort": {"mx-js-method"},
     "class_expr_const": {"mx-js-syntax"},
+    "collection_annotation": {"mx-js-syntax"},
+    "collection_condition": {"mx-js-syntax"},
+    "collection_copy": {"mx-js-syntax"},
+    "collection_destructure": {"mx-js-syntax"},
+    "collection_export": {"mx-js-syntax"},
+    "collection_field": {"mx-js-syntax"},
+    "collection_foreach": {"mx-js-syntax"},
+    "collection_member": {"mx-js-member"},
+    "collection_method": {"mx-js-syntax"},
+    "collection_mutate": {"mx-js-syntax"},
+    "collection_op": {"mx-js-op"},
+    "collection_value": {"mx-js-syntax"},
     "cpp_keyword_fn": {"mx-js-syntax"},
     "cpp_keyword_name": {"mx-js-syntax"},
     "delete_op": {"mx-js-op"},
@@ -900,6 +912,160 @@ case(
       const re = /a/
       const m = re.exec("a")
       console.log(m)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "collection_subset",
+    """
+    export default function App() {
+      const m = new Map([["a", 1], ["b", 2]])
+      m.set("c", 3)
+      const s = new Set([1, 2, 2])
+      s.add(3)
+      const keys = m.keys()
+      const total = m.size + s.size + keys.length
+      for (const [k, v] of m) {
+        console.log(k, v)
+      }
+      m.forEach((value, key) => console.log(key, value))
+      return (<body><text>{total}</text></body>)
+    }
+    """,
+)
+case(
+    "collection_module",
+    """
+    const registry = new Map()
+    registry.set("a", 1)
+    const seen = new Set([1, 2])
+    export default function App() {
+      registry.set("b", 2)
+      seen.add(3)
+      return (<body><text>{registry.size} {seen.size}</text></body>)
+    }
+    """,
+)
+case(
+    "collection_annotation",
+    """
+    export default function App() {
+      const m: Map<string, number> = new Map()
+      return (<body><text>{m.size}</text></body>)
+    }
+    """,
+)
+case(
+    "collection_condition",
+    """
+    export default function App() {
+      const m = new Map()
+      if (m) {
+        console.log(1)
+      }
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "collection_copy",
+    """
+    export default function App() {
+      const a = new Map()
+      const b = new Map(a)
+      return (<body><text>{b.size}</text></body>)
+    }
+    """,
+)
+case(
+    "collection_destructure",
+    """
+    export default function App() {
+      const m = new Map()
+      const { size } = m
+      return (<body><text>{size}</text></body>)
+    }
+    """,
+)
+case(
+    "collection_export",
+    """
+    export const m = new Map()
+    export default function App() {
+      return (<body><text>{m.size}</text></body>)
+    }
+    """,
+)
+case(
+    "collection_field",
+    """
+    class Store {
+      m = new Map()
+    }
+    export default function App() {
+      const store = new Store()
+      return (<body><text>{store.m.size}</text></body>)
+    }
+    """,
+)
+case(
+    "collection_foreach",
+    """
+    export default function App() {
+      const m = new Map()
+      m.forEach((v, k, extra) => console.log(v, k, extra))
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "collection_member",
+    """
+    export default function App() {
+      const f = Map
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "collection_method",
+    """
+    export default function App() {
+      const m = new Map()
+      m.foo()
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "collection_mutate",
+    """
+    export default function App() {
+      const m = new Map([["a", 1], ["b", 2]])
+      for (const [k, v] of m) {
+        m.delete(k)
+        console.log(k, v)
+      }
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "collection_op",
+    """
+    export default function App() {
+      const m = new Map()
+      m += 1
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "collection_value",
+    """
+    export default function App() {
+      console.log(new Map())
       return (<body><text>x</text></body>)
     }
     """,

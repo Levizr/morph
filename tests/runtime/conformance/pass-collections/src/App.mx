@@ -1,0 +1,105 @@
+export const windowConfig = { title: "pass-collections", width: 800, height: 600 }
+
+// Part 4C: native Map/Set. Module-scope collections keep one identity for
+// the whole process; component-level consts lower to static-returning
+// lambdas for the same reason. The runtime test runs headlessly via
+// `--morph-self-test`; module initializers execute first.
+const moduleMap = new Map()
+moduleMap.set("a", 1)
+moduleMap.set("b", 2)
+const moduleSet = new Set([1, 2, 2, 3])
+
+export default function App() {
+  return (
+    <body>
+      <text>pass-collections</text>
+    </body>
+  )
+}
+
+function Panel() {
+  const counts = new Map([["a", 1]])
+  const seen = new Set([1, 2])
+  const bump = () => {
+    counts.set("a", 2)
+    seen.add(3)
+    console.log("component", counts.size, seen.size, counts.get("a"))
+  }
+  return (
+    <body>
+      <text>{counts.size}</text>
+      <button onClick={bump}>bump</button>
+    </body>
+  )
+}
+
+function run() {
+  const m = new Map()
+  m.set("a", 1)
+  m.set("b", 2)
+  console.log("size", m.size, m.get("a"), m.has("b"), m.get("z") === undefined)
+  const firstDelete = m.delete("a")
+  console.log("delete", firstDelete, m.size, m.has("a"), m.delete("a"))
+
+  m.clear()
+  console.log("clear", m.size)
+
+  // SameValueZero: NaN keys match; object keys match by identity.
+  const nan = new Map()
+  nan.set(NaN, "nan")
+  console.log("nan", nan.has(NaN), nan.get(NaN))
+  const objKey = { id: 1 }
+  nan.set(objKey, "obj")
+  console.log("object-key", nan.get(objKey), nan.get({ id: 1 }) === undefined)
+
+  const s = new Set()
+  s.add(1)
+  s.add(2)
+  s.add(2)
+  console.log("set", s.size, s.has(2), s.has(9))
+  const setDeleted = s.delete(1)
+  console.log("set-delete", setDeleted, s.size, s.has(1))
+  s.clear()
+  console.log("set-clear", s.size)
+
+  const entries = new Map([
+    ["x", 10],
+    ["y", 20],
+  ])
+  console.log("entries", entries.size, entries.get("y"))
+
+  for (const [k, v] of entries) {
+    console.log("pair", k, v)
+  }
+  for (const k of entries.keys()) {
+    console.log("key", k)
+  }
+  for (const v of entries.values()) {
+    console.log("value", v)
+  }
+  for (const v of new Set([4, 5])) {
+    console.log("set-item", v)
+  }
+
+  entries.forEach((value, mapKey) => console.log("each", mapKey, value))
+  entries.forEach((value) => console.log("each-value", value))
+  entries.forEach(() => console.log("each-none"))
+
+  const alias = entries
+  alias.set("z", 30)
+  console.log("alias", alias.size, entries.get("z"))
+
+  const pair = entries.entries()[0]
+  console.log("entry-pair", pair[0], pair[1], entries.keys().length)
+
+  let current = new Map()
+  current.set("k", 1)
+  current = new Map([["k", 2]])
+  console.log("reassign", current.get("k"))
+
+  const aliasedSet = moduleSet
+  aliasedSet.add(4)
+  console.log("module", moduleMap.size, moduleMap.get("b"), moduleSet.size, moduleSet.has(3))
+}
+
+run()

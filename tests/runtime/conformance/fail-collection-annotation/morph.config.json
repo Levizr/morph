@@ -1,0 +1,11 @@
+{
+  "name": "fail-collection-annotation",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-collection-annotation"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

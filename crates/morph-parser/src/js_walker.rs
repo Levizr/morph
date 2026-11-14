@@ -2185,16 +2185,39 @@ fn declarator_is_late(
 /// C++ type for an unannotated top-level initializer that is always a JS
 /// dynamic value. Only unambiguous shapes are seeded: a wrong global type
 /// would change member-access and operand lowering at every use site.
-fn top_level_var_type(decl: &VariableDeclarator<'_>) -> Option<&'static str> {
+fn top_level_var_type(
+    decl: &VariableDeclarator<'_>,
+    known_classes: &[ClassDecl],
+) -> Option<&'static str> {
     if decl.type_annotation.is_some() {
         return None;
     }
-    top_level_dynamic_type(decl.init.as_ref()?)
+    top_level_dynamic_type(decl.init.as_ref()?, known_classes)
 }
 
-fn top_level_dynamic_type(expr: &Expression<'_>) -> Option<&'static str> {
+fn top_level_dynamic_type(
+    expr: &Expression<'_>,
+    known_classes: &[ClassDecl],
+) -> Option<&'static str> {
     match expr {
         Expression::ObjectExpression(_) => Some("JsObject"),
+        // Native collections keep their C++ type at every use site so
+        // `.get`/`.set`/`.size` and `for...of` lower correctly. A class
+        // declared earlier in the module shadows the builtin.
+        Expression::NewExpression(n) => {
+            let Expression::Identifier(id) = &n.callee else {
+                return None;
+            };
+            let name = id.name.as_str();
+            if known_classes.iter().any(|c| c.name == name) {
+                return None;
+            }
+            match name {
+                "Map" => Some("morph::Map"),
+                "Set" => Some("morph::Set"),
+                _ => None,
+            }
+        }
         Expression::CallExpression(call) => match &call.callee {
             Expression::StaticMemberExpression(member)
                 if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "JSON")
@@ -2204,11 +2227,15 @@ fn top_level_dynamic_type(expr: &Expression<'_>) -> Option<&'static str> {
             }
             _ => None,
         },
-        Expression::ParenthesizedExpression(p) => top_level_dynamic_type(&p.expression),
-        Expression::TSAsExpression(e) => top_level_dynamic_type(&e.expression),
-        Expression::TSSatisfiesExpression(e) => top_level_dynamic_type(&e.expression),
-        Expression::TSTypeAssertion(e) => top_level_dynamic_type(&e.expression),
-        Expression::TSNonNullExpression(e) => top_level_dynamic_type(&e.expression),
+        Expression::ParenthesizedExpression(p) => {
+            top_level_dynamic_type(&p.expression, known_classes)
+        }
+        Expression::TSAsExpression(e) => top_level_dynamic_type(&e.expression, known_classes),
+        Expression::TSSatisfiesExpression(e) => {
+            top_level_dynamic_type(&e.expression, known_classes)
+        }
+        Expression::TSTypeAssertion(e) => top_level_dynamic_type(&e.expression, known_classes),
+        Expression::TSNonNullExpression(e) => top_level_dynamic_type(&e.expression, known_classes),
         _ => None,
     }
 }
@@ -2444,7 +2471,9 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                                     self.exported_vars
                                         .push(ExportedVar { name, source: String::new() });
                                 } else {
-                                    if let Some(ty) = top_level_var_type(decl) {
+                                    if let Some(ty) =
+                                        top_level_var_type(decl, &self.class_declarations)
+                                    {
                                         self.global_var_types.insert(name.clone(), ty.to_string());
                                     }
                                     self.exported_vars.push(ExportedVar { name, source: src });
@@ -2464,7 +2493,9 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                             self.try_extract_declarator_component(decl, true, false);
                             if self.components.len() == before {
                                 if let Some(name) = binding_ident_name(&decl.id) {
-                                    if let Some(ty) = top_level_var_type(decl) {
+                                    if let Some(ty) =
+                                        top_level_var_type(decl, &self.class_declarations)
+                                    {
                                         self.global_var_types.insert(name.clone(), ty.to_string());
                                     }
                                     self.exported_vars
@@ -2672,7 +2703,9 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                                 self.module_statement_spans.push((d.span.start as usize, src));
                             } else {
                                 if let Some(name) = binding_ident_name(&d.id) {
-                                    if let Some(ty) = top_level_var_type(d) {
+                                    if let Some(ty) =
+                                        top_level_var_type(d, &self.class_declarations)
+                                    {
                                         self.global_var_types.insert(name, ty.to_string());
                                     }
                                 }
@@ -2682,7 +2715,7 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                     } else {
                         for d in &vd.declarations {
                             if let Some(name) = binding_ident_name(&d.id) {
-                                if let Some(ty) = top_level_var_type(d) {
+                                if let Some(ty) = top_level_var_type(d, &self.class_declarations) {
                                     self.global_var_types.insert(name.clone(), ty.to_string());
                                 }
                                 self.global_var_names.push(name);

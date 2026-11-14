@@ -156,6 +156,9 @@ pub struct EscapeAnalyzer {
     var_infos: HashMap<String, VarInfo>,
     async_functions: HashSet<String>,
     closure_vars: HashMap<String, HashSet<String>>,
+    /// Locals bound to `new Map(...)`/`new Set(...)` (and their aliases).
+    /// Their `forEach`/iteration methods must not widen them to `JsArray`.
+    collections: HashSet<String>,
     current_function: Option<String>,
     current_scope_depth: usize,
     global_vars: HashSet<String>,
@@ -262,6 +265,7 @@ impl EscapeAnalyzer {
             var_infos: HashMap::new(),
             async_functions: HashSet::new(),
             closure_vars: HashMap::new(),
+            collections: HashSet::new(),
             current_function: None,
             current_scope_depth: 0,
             global_vars: HashSet::new(),
@@ -1044,7 +1048,26 @@ impl EscapeAnalyzer {
     ///
     /// Integer ranges adopt eagerly: `let b = a` copies `a`'s current value,
     /// so a proven range transfers soundly. Later mutations fold on top.
+    fn is_collection_new(expr: &Expression) -> bool {
+        let Expression::NewExpression(n) = expr else {
+            return false;
+        };
+        let Expression::Identifier(id) = &n.callee else {
+            return false;
+        };
+        matches!(id.name.as_str(), "Map" | "Set")
+    }
+
     fn track_variable_init(&mut self, name: &str, init: &Expression) {
+        // Collection locals (and aliases) must not widen to `JsArray` when
+        // they call `forEach` or other names shared with Array.prototype.
+        if Self::is_collection_new(init) {
+            self.collections.insert(name.to_string());
+        } else if let Expression::Identifier(id) = init
+            && self.collections.contains(id.name.as_str())
+        {
+            self.collections.insert(name.to_string());
+        }
         let init_class = self.infer_expression_class(init);
         let int_value = Self::int_literal_value(init);
         let dynamic = self.is_dynamic_source(init);
@@ -1489,6 +1512,7 @@ impl EscapeAnalyzer {
                         | "flat"
                         | "flatMap"
                 ) && self.infer_expression_class(&m.object) != OperandClass::Text
+                    && !self.collections.contains(&obj_name)
                 {
                     self.widens.insert(obj_name.clone(), WidenedType::ToJsArray);
                 }
@@ -1503,6 +1527,7 @@ impl EscapeAnalyzer {
                 let obj_name = obj.name.to_string();
                 if m.property.name.as_str() == "length"
                     && self.infer_expression_class(&m.object) != OperandClass::Text
+                    && !self.collections.contains(&obj_name)
                 {
                     self.widens.insert(obj_name, WidenedType::ToJsArray);
                 }

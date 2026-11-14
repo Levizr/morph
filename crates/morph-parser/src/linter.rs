@@ -328,6 +328,10 @@ struct JsMemberVisitor {
     // the bare loop must not flag the callee itself. `new` forms are
     // never recorded, so they keep erroring.
     allowed_calls: HashSet<u32>,
+    // `new Map(...)` / `new Set(...)` callee spans. The dedicated
+    // collection pass owns their shape/position diagnostics; this visitor
+    // only keeps the bare-root rejection quiet for them.
+    allowed_new_callees: HashSet<u32>,
     // Supported `Promise.<static>(...)` call spans. The dedicated Promise
     // pass owns their shape/position diagnostics; this visitor only keeps
     // the generic `Promise.<member>` rejection quiet for them.
@@ -452,6 +456,12 @@ impl<'a> Visit<'a> for JsMemberVisitor {
         }
     }
     fn visit_new_expression(&mut self, e: &NewExpression<'a>) {
+        if let Expression::Identifier(id) = &e.callee {
+            let name = id.name.as_str();
+            if (name == "Map" || name == "Set") && self.unresolved.contains(&id.span.start) {
+                self.allowed_new_callees.insert(id.span.start);
+            }
+        }
         if let Some(me) = e.callee.as_member_expression() {
             let root = match me {
                 MemberExpression::StaticMemberExpression(s) => direct_member_root(&s.object),
@@ -523,6 +533,7 @@ fn check_js_members(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
         unresolved,
         members: Vec::new(),
         allowed_calls: HashSet::new(),
+        allowed_new_callees: HashSet::new(),
         allowed_promise_calls: promise_calls,
         out: Vec::new(),
     };
@@ -571,6 +582,10 @@ fn check_js_members(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
         // the callee span is recorded by the visitor, not an error.
         for span in spans {
             if CONVERSION_CALLS.contains(&name) && visitor.allowed_calls.contains(&span.start) {
+                continue;
+            }
+            if (name == "Map" || name == "Set") && visitor.allowed_new_callees.contains(&span.start)
+            {
                 continue;
             }
             if skip.intrinsics.contains(&span.start) {
@@ -5502,6 +5517,981 @@ fn check_regexp_usage(
     out
 }
 
+/// `mx-js-syntax`: the native `Map`/`Set` subset. Collections may only be
+/// created from array literals, aliased/reassigned to same-kind bindings,
+/// used through the supported methods, read via `.size`, iterated with
+/// `for...of`, or consumed by an inline `forEach` callback. Every generic
+/// sink (calls, returns, templates, JSX, arrays/objects, operators,
+/// exports, annotations, fields, params) is rejected rather than emitting
+/// a value the runtime cannot represent.
+fn check_collection_usage(
+    program: &Program,
+    content: &str,
+    file_path: &str,
+    offsets: &[usize],
+) -> Vec<LintError> {
+    // ---- shared helpers -------------------------------------------------
+    fn span_text<'s>(content: &'s str, start: u32, end: u32) -> &'s str {
+        content.get(start as usize..end as usize).unwrap_or("").trim()
+    }
+    fn mentions_collection(text: &str) -> bool {
+        text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+            .any(|part| part == "Map" || part == "Set")
+    }
+    fn strip<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
+        match expr {
+            Expression::ParenthesizedExpression(p) => strip(&p.expression),
+            Expression::TSAsExpression(a) => strip(&a.expression),
+            Expression::TSSatisfiesExpression(s) => strip(&s.expression),
+            Expression::TSNonNullExpression(n) => strip(&n.expression),
+            Expression::TSTypeAssertion(t) => strip(&t.expression),
+            Expression::TSInstantiationExpression(i) => strip(&i.expression),
+            _ => expr,
+        }
+    }
+    fn symbol_of(scoping: &Scoping, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        id.reference_id.get().and_then(|reference| scoping.get_reference(reference).symbol_id())
+    }
+    fn binding_symbol(id: &BindingIdentifier<'_>) -> Option<SymbolId> {
+        id.symbol_id.get()
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CollectionKind {
+        Map,
+        Set,
+    }
+
+    impl CollectionKind {
+        fn label(self) -> &'static str {
+            match self {
+                CollectionKind::Map => "Map",
+                CollectionKind::Set => "Set",
+            }
+        }
+        fn allows(self, method: &str) -> bool {
+            match self {
+                CollectionKind::Map => matches!(
+                    method,
+                    "get"
+                        | "set"
+                        | "has"
+                        | "delete"
+                        | "clear"
+                        | "keys"
+                        | "values"
+                        | "entries"
+                        | "forEach"
+                ),
+                CollectionKind::Set => matches!(
+                    method,
+                    "add" | "has" | "delete" | "clear" | "keys" | "values" | "entries" | "forEach"
+                ),
+            }
+        }
+        fn arity(self, method: &str) -> usize {
+            match (self, method) {
+                (_, "set") => 2,
+                (_, "add") | (_, "get") | (_, "has") | (_, "delete") => 1,
+                (_, "clear") | (_, "keys") | (_, "values") | (_, "entries") => 0,
+                (_, "forEach") => 1,
+                _ => 0,
+            }
+        }
+        fn returns_void(self, method: &str) -> bool {
+            matches!(method, "set" | "add" | "clear" | "forEach")
+        }
+    }
+
+    fn builtin_new<'a>(scoping: &Scoping, n: &NewExpression<'a>) -> Option<CollectionKind> {
+        let Expression::Identifier(id) = strip(&n.callee) else {
+            return None;
+        };
+        if symbol_of(scoping, id).is_some() {
+            return None;
+        }
+        match id.name.as_str() {
+            "Map" => Some(CollectionKind::Map),
+            "Set" => Some(CollectionKind::Set),
+            _ => None,
+        }
+    }
+
+    // ---- facts ----------------------------------------------------------
+    #[derive(Default)]
+    struct Facts {
+        kinds: HashMap<SymbolId, CollectionKind>,
+        /// Declaration aliases (`const alias = m`) point at the root
+        /// symbol, so mutating through an alias during iteration is
+        /// caught even though the runtime shares storage.
+        aliases: HashMap<SymbolId, SymbolId>,
+    }
+
+    impl Facts {
+        fn root(&self, symbol: SymbolId) -> SymbolId {
+            let mut current = symbol;
+            for _ in 0..32 {
+                match self.aliases.get(&current) {
+                    Some(&next) if next != current => current = next,
+                    _ => break,
+                }
+            }
+            current
+        }
+        fn kind_of(&self, scoping: &Scoping, expr: &Expression<'_>) -> Option<CollectionKind> {
+            match strip(expr) {
+                Expression::NewExpression(n) => builtin_new(scoping, n),
+                Expression::Identifier(id) => {
+                    symbol_of(scoping, id).and_then(|symbol| self.kinds.get(&symbol).copied())
+                }
+                _ => None,
+            }
+        }
+        fn kind_of_symbol(&self, symbol: Option<SymbolId>) -> Option<CollectionKind> {
+            symbol.and_then(|symbol| self.kinds.get(&symbol).copied())
+        }
+    }
+
+    struct FactCollector<'s> {
+        scoping: &'s Scoping,
+        facts: &'s mut Facts,
+        changed: bool,
+    }
+
+    impl<'a> Visit<'a> for FactCollector<'_> {
+        fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+            if let BindingPattern::BindingIdentifier(id) = &d.id {
+                if let Some(symbol) = binding_symbol(id) {
+                    if !self.facts.kinds.contains_key(&symbol) {
+                        if let Some(init) = &d.init {
+                            if let Some(kind) = self.facts.kind_of(self.scoping, init) {
+                                self.facts.kinds.insert(symbol, kind);
+                                self.changed = true;
+                            }
+                            if let Expression::Identifier(source) = strip(init) {
+                                if let Some(source_symbol) = symbol_of(self.scoping, source) {
+                                    let root = self.facts.root(source_symbol);
+                                    self.facts.aliases.insert(symbol, root);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_variable_declarator(self, d);
+        }
+    }
+
+    // ---- allowed call positions ----------------------------------------
+    struct CallPositions {
+        /// Static member spans used as call callees (`m.get` in `m.get(k)`).
+        method_callees: HashSet<u32>,
+        /// Expressions that are the whole expression of an expression
+        /// statement. Void-returning collection methods are only allowed
+        /// here (`m.set(k, v);`).
+        statement_exprs: HashSet<u32>,
+    }
+
+    struct CallPositionCollector {
+        out: CallPositions,
+    }
+
+    impl<'a> Visit<'a> for CallPositionCollector {
+        fn visit_expression_statement(&mut self, s: &ExpressionStatement<'a>) {
+            let mut expr = &s.expression;
+            while let Expression::ParenthesizedExpression(p) = expr {
+                expr = &p.expression;
+            }
+            self.out.statement_exprs.insert(expr.span().start);
+            oxc_ast_visit::walk::walk_expression_statement(self, s);
+        }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            let mut callee = &call.callee;
+            while let Expression::ParenthesizedExpression(p) = callee {
+                callee = &p.expression;
+            }
+            if let Expression::StaticMemberExpression(member) = callee {
+                self.out.method_callees.insert(member.span.start);
+            }
+            oxc_ast_visit::walk::walk_call_expression(self, call);
+        }
+    }
+
+    // ---- value-position visitor ----------------------------------------
+    struct Visitor<'s> {
+        facts: &'s mut Facts,
+        scoping: &'s Scoping,
+        content: &'s str,
+        positions: &'s CallPositions,
+        /// Root collection symbols whose storage is currently being
+        /// iterated (`for...of` bodies and `forEach` callbacks). Mutating
+        /// one of these would invalidate the native iterator.
+        iterating: Vec<SymbolId>,
+        out: Vec<(u32, String, String, &'static str)>,
+    }
+
+    impl<'s> Visitor<'s> {
+        fn gate(
+            &mut self,
+            start: u32,
+            message: impl Into<String>,
+            hint: impl Into<String>,
+            code: &'static str,
+        ) {
+            self.out.push((start, message.into(), hint.into(), code));
+        }
+        fn kind_of(&self, expr: &Expression<'_>) -> Option<CollectionKind> {
+            self.facts.kind_of(self.scoping, expr)
+        }
+        /// Root symbol for a collection binding or declaration alias.
+        fn collection_root(&self, expr: &Expression<'_>) -> Option<SymbolId> {
+            let Expression::Identifier(id) = strip(expr) else {
+                return None;
+            };
+            let symbol = symbol_of(self.scoping, id)?;
+            self.facts.kinds.contains_key(&symbol).then(|| self.facts.root(symbol))
+        }
+        fn gate_value(&mut self, expr: &Expression<'_>, context: &str) {
+            let Some(kind) = self.kind_of(expr) else { return };
+            let label = kind.label();
+            self.gate(
+                expr.span().start,
+                format!("{label} values cannot be used {context}"),
+                "Keep collections in locals; use `.get`, `.has`, `.set`, `.add`, `.size`, `for...of`, or `forEach`",
+                "mx-js-syntax",
+            );
+        }
+        fn gate_type_text(&mut self, text: &str, span: u32) {
+            if mentions_collection(text) {
+                self.gate(
+                    span,
+                    "`Map`/`Set` type annotations are not supported",
+                    "Bind `new Map(...)`/`new Set(...)` to a local and let Morph infer its type",
+                    "mx-js-syntax",
+                );
+            }
+        }
+        fn gate_condition(&mut self, expr: &Expression<'_>) {
+            if self.kind_of(expr).is_some() {
+                self.gate(
+                    expr.span().start,
+                    "Map/Set values cannot be used as conditions",
+                    "Use `.size > 0` or `.has(...)` explicitly",
+                    "mx-js-syntax",
+                );
+            }
+        }
+        fn gate_export(&mut self, span: u32) {
+            self.gate(
+                span,
+                "Map/Set values cannot be exported across modules",
+                "Export plain data instead",
+                "mx-js-syntax",
+            );
+        }
+        fn validate_new(&mut self, n: &NewExpression<'_>, kind: CollectionKind) {
+            let label = kind.label();
+            if n.arguments.len() > 1 {
+                self.gate(
+                    n.span.start,
+                    format!("`new {label}(...)` accepts at most one array literal"),
+                    format!("Use `new {label}()` or `new {label}([[key, value]])`"),
+                    "mx-js-syntax",
+                );
+                return;
+            }
+            let Some(arg) = n.arguments.first() else { return };
+            let Some(expr) = arg.as_expression() else {
+                self.gate(
+                    n.span.start,
+                    format!("`new {label}(...)` does not accept spread arguments"),
+                    format!("Pass an array literal to `new {label}(...)`"),
+                    "mx-js-syntax",
+                );
+                return;
+            };
+            if self.kind_of(expr).is_some() {
+                self.gate(
+                    expr.span().start,
+                    format!("Copying an existing {label} into `new {label}(...)` is not supported"),
+                    "Create the collection from an array literal instead",
+                    "mx-js-syntax",
+                );
+                return;
+            }
+            let Expression::ArrayExpression(array) = strip(expr) else {
+                self.gate(
+                    expr.span().start,
+                    format!("`new {label}(...)` only accepts an array literal"),
+                    format!("Use `new {label}()` or an array literal"),
+                    "mx-js-syntax",
+                );
+                return;
+            };
+            match kind {
+                CollectionKind::Map => {
+                    for element in &array.elements {
+                        match element {
+                            ArrayExpressionElement::SpreadElement(_)
+                            | ArrayExpressionElement::Elision(_) => {
+                                self.gate(
+                                    array.span.start,
+                                    "Map entries must be `[key, value]` pairs",
+                                    "Remove spread elements and holes from the constructor array",
+                                    "mx-js-syntax",
+                                );
+                                return;
+                            }
+                            _ => {
+                                let Some(entry) = element.as_expression() else { continue };
+                                let Expression::ArrayExpression(pair) = strip(entry) else {
+                                    self.gate(
+                                        entry.span().start,
+                                        "Map entries must be `[key, value]` pairs",
+                                        "Write every entry as a two-element array literal",
+                                        "mx-js-syntax",
+                                    );
+                                    continue;
+                                };
+                                if pair.elements.len() != 2
+                                    || pair
+                                        .elements
+                                        .iter()
+                                        .any(|item| item.as_expression().is_none())
+                                {
+                                    self.gate(
+                                        pair.span.start,
+                                        "Map entries must be `[key, value]` pairs",
+                                        "Write every entry as a two-element array literal",
+                                        "mx-js-syntax",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                CollectionKind::Set => {
+                    if array
+                        .elements
+                        .iter()
+                        .any(|element| matches!(element, ArrayExpressionElement::Elision(_)))
+                    {
+                        self.gate(
+                            array.span.start,
+                            "Set constructor arrays cannot contain holes",
+                            "Remove empty slots from the array literal",
+                            "mx-js-syntax",
+                        );
+                    }
+                }
+            }
+        }
+        fn validate_callback(&mut self, call: &CallExpression<'_>) {
+            let Some(arg) = call.arguments.first().and_then(|arg| arg.as_expression()) else {
+                return;
+            };
+            let (params, is_async) = match strip(arg) {
+                Expression::ArrowFunctionExpression(arrow) => (&arrow.params, arrow.r#async),
+                Expression::FunctionExpression(function) => (&function.params, function.r#async),
+                _ => {
+                    self.gate(
+                        arg.span().start,
+                        "`forEach` requires an inline callback",
+                        "Pass an arrow function or function expression",
+                        "mx-js-syntax",
+                    );
+                    return;
+                }
+            };
+            if is_async {
+                self.gate(
+                    arg.span().start,
+                    "Async `forEach` callbacks are not supported",
+                    "Use a synchronous callback",
+                    "mx-js-syntax",
+                );
+            }
+            if params.rest.is_some() {
+                self.gate(
+                    arg.span().start,
+                    "Rest parameters are not supported in `forEach` callbacks",
+                    "Use at most two named parameters",
+                    "mx-js-syntax",
+                );
+            }
+            if params.items.len() > 2 {
+                self.gate(
+                    arg.span().start,
+                    "`forEach` callbacks accept at most two parameters",
+                    "Use `(value)`, `(value, key)`, or a zero-parameter callback",
+                    "mx-js-syntax",
+                );
+            }
+            for param in &params.items {
+                if !matches!(param.pattern, BindingPattern::BindingIdentifier(_)) {
+                    self.gate(
+                        param.span.start,
+                        "`forEach` callback parameters must be plain identifiers",
+                        "Destructure inside the callback body instead",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+        }
+    }
+
+    impl<'a> Visit<'a> for Visitor<'_> {
+        fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+            if let Some(init) = &d.init {
+                if self.kind_of(init).is_some() {
+                    if !matches!(d.id, BindingPattern::BindingIdentifier(_)) {
+                        self.gate(
+                            d.id.span().start,
+                            "Map/Set values cannot be destructured",
+                            "Bind the collection to a plain identifier",
+                            "mx-js-syntax",
+                        );
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_variable_declarator(self, d);
+        }
+
+        fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+            let left_kind = match &a.left {
+                AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                    self.facts.kind_of_symbol(symbol_of(self.scoping, id))
+                }
+                _ => None,
+            };
+            let right_kind = self.kind_of(&a.right);
+            if let Some(object) = assignment_target_object(&a.left) {
+                if self.kind_of(object).is_some() {
+                    self.gate(
+                        a.span.start,
+                        "Map/Set members cannot be assigned directly",
+                        "Use `.set(key, value)` or `.add(value)`",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+            if a.operator != AssignmentOperator::Assign {
+                if left_kind.is_some() || right_kind.is_some() {
+                    self.gate(
+                        a.span.start,
+                        format!(
+                            "Operator `{}` cannot be applied to Map/Set values",
+                            a.operator.as_str()
+                        ),
+                        "Map/Set values only support direct assignment to a same-kind local",
+                        "mx-js-op",
+                    );
+                }
+            } else if let Some(kind) = right_kind {
+                if left_kind != Some(kind) {
+                    self.gate(
+                        a.span.start,
+                        format!(
+                            "{} values can only be assigned to a same-kind collection variable",
+                            kind.label()
+                        ),
+                        "Declare the target with `new Map(...)` or `new Set(...)` first",
+                        "mx-js-syntax",
+                    );
+                }
+            } else if left_kind.is_some() {
+                self.gate(
+                    a.span.start,
+                    "A Map/Set variable can only be reassigned another same-kind Map/Set",
+                    "Create a new collection and assign it, or mutate this one with its methods",
+                    "mx-js-syntax",
+                );
+            }
+            // Reassignment changes which storage an alias points at, so the
+            // iteration-mutation gate must follow the new identity.
+            if let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left {
+                if let Some(left_symbol) = symbol_of(self.scoping, id) {
+                    let new_root = match strip(&a.right) {
+                        Expression::Identifier(source) => symbol_of(self.scoping, source)
+                            .map(|source_symbol| self.facts.root(source_symbol)),
+                        _ => None,
+                    };
+                    if let Some(root) = new_root {
+                        self.facts.aliases.insert(left_symbol, root);
+                    } else {
+                        self.facts.aliases.remove(&left_symbol);
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_assignment_expression(self, a);
+        }
+
+        fn visit_new_expression(&mut self, n: &NewExpression<'a>) {
+            if let Some(kind) = builtin_new(self.scoping, n) {
+                self.validate_new(n, kind);
+            }
+            oxc_ast_visit::walk::walk_new_expression(self, n);
+        }
+
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if let Expression::Identifier(id) = &call.callee {
+                if self.facts.kind_of_symbol(symbol_of(self.scoping, id)).is_some() {
+                    self.gate(
+                        call.span.start,
+                        "Map/Set values are not callable",
+                        "Use collection methods instead",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+            let mut for_each_root = None;
+            if let Expression::StaticMemberExpression(member) = &call.callee {
+                if let Some(kind) = self.kind_of(&member.object) {
+                    let method = member.property.name.as_str();
+                    if !kind.allows(method) {
+                        self.gate(
+                            member.span.start,
+                            format!(
+                                "Method `.{method}()` is not supported on {}",
+                                kind.label()
+                            ),
+                            "Use `.get`, `.set`/`.add`, `.has`, `.delete`, `.clear`, `.size`, iteration, or `forEach`",
+                            "mx-js-syntax",
+                        );
+                    } else {
+                        let expected = kind.arity(method);
+                        if call.arguments.len() != expected
+                            || call
+                                .arguments
+                                .iter()
+                                .any(|arg| matches!(arg, Argument::SpreadElement(_)))
+                        {
+                            self.gate(
+                                member.span.start,
+                                format!(
+                                    "`{}` expects {expected} argument(s) in this subset",
+                                    method
+                                ),
+                                "Pass the exact argument count; spread arguments are not supported",
+                                "mx-js-syntax",
+                            );
+                        }
+                        if matches!(method, "set" | "add" | "delete" | "clear")
+                            && self
+                                .collection_root(&member.object)
+                                .is_some_and(|root| self.iterating.contains(&root))
+                        {
+                            self.gate(
+                                member.span.start,
+                                format!("Cannot mutate a {} while iterating it", kind.label()),
+                                "Collect the changes and apply them after the loop or callback",
+                                "mx-js-syntax",
+                            );
+                        }
+                        if method == "forEach" {
+                            self.validate_callback(call);
+                            for_each_root = self.collection_root(&member.object);
+                        }
+                        if kind.returns_void(method)
+                            && !self.positions.statement_exprs.contains(&call.span.start)
+                        {
+                            self.gate(
+                                call.span.start,
+                                format!(
+                                    "The result of `{}.{method}()` cannot be used as a value",
+                                    kind.label()
+                                ),
+                                "Call mutating methods as standalone statements",
+                                "mx-js-syntax",
+                            );
+                        }
+                    }
+                }
+            }
+            for arg in &call.arguments {
+                if let Some(expr) = arg.as_expression() {
+                    self.gate_value(expr, "as call arguments");
+                }
+            }
+            if let Some(root) = for_each_root {
+                self.iterating.push(root);
+                oxc_ast_visit::walk::walk_call_expression(self, call);
+                self.iterating.pop();
+            } else {
+                oxc_ast_visit::walk::walk_call_expression(self, call);
+            }
+        }
+
+        fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+            if let Some(kind) = self.kind_of(&m.object) {
+                let prop = m.property.name.as_str();
+                if prop != "size" && !self.positions.method_callees.contains(&m.span.start) {
+                    self.gate(
+                        m.span.start,
+                        format!(
+                            "{} members must be called directly; only `.size` can be read",
+                            kind.label()
+                        ),
+                        "Call the method (`m.get(k)`) instead of reading it",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+            oxc_ast_visit::walk::walk_static_member_expression(self, m);
+        }
+
+        fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+            if self.kind_of(&m.object).is_some() {
+                self.gate(
+                    m.span.start,
+                    "Map/Set values do not support computed member access",
+                    "Use `.size` or the supported methods",
+                    "mx-js-syntax",
+                );
+            }
+            self.gate_value(&m.expression, "as computed keys");
+            oxc_ast_visit::walk::walk_computed_member_expression(self, m);
+        }
+
+        fn visit_for_of_statement(&mut self, s: &ForOfStatement<'a>) {
+            let root = self.collection_root(&s.right);
+            if let Some(root) = root {
+                self.iterating.push(root);
+                oxc_ast_visit::walk::walk_for_of_statement(self, s);
+                self.iterating.pop();
+            } else {
+                oxc_ast_visit::walk::walk_for_of_statement(self, s);
+            }
+        }
+
+        fn visit_for_in_statement(&mut self, f: &ForInStatement<'a>) {
+            if self.kind_of(&f.right).is_some() {
+                self.gate(
+                    f.right.span().start,
+                    "Map/Set values cannot be iterated with `for...in`",
+                    "Use `for...of` instead",
+                    "mx-js-syntax",
+                );
+            }
+            oxc_ast_visit::walk::walk_for_in_statement(self, f);
+        }
+
+        fn visit_return_statement(&mut self, s: &ReturnStatement<'a>) {
+            if let Some(arg) = &s.argument {
+                self.gate_value(arg, "as return values");
+            }
+            oxc_ast_visit::walk::walk_return_statement(self, s);
+        }
+
+        fn visit_throw_statement(&mut self, s: &ThrowStatement<'a>) {
+            self.gate_value(&s.argument, "as thrown values");
+            oxc_ast_visit::walk::walk_throw_statement(self, s);
+        }
+
+        fn visit_yield_expression(&mut self, e: &YieldExpression<'a>) {
+            if let Some(arg) = &e.argument {
+                self.gate_value(arg, "as yielded values");
+            }
+            oxc_ast_visit::walk::walk_yield_expression(self, e);
+        }
+
+        fn visit_await_expression(&mut self, e: &AwaitExpression<'a>) {
+            self.gate_value(&e.argument, "as awaited values");
+            oxc_ast_visit::walk::walk_await_expression(self, e);
+        }
+
+        fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
+            self.gate_value(&e.argument, "in unary expressions");
+            oxc_ast_visit::walk::walk_unary_expression(self, e);
+        }
+
+        fn visit_update_expression(&mut self, e: &UpdateExpression<'a>) {
+            match &e.argument {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                    if self.facts.kind_of_symbol(symbol_of(self.scoping, id)).is_some() {
+                        self.gate(
+                            e.span.start,
+                            "Map/Set variables cannot be updated",
+                            "Create a new collection or mutate it with its methods",
+                            "mx-js-syntax",
+                        );
+                    }
+                }
+                SimpleAssignmentTarget::StaticMemberExpression(member) => {
+                    if self.kind_of(&member.object).is_some() {
+                        self.gate(
+                            e.span.start,
+                            "Map/Set members cannot be updated",
+                            "Use `.set(...)`/`.add(...)`",
+                            "mx-js-syntax",
+                        );
+                    }
+                }
+                _ => {}
+            }
+            oxc_ast_visit::walk::walk_update_expression(self, e);
+        }
+
+        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+            self.gate_value(&e.left, "in operators");
+            self.gate_value(&e.right, "in operators");
+            oxc_ast_visit::walk::walk_binary_expression(self, e);
+        }
+
+        fn visit_logical_expression(&mut self, e: &LogicalExpression<'a>) {
+            self.gate_value(&e.left, "in logical expressions");
+            self.gate_value(&e.right, "in logical expressions");
+            oxc_ast_visit::walk::walk_logical_expression(self, e);
+        }
+
+        fn visit_conditional_expression(&mut self, e: &ConditionalExpression<'a>) {
+            self.gate_condition(&e.test);
+            self.gate_value(&e.consequent, "as conditional results");
+            self.gate_value(&e.alternate, "as conditional results");
+            oxc_ast_visit::walk::walk_conditional_expression(self, e);
+        }
+
+        fn visit_if_statement(&mut self, s: &IfStatement<'a>) {
+            self.gate_condition(&s.test);
+            oxc_ast_visit::walk::walk_if_statement(self, s);
+        }
+
+        fn visit_while_statement(&mut self, s: &WhileStatement<'a>) {
+            self.gate_condition(&s.test);
+            oxc_ast_visit::walk::walk_while_statement(self, s);
+        }
+
+        fn visit_do_while_statement(&mut self, s: &DoWhileStatement<'a>) {
+            self.gate_condition(&s.test);
+            oxc_ast_visit::walk::walk_do_while_statement(self, s);
+        }
+
+        fn visit_for_statement(&mut self, s: &ForStatement<'a>) {
+            if let Some(test) = &s.test {
+                self.gate_condition(test);
+            }
+            if let Some(expr) = s.init.as_ref().and_then(|init| init.as_expression()) {
+                self.gate_value(expr, "in loop initializers");
+            }
+            if let Some(update) = &s.update {
+                self.gate_value(update, "in loop updates");
+            }
+            oxc_ast_visit::walk::walk_for_statement(self, s);
+        }
+
+        fn visit_switch_statement(&mut self, s: &SwitchStatement<'a>) {
+            self.gate_value(&s.discriminant, "in switch discriminants");
+            for case in &s.cases {
+                if let Some(test) = &case.test {
+                    self.gate_value(test, "in switch cases");
+                }
+            }
+            oxc_ast_visit::walk::walk_switch_statement(self, s);
+        }
+
+        fn visit_template_literal(&mut self, t: &TemplateLiteral<'a>) {
+            for expr in &t.expressions {
+                self.gate_value(expr, "in template literals");
+            }
+            oxc_ast_visit::walk::walk_template_literal(self, t);
+        }
+
+        fn visit_tagged_template_expression(&mut self, e: &TaggedTemplateExpression<'a>) {
+            self.gate_value(&e.tag, "as template tags");
+            oxc_ast_visit::walk::walk_tagged_template_expression(self, e);
+        }
+
+        fn visit_array_expression(&mut self, a: &ArrayExpression<'a>) {
+            for element in &a.elements {
+                if let Some(expr) = element.as_expression() {
+                    self.gate_value(expr, "in array literals");
+                }
+            }
+            oxc_ast_visit::walk::walk_array_expression(self, a);
+        }
+
+        fn visit_object_expression(&mut self, o: &ObjectExpression<'a>) {
+            for prop in &o.properties {
+                match prop {
+                    ObjectPropertyKind::ObjectProperty(p) => {
+                        if p.computed {
+                            if let Some(key) = p.key.as_expression() {
+                                self.gate_value(key, "as computed keys");
+                            }
+                        }
+                        self.gate_value(&p.value, "in object literals");
+                    }
+                    ObjectPropertyKind::SpreadProperty(_) => {}
+                }
+            }
+            oxc_ast_visit::walk::walk_object_expression(self, o);
+        }
+
+        fn visit_spread_element(&mut self, e: &SpreadElement<'a>) {
+            self.gate_value(&e.argument, "in spread positions");
+            oxc_ast_visit::walk::walk_spread_element(self, e);
+        }
+
+        fn visit_sequence_expression(&mut self, e: &SequenceExpression<'a>) {
+            for expr in &e.expressions {
+                self.gate_value(expr, "in sequence expressions");
+            }
+            oxc_ast_visit::walk::walk_sequence_expression(self, e);
+        }
+
+        fn visit_jsx_expression_container(&mut self, e: &JSXExpressionContainer<'a>) {
+            if let Some(expr) = e.expression.as_expression() {
+                self.gate_value(expr, "directly in JSX");
+            }
+            oxc_ast_visit::walk::walk_jsx_expression_container(self, e);
+        }
+
+        fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
+            if let Some(value) = &p.value {
+                self.gate_value(value, "as class field values");
+            }
+            oxc_ast_visit::walk::walk_property_definition(self, p);
+        }
+
+        fn visit_formal_parameter(&mut self, p: &FormalParameter<'a>) {
+            if let Some(init) = &p.initializer {
+                self.gate_value(init, "as parameter defaults");
+            }
+            oxc_ast_visit::walk::walk_formal_parameter(self, p);
+        }
+
+        fn visit_class(&mut self, c: &Class<'a>) {
+            if let Some(heritage) = &c.heritage {
+                self.gate_value(&heritage.expression, "as class bases");
+            }
+            oxc_ast_visit::walk::walk_class(self, c);
+        }
+
+        fn visit_ts_type_annotation(&mut self, a: &TSTypeAnnotation<'a>) {
+            let text = span_text(self.content, a.span().start, a.span().end);
+            self.gate_type_text(text, a.span.start);
+            oxc_ast_visit::walk::walk_ts_type_annotation(self, a);
+        }
+
+        fn visit_ts_as_expression(&mut self, e: &TSAsExpression<'a>) {
+            let text = span_text(
+                self.content,
+                e.type_annotation.span().start,
+                e.type_annotation.span().end,
+            );
+            self.gate_type_text(text, e.span.start);
+            oxc_ast_visit::walk::walk_ts_as_expression(self, e);
+        }
+
+        fn visit_ts_satisfies_expression(&mut self, e: &TSSatisfiesExpression<'a>) {
+            let text = span_text(
+                self.content,
+                e.type_annotation.span().start,
+                e.type_annotation.span().end,
+            );
+            self.gate_type_text(text, e.span.start);
+            oxc_ast_visit::walk::walk_ts_satisfies_expression(self, e);
+        }
+
+        fn visit_ts_type_assertion(&mut self, e: &TSTypeAssertion<'a>) {
+            let text = span_text(
+                self.content,
+                e.type_annotation.span().start,
+                e.type_annotation.span().end,
+            );
+            self.gate_type_text(text, e.span.start);
+            oxc_ast_visit::walk::walk_ts_type_assertion(self, e);
+        }
+
+        fn visit_export_named_declaration(&mut self, e: &ExportNamedDeclaration<'a>) {
+            for specifier in &e.specifiers {
+                let ModuleExportName::IdentifierReference(id) = &specifier.local else {
+                    continue;
+                };
+                if self.facts.kind_of_symbol(symbol_of(self.scoping, id)).is_some() {
+                    self.gate_export(e.span.start);
+                }
+            }
+            oxc_ast_visit::walk::walk_export_named_declaration(self, e);
+        }
+
+        fn visit_export_declaration(&mut self, e: &ExportDeclaration<'a>) {
+            if let Declaration::VariableDeclaration(vars) = &e.declaration {
+                for declarator in &vars.declarations {
+                    if declarator.init.as_ref().is_some_and(|init| self.kind_of(init).is_some()) {
+                        self.gate_export(e.span.start);
+                        break;
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_export_declaration(self, e);
+        }
+
+        fn visit_export_default_declaration(&mut self, e: &ExportDefaultDeclaration<'a>) {
+            if let Some(expr) = e.declaration.as_expression() {
+                if self.kind_of(expr).is_some() {
+                    self.gate_export(e.span.start);
+                }
+            }
+            oxc_ast_visit::walk::walk_export_default_declaration(self, e);
+        }
+    }
+
+    fn assignment_target_object<'a, 'b>(
+        target: &'b AssignmentTarget<'a>,
+    ) -> Option<&'b Expression<'a>> {
+        match target {
+            AssignmentTarget::StaticMemberExpression(member) => Some(&member.object),
+            AssignmentTarget::ComputedMemberExpression(member) => Some(&member.object),
+            AssignmentTarget::PrivateFieldExpression(private) => Some(&private.object),
+            _ => None,
+        }
+    }
+
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+
+    let mut facts = Facts::default();
+    loop {
+        let mut collector = FactCollector { scoping, facts: &mut facts, changed: false };
+        collector.visit_program(program);
+        if !collector.changed {
+            break;
+        }
+    }
+
+    let mut collector = CallPositionCollector {
+        out: CallPositions { method_callees: HashSet::new(), statement_exprs: HashSet::new() },
+    };
+    collector.visit_program(program);
+    let positions = collector.out;
+
+    let mut visitor = Visitor {
+        facts: &mut facts,
+        scoping,
+        content,
+        positions: &positions,
+        iterating: Vec::new(),
+        out: Vec::new(),
+    };
+    visitor.visit_program(program);
+    visitor.out.sort_by_key(|(start, ..)| *start);
+    let mut out = Vec::new();
+    for (start, message, hint, code) in visitor.out {
+        let (line, col) = offset_to_line_col_fast(offsets, start);
+        out.push(LintError {
+            severity: "error".into(),
+            code: code.into(),
+            message,
+            suggestion: Some(hint),
+            file_path: file_path.into(),
+            line,
+            col,
+        });
+    }
+    out
+}
+
 /// `mx-js-method`: method calls on provably-typed receivers where the
 /// runtime type has no such method. Anything unprovable stays quiet;
 /// anything supported stays quiet; the rest names the exact method.
@@ -6116,6 +7106,8 @@ pub fn check(source: &str, file_path: &str) -> Vec<LintError> {
         errors.extend(check_date_values(&ret.program, source, file_path, &offsets));
         // Regex literal positions, flags, and `.test`/`.exec` results.
         errors.extend(check_regexp_usage(&ret.program, source, file_path, &offsets));
+        // Native Map/Set construction, methods, and value positions.
+        errors.extend(check_collection_usage(&ret.program, source, file_path, &offsets));
         // Hoisting and temporal-dead-zone rules for `var`/`let`/`const`.
         errors.extend(check_js_declarations(&ret.program, file_path, &offsets));
         // Unimplemented methods on provably-typed receivers.
@@ -10740,6 +11732,90 @@ mod tests {
         let ok = "export const answer = 42\nexport function stamp(): number { return Date.now() }\nexport class Plain { value = 1 }\nexport default function App() { return (<div>{answer}</div>) }\n";
         let errs = check(ok, "stamp.ts");
         assert!(!errs.iter().any(|e| e.severity == "error"), "{errs:?}");
+    }
+
+    #[test]
+    fn collections_subset_is_supported_and_gated() {
+        let ok = "import { morphState } from 'morph'\nconst moduleMap = new Map()\nmoduleMap.set(\"a\", 1)\nconst moduleSet = new Set([1, 2])\nexport default function App() {\n  const m = new Map([[\"a\", 1], [\"b\", 2]])\n  const s = new Set([1, 2, 2])\n  m.set(\"c\", 3)\n  s.add(3)\n  const has = m.has(\"a\") && s.has(2)\n  const v = m.get(\"a\")\n  const removed = m.delete(\"b\")\n  const setRemoved = s.delete(1)\n  const keys = m.keys()\n  const values = m.values()\n  const entries = m.entries()\n  const size = m.size + s.size + keys.length\n  for (const [k, val] of m) { console.log(k, val) }\n  for (const item of s) { console.log(item) }\n  for (const k of moduleMap.keys()) { console.log(k) }\n  m.forEach((value, key) => console.log(key, value))\n  m.forEach((value) => console.log(value))\n  m.forEach(() => console.log(\"x\"))\n  const alias = m\n  alias.set(\"z\", 1)\n  let current = new Map()\n  current = new Map([[\"k\", 2]])\n  m.clear()\n  s.clear()\n  console.log(has, v, removed, setRemoved, values, entries, size, alias.size, current.size, moduleSet.size)\n  return (<div>{size}</div>)\n}\n";
+        let errs = check(ok, "App.mx");
+        for code in ["mx-js-syntax", "mx-js-member", "mx-js-op", "mx-undefined"] {
+            assert!(!codes(&errs).contains(&code), "{code}: {errs:?}");
+        }
+
+        for (body, code) in [
+            ("const r = m.set(\"a\", 1)\n  console.log(r)", "mx-js-syntax"),
+            ("m.foo()", "mx-js-syntax"),
+            ("m += 1", "mx-js-op"),
+            ("if (m) { console.log(1) }", "mx-js-syntax"),
+            ("console.log(m[\"size\"])", "mx-js-syntax"),
+            ("const { size } = m\n  console.log(size)", "mx-js-syntax"),
+            ("console.log(`${m}`)", "mx-js-syntax"),
+            ("console.log([...m])", "mx-js-syntax"),
+            ("for (const k in m) { console.log(k) }", "mx-js-syntax"),
+            ("m.forEach((v, k, extra) => console.log(v, k, extra))", "mx-js-syntax"),
+            ("m = 3", "mx-js-syntax"),
+            ("console.log(m.size())", "mx-js-syntax"),
+            ("function f() { return m }\n  console.log(f)", "mx-js-syntax"),
+            ("async function f() { await m }\n  console.log(f)", "mx-js-syntax"),
+            ("function f() { throw m }\n  console.log(f)", "mx-js-syntax"),
+            ("console.log(m === m)", "mx-js-syntax"),
+            ("m[\"x\"] = 1", "mx-js-syntax"),
+            ("const x = m as Map<string, number>\n  console.log(x)", "mx-js-syntax"),
+            ("console.log(m)", "mx-js-syntax"),
+            ("const b = new Map(m)\n  console.log(b.size)", "mx-js-syntax"),
+            ("const b = new Map([1, 2])\n  console.log(b.size)", "mx-js-syntax"),
+            ("const cb = (v) => console.log(v)\n  m.forEach(cb)", "mx-js-syntax"),
+            ("for (const [k] of m) { m.delete(k) }", "mx-js-syntax"),
+            ("for (const [k] of m) { m.clear() }", "mx-js-syntax"),
+            ("m.forEach((v, k) => { m.set(k, v) })", "mx-js-syntax"),
+            (
+                "const alias = m\n  for (const [k] of m) { alias.delete(k) }",
+                "mx-js-syntax",
+            ),
+            (
+                "const alias = m\n  for (const [k] of alias) { m.delete(k) }",
+                "mx-js-syntax",
+            ),
+            (
+                "const other = new Map()\n  let alias = m\n  alias = other\n  for (const [k] of other) { alias.delete(k) }",
+                "mx-js-syntax",
+            ),
+        ] {
+            let content = format!(
+                "import {{ morphState }} from 'morph'\nexport default function App() {{\n  const m = new Map()\n  {body}\n  return (<div>x</div>)\n}}\n"
+            );
+            let found = check(&content, "App.mx");
+            assert!(
+                found.iter().any(|e| e.code == code),
+                "{body:?} should report {code}, got {found:?}"
+            );
+        }
+
+        // Mutating a different collection during iteration stays allowed.
+        let distinct = "import { morphState } from 'morph'\nexport default function App() {\n  const source = new Map()\n  const target = new Map()\n  const alias = target\n  for (const [k, v] of source) { target.set(k, v) }\n  source.forEach((v, k) => { alias.set(k, v) })\n  for (const item of new Set([1])) { target.set(item, item) }\n  return (<div>{target.size}</div>)\n}\n";
+        let errs = check(distinct, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+
+        for (body, code) in [
+            ("const f = Map\n  console.log(f)", "mx-js-member"),
+            ("console.log(Map.foo)", "mx-js-member"),
+            ("const m: Map<string, number> = new Map()\n  console.log(m.size)", "mx-js-syntax"),
+            (
+                "function f(x: Map<string, number>) { return x.size }\n  console.log(f)",
+                "mx-js-syntax",
+            ),
+            ("class C { m = new Map() }\n  console.log(new C().m.size)", "mx-js-syntax"),
+            ("function f(m = new Map()) { return m.size }\n  console.log(f)", "mx-js-syntax"),
+        ] {
+            let content = format!(
+                "import {{ morphState }} from 'morph'\nexport default function App() {{\n  {body}\n  return (<div>x</div>)\n}}\n"
+            );
+            let found = check(&content, "App.mx");
+            assert!(
+                found.iter().any(|e| e.code == code),
+                "{body:?} should report {code}, got {found:?}"
+            );
+        }
     }
 
     #[test]

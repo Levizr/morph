@@ -1,0 +1,11 @@
+{
+  "name": "fail-collection-value",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-collection-value"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

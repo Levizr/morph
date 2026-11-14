@@ -72,6 +72,7 @@ run_pass pass-operators
 run_pass pass-math
 run_pass pass-date
 run_pass pass-regexp
+run_pass pass-collections
 run_pass pass-window
 run_pass pass-late-values
 run_pass pass-control-flow
@@ -159,6 +160,27 @@ run_fail fail-regexp-call mx-js-syntax
 run_fail fail-regexp-default mx-js-syntax
 run_fail fail-regexp-template mx-js-syntax
 run_fail fail-regexp-jsx mx-js-syntax
+run_fail fail-collection-annotation mx-js-syntax
+run_fail fail-collection-field mx-js-syntax
+run_fail fail-collection-param mx-js-syntax
+run_fail fail-collection-default mx-js-syntax
+run_fail fail-collection-value mx-js-syntax
+run_fail fail-collection-call mx-js-syntax
+run_fail fail-collection-copy mx-js-syntax
+run_fail fail-collection-ctor mx-js-syntax
+run_fail fail-collection-method mx-js-syntax
+run_fail fail-collection-mutate mx-js-syntax
+run_fail fail-collection-op mx-js-op
+run_fail fail-collection-condition mx-js-syntax
+run_fail fail-collection-computed mx-js-syntax
+run_fail fail-collection-destructure mx-js-syntax
+run_fail fail-collection-jsx mx-js-syntax
+run_fail fail-collection-template mx-js-syntax
+run_fail fail-collection-spread mx-js-syntax
+run_fail fail-collection-member mx-js-member
+run_fail fail-collection-forin mx-js-syntax
+run_fail fail-collection-foreach mx-js-syntax
+run_fail fail-collection-assign mx-js-syntax
 run_fail fail-timer-args-short mx-js-syntax
 run_fail fail-promise-race-fetch mx-js-syntax
 run_fail fail-promise-position mx-js-syntax

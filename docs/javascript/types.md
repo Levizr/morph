@@ -182,6 +182,23 @@ Supported pattern syntax: literals, `.`, `^`/`$`, character classes and ranges, 
 
 `.test(text)` returns a `bool`. `.exec(text)` returns `null` on a miss, or an array-like `JsValue` on a match with numeric keys (`m[0]` is the full match, `m[1]`… are captures), `length`, `index`, `input`, and `groups`/`indices` set to `undefined`. Exec results may be indexed, read through those properties, compared with `null`, used as truthiness conditions, aliased, and assigned to another exec-result local. Every other sink (call arguments, returns, template interpolation, operators, array/object literals, JSX, exports, and assignment to a non-exec target) is rejected instead of emitting a native value that would not compile. Regex values themselves support only direct `.test`/`.exec` calls — no member reads, computed access, operators, conditions, reassignment, or exports. There is no `lastIndex` state because `g`/`y` are not implemented.
 
+## Map / Set
+
+`new Map()` and `new Set()` lower to the native `morph::Map` / `morph::Set` types (`runtime/cpp/types/js_collections.h`). They keep insertion order and store entries as `JsValue`s. An optional array literal seeds the collection:
+
+```
+const counts = new Map([["a", 1], ["b", 2]])
+const seen = new Set([1, 2, 2])   // size 2
+```
+
+Map keys use SameValueZero: `NaN` matches `NaN`, `+0` and `-0` are the same key, and object/array keys compare by reference identity (a fresh `{ id: 1 }` is a different key). Copies share storage, so aliases observe each other's mutations, like JS references.
+
+Map methods: `get(key)`, `set(key, value)`, `has(key)`, `delete(key)`, `clear()`, `keys()`, `values()`, `entries()`, and `forEach(callback)`. Set methods: `add(value)`, `has(value)`, `delete(value)`, `clear()`, `keys()`, `values()`, `entries()`, and `forEach(callback)`. `.size` is a property in JS and is emitted as `.size()`; it is the only member that can be read without calling. `delete` returns a `bool`; `set`, `add`, `clear`, and `forEach` return `void` in this subset, so they must be standalone statements and cannot be chained.
+
+`keys()`, `values()`, and `entries()` return a `JsArray` snapshot in insertion order. A Map's `entries()` items are `[key, value]` pairs; a Set's `entries()` items are `[value, value]`. `for...of` works directly on the collection: a Map yields `[key, value]` pairs (destructure with `for (const [k, v] of map)`), and a Set yields values. `forEach` callbacks receive `(value, key)` and may declare zero, one, or two parameters — the third JS argument (the collection itself) is rejected because it cannot be represented as a `JsValue`. Callbacks must be inline arrow functions or function expressions. Mutating a collection from inside its own `for...of` body or `forEach` callback (directly or through an alias) is rejected with `mx-js-syntax`: the native iterator cannot reproduce JS's mutation-during-iteration behavior, so Morph refuses rather than returning wrong entries. Mutating a different collection is allowed.
+
+Collections must be bound to a local with `new Map(...)` / `new Set(...)`; module-scope and component-level `const`s keep one identity for the process. Aliases and reassignment to another same-kind collection are allowed. Every other boundary is rejected by `morph check` rather than emitting a native type that does not fit: `: Map<...>`/`: Set<...>` annotations, parameters, parameter defaults, returns, exports, class fields, call arguments, JSX, template interpolation, spread, array/object literals, operators, conditions, computed access (`m["size"]`), destructuring, `for...in`, and calling a collection variable. Bare `Map`/`Set` and their static members are `mx-js-member`; compound assignment (`m += 1`) is `mx-js-op`. `new Map(existingMap)` is rejected because C++ copy semantics would share storage while JS copies the entries. Build a collection from an array literal instead.
+
 ## JsBoolean
 
 Wrapper around `bool` with truthiness semantics.

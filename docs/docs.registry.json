@@ -544,7 +544,7 @@
         "file": "javascript/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date and RegExp subsets, destructured parameters, class fields, and late-assigned values.",
+        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, and Map/Set subsets, destructured parameters, class fields, and late-assigned values.",
         "keywords": [
           "morph javascript to c++",
           "morph typescript compile",
@@ -574,7 +574,11 @@
           "morph regexp support",
           "morph regex literal",
           "morph regexp test",
-          "morph regexp exec"
+          "morph regexp exec",
+          "morph map set",
+          "morph map get set",
+          "morph set add",
+          "morph collection iteration"
         ],
         "lastUpdated": "2026-11-14",
         "publishedAt": "2026-08-18",
@@ -662,7 +666,7 @@
         "file": "javascript/types",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How JavaScript runtime types work in Morph: JsNumber, JsString, JsArray, JsObject, the native Date subset with its typed-boundary gates, and the RegExp subset with UTF-16 code-unit matching, test/exec, and array-like exec results, and how JS values behave when executed natively in C++.",
+        "description": "How JavaScript runtime types work in Morph: JsNumber, JsString, JsArray, JsObject, the native Date subset with its typed-boundary gates, the RegExp subset with UTF-16 code-unit matching, test/exec, and array-like exec results, and the native Map/Set subsets with SameValueZero keys, insertion order, and iteration, and how JS values behave when executed natively in C++.",
         "keywords": [
           "morph runtime types",
           "JsNumber",
@@ -681,7 +685,13 @@
           "RegExp.test",
           "RegExp.exec",
           "morph regexp exec result",
-          "morph utf16 regex"
+          "morph utf16 regex",
+          "morph map type",
+          "morph set type",
+          "Map.get",
+          "Set.add",
+          "morph map iteration",
+          "morph collection size"
         ],
         "lastUpdated": "2026-11-14",
         "publishedAt": "2026-08-18",
@@ -2612,7 +2622,7 @@
         "file": "future/javascript/coverage",
         "status": "development",
         "author": "PIYUSH",
-        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date and RegExp subsets with their value-position gates, standard library, language surface, platform services, JSX, and docs truth-up.",
+        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, and Map/Set subsets with their value-position gates, standard library, language surface, platform services, JSX, and docs truth-up.",
         "keywords": [
           "morph typescript coverage",
           "morph javascript translator",
@@ -2656,7 +2666,11 @@
           "morph promise return",
           "morph fetch post",
           "morph fetch json",
-          "morph response headers"
+          "morph response headers",
+          "morph map set subset",
+          "morph collection runtime",
+          "morph map get set",
+          "morph set add"
         ],
         "lastUpdated": "2026-11-14",
         "publishedAt": "2026-08-20",

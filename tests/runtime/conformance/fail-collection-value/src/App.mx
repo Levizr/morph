@@ -1,0 +1,13 @@
+export const windowConfig = { title: "fail-collection-value", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <text>fail-collection-value</text>
+    </body>
+  )
+}
+
+function run() {
+  console.log(new Map())
+}

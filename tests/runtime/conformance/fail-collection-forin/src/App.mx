@@ -1,0 +1,16 @@
+export const windowConfig = { title: "fail-collection-forin", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <text>fail-collection-forin</text>
+    </body>
+  )
+}
+
+function run() {
+  const m = new Map()
+  for (const k in m) {
+    console.log(k)
+  }
+}

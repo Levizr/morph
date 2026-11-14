@@ -1,0 +1,14 @@
+export const windowConfig = { title: "fail-collection-annotation", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <text>fail-collection-annotation</text>
+    </body>
+  )
+}
+
+function run() {
+  const m: Map<string, number> = new Map()
+  console.log(m.size)
+}

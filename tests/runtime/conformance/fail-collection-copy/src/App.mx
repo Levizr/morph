@@ -1,0 +1,15 @@
+export const windowConfig = { title: "fail-collection-copy", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <text>fail-collection-copy</text>
+    </body>
+  )
+}
+
+function run() {
+  const a = new Map()
+  const b = new Map(a)
+  console.log(b.size)
+}

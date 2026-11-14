@@ -374,6 +374,8 @@ pub fn headers_for(cpp_type: &str) -> Vec<&'static str> {
         ("JsNull", "\"../../runtime/cpp/types/js_types.h\""),
         ("morph::Date", "\"../../runtime/cpp/types/js_date.h\""),
         ("morph::RegExp", "\"../../runtime/cpp/types/js_regexp.h\""),
+        ("morph::Map", "\"../../runtime/cpp/types/js_collections.h\""),
+        ("morph::Set", "\"../../runtime/cpp/types/js_collections.h\""),
         ("morph::Result", "\"../../runtime/cpp/reactivity/promise.h\""),
         ("morph::Task", "\"../../runtime/cpp/reactivity/task.h\""),
         ("morph::net", "\"../../runtime/cpp/net/net.h\""),

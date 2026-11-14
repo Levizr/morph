@@ -1,0 +1,14 @@
+export const windowConfig = { title: "fail-collection-ctor", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <text>fail-collection-ctor</text>
+    </body>
+  )
+}
+
+function run() {
+  const m = new Map([1, 2])
+  console.log(m.size)
+}

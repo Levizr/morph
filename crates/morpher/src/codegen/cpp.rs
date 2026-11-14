@@ -1167,24 +1167,44 @@ impl<'a> CppTranslator<'a> {
     /// Record identifiers used as receivers of lowered Array methods.
     /// Declarations for these names emit `JsArray`, so `map`/`sort`/`splice`
     /// callbacks and in-place mutations keep JS reference semantics instead
-    /// of copying a native vector.
+    /// of copying a native vector. `Map`/`Set` also expose `forEach`, but
+    /// their native types must keep their own methods and identity.
     fn collect_js_array_receivers(&mut self, program: &Program<'a>) {
         struct Collector<'s> {
             out: &'s mut HashSet<String>,
+            collections: HashSet<String>,
+            class_names: &'s HashSet<String>,
         }
         impl<'a> oxc_ast_visit::Visit<'a> for Collector<'_> {
+            fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+                if let BindingPattern::BindingIdentifier(id) = &d.id
+                    && let Some(Expression::NewExpression(n)) = &d.init
+                    && let Expression::Identifier(callee) = &n.callee
+                    && matches!(callee.name.as_str(), "Map" | "Set")
+                    && !self.class_names.contains(callee.name.as_str())
+                {
+                    self.collections.insert(id.name.to_string());
+                }
+                oxc_ast_visit::walk::walk_variable_declarator(self, d);
+            }
             fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
                 if let Expression::StaticMemberExpression(member) = &call.callee {
                     if JS_ARRAY_METHODS.contains(&member.property.name.as_str()) {
                         if let Expression::Identifier(object) = &member.object {
-                            self.out.insert(object.name.to_string());
+                            if !self.collections.contains(object.name.as_str()) {
+                                self.out.insert(object.name.to_string());
+                            }
                         }
                     }
                 }
                 oxc_ast_visit::walk::walk_call_expression(self, call);
             }
         }
-        let mut collector = Collector { out: &mut self.js_array_receiver_vars };
+        let mut collector = Collector {
+            out: &mut self.js_array_receiver_vars,
+            collections: HashSet::new(),
+            class_names: &self.ctx.class_names,
+        };
         collector.visit_program(program);
     }
 
@@ -3345,6 +3365,11 @@ impl<'a> CppTranslator<'a> {
                 {
                     return Some(ty.clone());
                 }
+                if m.property.name.as_str() == "size"
+                    && self.collection_kind_of(&m.object).is_some()
+                {
+                    return Some("int64_t".to_string());
+                }
                 let obj_type = self.infer_type_from_init(&m.object)?;
                 if obj_type == "JsObject" || obj_type == "JsValue" || obj_type == "JsArray" {
                     return Some("JsValue".to_string());
@@ -3368,6 +3393,12 @@ impl<'a> CppTranslator<'a> {
                 if let Expression::Identifier(id) = &n.callee {
                     if id.name.as_str() == "Date" && self.date_is_builtin() {
                         return Some("morph::Date".to_string());
+                    }
+                    if id.name.as_str() == "Map" && self.collection_is_builtin("Map") {
+                        return Some("morph::Map".to_string());
+                    }
+                    if id.name.as_str() == "Set" && self.collection_is_builtin("Set") {
+                        return Some("morph::Set".to_string());
                     }
                     if id.name.as_str() == "Promise" {
                         let inner = n
@@ -3429,6 +3460,23 @@ impl<'a> CppTranslator<'a> {
                             _ => {}
                         }
                     }
+                    if self.collection_kind_of(&member.object).is_some() {
+                        match member.property.name.as_str() {
+                            "get" => return Some("JsValue".to_string()),
+                            "has" | "delete" => return Some("bool".to_string()),
+                            "keys" | "values" | "entries" => {
+                                return Some("JsArray".to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                // Reactive-const accessors for collection bindings (`m()`).
+                if c.arguments.is_empty()
+                    && let Expression::Identifier(id) = &c.callee
+                    && let Some(ty) = self.collection_type_for_name(id.name.as_str())
+                {
+                    return Some(ty.to_string());
                 }
                 let Expression::Identifier(id) = &c.callee else {
                     return None;
@@ -4605,6 +4653,9 @@ impl<'a> CppTranslator<'a> {
     /// elements are JsValue: array/object literals and `JsArray` / `JsObject`
     /// / `JsValue` bindings. Everything else keeps default element typing.
     fn iterates_js_sequence(&self, expr: &Expression<'a>) -> bool {
+        if self.collection_kind_of(expr).is_some() {
+            return true;
+        }
         match expr {
             Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => true,
             Expression::Identifier(id) => self
@@ -4612,6 +4663,13 @@ impl<'a> CppTranslator<'a> {
                 .var_types
                 .get(id.name.as_str())
                 .is_some_and(|t| t == "JsArray" || t == "JsObject" || t == "JsValue"),
+            Expression::CallExpression(call) => {
+                let Expression::StaticMemberExpression(member) = &call.callee else {
+                    return false;
+                };
+                self.collection_kind_of(&member.object).is_some()
+                    && matches!(member.property.name.as_str(), "keys" | "values" | "entries")
+            }
             _ => false,
         }
     }
@@ -7380,6 +7438,45 @@ impl<'a> CppTranslator<'a> {
         !self.ctx.class_names.contains("Date") && !self.ctx.var_types.contains_key("Date")
     }
 
+    /// `Map`/`Set` resolve to the native runtime unless shadowed.
+    fn collection_is_builtin(&self, name: &str) -> bool {
+        !self.ctx.class_names.contains(name) && !self.ctx.var_types.contains_key(name)
+    }
+
+    /// C++ type (`morph::Map` / `morph::Set`) behind a collection expression:
+    /// `new Map(...)`, a binding typed/inferred as one, or a zero-argument
+    /// reactive-const accessor (`m()`).
+    fn collection_type_for_name(&self, name: &str) -> Option<&'static str> {
+        match self.ctx.var_types.get(name).map(|ty| Self::bare_type(ty)) {
+            Some("morph::Map") => Some("morph::Map"),
+            Some("morph::Set") => Some("morph::Set"),
+            _ => None,
+        }
+    }
+
+    fn collection_kind_of(&self, expr: &Expression<'a>) -> Option<&'static str> {
+        match Self::unwrap_expr(expr) {
+            Expression::NewExpression(n) => {
+                let Expression::Identifier(id) = Self::unwrap_expr(&n.callee) else {
+                    return None;
+                };
+                match id.name.as_str() {
+                    "Map" if self.collection_is_builtin("Map") => Some("morph::Map"),
+                    "Set" if self.collection_is_builtin("Set") => Some("morph::Set"),
+                    _ => None,
+                }
+            }
+            Expression::Identifier(id) => self.collection_type_for_name(id.name.as_str()),
+            Expression::CallExpression(call) if call.arguments.is_empty() => {
+                let Expression::Identifier(id) = &call.callee else {
+                    return None;
+                };
+                self.collection_type_for_name(id.name.as_str())
+            }
+            _ => None,
+        }
+    }
+
     /// True for expressions with the native `morph::Date` value type:
     /// `new Date(...)` and bindings typed/initialized as a Date.
     fn is_date_like_expr(&self, expr: &Expression<'a>) -> bool {
@@ -7430,6 +7527,9 @@ impl<'a> CppTranslator<'a> {
     /// numbers, objects) keep their own member/method emission; everything
     /// array-shaped or dynamic goes through the helpers.
     fn is_array_method_receiver(&self, obj: &Expression<'a>) -> bool {
+        if self.collection_kind_of(obj).is_some() {
+            return false;
+        }
         if matches!(obj, Expression::ArrayExpression(_)) {
             return true;
         }
@@ -7503,6 +7603,13 @@ impl<'a> CppTranslator<'a> {
             if self.is_regexp_like_expr(&member.object) {
                 return match method_name {
                     "test" => OperandClass::Boolean,
+                    _ => OperandClass::JsValue,
+                };
+            }
+            if self.collection_kind_of(&member.object).is_some() {
+                return match method_name {
+                    "has" | "delete" => OperandClass::Boolean,
+                    "keys" | "values" | "entries" => OperandClass::JsArray,
                     _ => OperandClass::JsValue,
                 };
             }
@@ -9468,6 +9575,16 @@ impl<'a> CppTranslator<'a> {
                 return format!("morph::js_math::{prop}");
             }
         }
+        if self.collection_kind_of(&m.object).is_some() {
+            match prop.as_str() {
+                // JS `size` is a property; the runtime exposes a method.
+                "size" => return format!("(int)({}.size())", obj),
+                // `delete` is a C++ keyword; the runtime method is `remove`.
+                "delete" => return format!("{}.remove", obj),
+                // Every other supported member is a direct method call.
+                _ => return format!("{}.{}", obj, prop),
+            }
+        }
         if let Some(read) = self.accessor_read(&m.object, &prop, &obj) {
             return read;
         }
@@ -9555,7 +9672,7 @@ impl<'a> CppTranslator<'a> {
         // `new C()` yields a shared_ptr, so members go through `->`.
         // `new Date()` is a value type, so it keeps `.`.
         if matches!(&m.object, Expression::NewExpression(_)) {
-            if self.is_date_like_expr(&m.object) {
+            if self.is_date_like_expr(&m.object) || self.collection_kind_of(&m.object).is_some() {
                 return format!("{}.{}", obj, prop);
             }
             return format!("{}->{}", obj, prop);
@@ -9771,6 +9888,30 @@ impl<'a> CppTranslator<'a> {
                 })
                 .collect();
             return format!("morph::Date({{{}}})", parts.join(", "));
+        }
+        // `new Map(...)` / `new Set(...)` lower to the native collection
+        // types. The checker restricts arguments to zero or one array
+        // literal and rejects copies of an existing collection.
+        if let Expression::Identifier(id) = &n.callee {
+            let name = id.name.as_str();
+            let collection_type = if name == "Map" && self.collection_is_builtin("Map") {
+                Some("morph::Map")
+            } else if name == "Set" && self.collection_is_builtin("Set") {
+                Some("morph::Set")
+            } else {
+                None
+            };
+            if let Some(collection_type) = collection_type {
+                self.ctx.need(collection_type);
+                if n.arguments.is_empty() {
+                    return format!("{}()", collection_type);
+                }
+                if let Some(arg) = n.arguments.first().and_then(|arg| arg.as_expression()) {
+                    let value = self.emit_expression(arg);
+                    return format!("{}({})", collection_type, value);
+                }
+                return format!("{}()", collection_type);
+            }
         }
         // Handle Promise constructor specially
         if callee == "Promise" {

@@ -2986,6 +2986,13 @@ fn api_header_needs_regexp(premain_code: &str, wrapped: &[(String, String)]) -> 
         || wrapped.iter().any(|(_, inner)| inner.contains("morph::RegExp"))
 }
 
+/// True when a module-scope binding is typed `morph::Map`/`morph::Set`.
+/// Only then does the API header need the collections runtime.
+fn api_header_needs_collections(premain_code: &str, wrapped: &[(String, String)]) -> bool {
+    let contains = |text: &str| text.contains("morph::Map") || text.contains("morph::Set");
+    contains(premain_code) || wrapped.iter().any(|(_, inner)| contains(inner))
+}
+
 fn generate_morph_api_header<'w>(
     windows: impl IntoIterator<Item = &'w IRWindow>,
     routes_ir: impl IntoIterator<Item = &'w IRWindow>,
@@ -3014,6 +3021,9 @@ fn generate_morph_api_header<'w>(
     ];
     if api_header_needs_regexp(premain_code, wrapped) {
         lines.push("#include \"types/js_regexp.h\"".to_string());
+    }
+    if api_header_needs_collections(premain_code, wrapped) {
+        lines.push("#include \"types/js_collections.h\"".to_string());
     }
     lines.extend([
         "#include \"reactivity/signal.h\"".to_string(),
@@ -3277,6 +3287,9 @@ pub fn generate_morph_api_header_dev(windows: &[IRWindow], premain_parts: &[Stri
     if api_header_needs_regexp(&premain_code, &[]) {
         lines.push("#include \"types/js_regexp.h\"".to_string());
     }
+    if api_header_needs_collections(&premain_code, &[]) {
+        lines.push("#include \"types/js_collections.h\"".to_string());
+    }
     lines.extend([
         "#include \"reactivity/signal.h\"".to_string(),
         "#include \"reactivity/channel.h\"".to_string(),
@@ -3538,6 +3551,30 @@ mod tests {
         assert!(header.contains("#include \"types/js_regexp.h\""), "{header}");
         let dev = generate_morph_api_header_dev(&[], &[premain.to_string()]);
         assert!(dev.contains("#include \"types/js_regexp.h\""), "{dev}");
+    }
+
+    #[test]
+    fn api_header_includes_collections_only_for_collection_bindings() {
+        let plain = generate_morph_api_header(&[], &[], "", &[], &[], &[], &[]);
+        assert!(!plain.contains("js_collections.h"), "{plain}");
+        let dev_plain = generate_morph_api_header_dev(&[], &[]);
+        assert!(!dev_plain.contains("js_collections.h"), "{dev_plain}");
+
+        for (premain, ty) in [
+            (
+                "namespace app {\nnamespace app {\nmorph::Map registry = morph::Map();\n}\n}",
+                "js_collections.h",
+            ),
+            (
+                "namespace app {\nnamespace app {\nmorph::Set seen = morph::Set();\n}\n}",
+                "js_collections.h",
+            ),
+        ] {
+            let header = generate_morph_api_header(&[], &[], premain, &[], &[], &[], &[]);
+            assert!(header.contains(&format!("#include \"types/{ty}\"")), "{header}");
+            let dev = generate_morph_api_header_dev(&[], &[premain.to_string()]);
+            assert!(dev.contains(&format!("#include \"types/{ty}\"")), "{dev}");
+        }
     }
 
     fn test_window() -> IRWindow {
