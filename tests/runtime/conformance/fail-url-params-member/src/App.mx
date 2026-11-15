@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-url-params-member", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const p = new URLSearchParams("a=1")
+  p.clear()
+  console.log(p.toString())
+}

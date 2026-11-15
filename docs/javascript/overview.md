@@ -109,15 +109,17 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   `ClassName.field` writes; conflicting assignments widen the field to
   `JsLateValue`, and static/private members and accessors keep JS access
   rules
-- Array `push`/`pop`/index access, plus `map`, `filter`, `forEach`, `reduce`, `find`, `findIndex`, `some`, `every`, `sort`, `splice`, `shift`, `unshift`, `fill`, `flat`, `flatMap` on arrays and `JsArray` (callbacks receive `(item)`, `(item, index)`, or `(item, index, array)`)
+- Array `push`/`pop`/index access, plus `map`, `filter`, `forEach`, `reduce`, `reduceRight`, `find`, `findIndex`, `findLast`, `findLastIndex`, `some`, `every`, `sort`, `toSorted`, `toReversed`, `toSpliced`, `with`, `copyWithin`, `splice`, `shift`, `unshift`, `fill`, `flat`, `flatMap` on arrays and `JsArray` (callbacks receive `(item)`, `(item, index)`, or `(item, index, array)`)
 - Object `has`/`keys`/index access
-- String methods on both `JsString` and native `std::string`: `trim`, `toUpperCase`, `toLowerCase`, `indexOf`, `substring`, `slice`, `replace`, `charAt`, plus `split`, `startsWith`, `endsWith`, `includes`, `repeat`, `padStart`, `padEnd` — natives lower to `morph::str::*` helpers, chains nest (see [Native C++ Types](./native-types.md#js-methods-on-natives))
+- String methods on both `JsString` and native `std::string`: `trim`, `toUpperCase`, `toLowerCase`, `indexOf`, `substring`, `slice`, `replace`, `charAt`, `at`, `codePointAt`, `concat`, plus `split`, `startsWith`, `endsWith`, `includes`, `repeat`, `padStart`, `padEnd`; `String.fromCharCode` and `String.raw` tagged templates are supported on the builtin. Natives lower to `morph::str::*` helpers, chains nest (see [Native C++ Types](./native-types.md#js-methods-on-natives))
 - Number `.toString()` on native `int`/`double` (lowers to `morph::str::to_string`)
 - `Math` constants (`PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT1_2`, `SQRT2`) and functions (`min`, `max`, `abs`, `floor`, `ceil`, `round`, `trunc`, `sign`, `pow`, `sqrt`, `cbrt`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `hypot`, `fround`, `random`); arguments coerce through `Number()` (see [Runtime Types](./types.md#math))
 - `Date`: `new Date(...)` (epoch milliseconds, ISO text, or local calendar parts), `Date.now()`, `Date.parse(text)`, `getTime`/`valueOf`, `toISOString`, and local/UTC getters. Invalid dates report `NaN` and `toISOString()` throws a catchable `RangeError`; timezone-aware formatting and setters are rejected (see [Runtime Types](./types.md#date))
 - `RegExp`: literals with no flags or `i`, bound to a local and used directly or through an alias; `.test(text)` and `.exec(text)`, with array-like exec results (`m[0]`, `m.index`, `m.input`, `m.length`). Patterns match UTF-16 code units, `.` excludes all JS line terminators, and `\s` covers JS whitespace. Lookbehind, named groups, backreferences, property escapes, other flags, and generic value positions are rejected (see [Runtime Types](./types.md#regexp))
 - `Map`/`Set`: `new Map()`/`new Set()` with an optional array literal, insertion-ordered `get`/`set`/`add`/`has`/`delete`/`clear`/`size`, `keys`/`values`/`entries`, `for...of`, and `forEach`. Keys use SameValueZero (`NaN` matches, objects by identity); aliases share storage. Annotations, parameters, returns, exports, class fields, and generic value positions are rejected (see [Runtime Types](./types.md#map--set))
 - `Object.assign`/`fromEntries`/`hasOwn` and `Array.from`/`of`: assign object, array, and `JsValue` sources in order; build objects from `[key, value]` pairs, `Map`s, and `Set`s; test own properties on objects, arrays, and `JsValue`s; copy arrays, strings, array-likes, `Map`s, `Set`s, and `JsValue`s; and build arrays from values. Mapping callbacks and spread on these statics are rejected (see [Runtime Types](./types.md#object--array-statics))
+- `String`/`Number` helpers: `String.at`/`codePointAt`/`concat`, `String.fromCharCode`, `String.raw` tagged templates, `Number.MAX_SAFE_INTEGER`/`MIN_SAFE_INTEGER`/`EPSILON`/`MAX_VALUE`/`MIN_VALUE`/`POSITIVE_INFINITY`/`NEGATIVE_INFINITY`/`NaN`, `Number.isSafeInteger`, `Number.parseInt`/`parseFloat`, and `Object.hasOwnProperty` (see [Runtime Types](./types.md#string--number-extras))
+- `URL`/`URLSearchParams`: parse absolute URLs and relative references, read URL fields (`href`, `protocol`, `host`, `pathname`, `search`, `hash`, `origin`, …), and mutate `url.searchParams` with `append`/`set`/`delete`/`sort`. URL field assignment and unsupported members are rejected (see [Runtime Types](./types.md#url--urlsearchparams))
 - `Array.push` on both `JsArray` (`.push`) and `std::vector` (`.push_back`); multi-argument `push`, `unshift`, and `splice` accept spread elements. `.length` on vectors, arrays, and strings alike (`.size()` where native)
 - Console output: `console.log` / `console.warn` / `console.error` / `console.info` print natively (visible in the DevTools **Logs** tab)
 - Destructuring declarations (including at the top of a component body) and callable/event payloads, including defaults (`{ a = 1 }`), rest elements (`{ ...rest }`, `[head, ...tail]`), and computed keys (`{ [key]: value }`). Defaults are lazy and apply only when the value is `undefined`; computed keys evaluate once.
@@ -159,8 +161,9 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   destructure inside the body)
 - C++ keywords used as JS binding or class member names (`double`,
   `template`, `delete`, …)
-- A few JS methods whose receiver is provably a native type (for example
-  array `.toSorted()`, `.reduceRight()`, and string `.at()`)
+- Assigning URL fields (`url.href = ...`), direct `String.raw(...)`
+  calls, and calling array/string helpers whose receiver is a provably
+  native type in an unsupported shape (rejected by `morph check`)
 
 The linter (`morph check`) rejects the constructs listed above with a
 precise error and exits non-zero. A clean `morph check` is the preflight

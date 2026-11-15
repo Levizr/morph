@@ -77,6 +77,21 @@ EXPECTED_REJECTIONS = {
     "statics_of_spread": {"mx-js-syntax"},
     "statics_value": {"mx-js-syntax"},
     "statics_computed": {"mx-js-syntax"},
+    "url_no_args": {"mx-js-syntax"},
+    "url_arity": {"mx-js-syntax"},
+    "url_spread": {"mx-js-syntax"},
+    "url_field": {"mx-js-syntax"},
+    "url_member": {"mx-js-member"},
+    "url_params_arity": {"mx-js-syntax"},
+    "url_params_field": {"mx-js-syntax"},
+    "url_params_member": {"mx-js-member"},
+    "url_params_method_arity": {"mx-js-syntax"},
+    "string_raw_call": {"mx-js-syntax"},
+    "string_static_value": {"mx-js-syntax"},
+    "number_static_value": {"mx-js-syntax"},
+    "hasown_prop_receiver": {"mx-js-method"},
+    "array_extras_receiver": {"mx-js-method"},
+    "array_extras_arity": {"mx-js-syntax"},
     "cpp_keyword_fn": {"mx-js-syntax"},
     "cpp_keyword_name": {"mx-js-syntax"},
     "delete_op": {"mx-js-op"},
@@ -1266,6 +1281,254 @@ case(
     export default function App() {
       const merged = Object["assign"]({}, { a: 1 })
       return (<body><text>{merged.a}</text></body>)
+    }
+    """,
+)
+case(
+    "string_helpers",
+    """
+    export default function App() {
+      const word = "hello"
+      const last = word.at(-1)
+      const first = word.at(0)
+      const code = "héllo".codePointAt(1)
+      const joined = "a".concat("b", 1, true)
+      const chars = String.fromCharCode(72, 105, 33)
+      console.log(last, first, code, joined, chars, word.at(9))
+      return (<body><text>{last} {joined} {chars}</text></body>)
+    }
+    """,
+)
+case(
+    "string_raw",
+    """
+    export default function App() {
+      const text = String.raw`line\n${1 + 1} end`
+      console.log(text)
+      return (<body><text>{text}</text></body>)
+    }
+    """,
+)
+case(
+    "number_helpers",
+    """
+    const maxSafe = Number.MAX_SAFE_INTEGER
+    const minSafe = Number.MIN_SAFE_INTEGER
+    const epsilon = Number.EPSILON
+    const maxValue = Number.MAX_VALUE
+    const minValue = Number.MIN_VALUE
+    const notANumber = Number.NaN
+
+    export default function App() {
+      const safe = Number.isSafeInteger(9007199254740991)
+      const unsafe = Number.isSafeInteger(9007199254740992)
+      const fractional = Number.isSafeInteger(1.5)
+      const parsed = Number.parseInt("ff", 16)
+      const decimal = Number.parseFloat("3.5x")
+      console.log(
+        maxSafe, minSafe, epsilon, maxValue, minValue, notANumber,
+        safe, unsafe, fractional, parsed, decimal,
+      )
+      return (<body><text>{maxSafe} {safe ? "yes" : "no"}</text></body>)
+    }
+    """,
+)
+case(
+    "url_subset",
+    """
+    export default function App() {
+      const url = new URL("https://user:pass@Example.COM:443/a/./b/../c?x=1&y=two#frag")
+      const relative = new URL("../d?q=a+b#h", "https://example.com/a/b/c")
+      const params = url.searchParams
+      params.append("z", "3")
+      const query = new URLSearchParams("a=1&a=2&b=x+y")
+      query.set("a", "9")
+      query.delete("b")
+      query.sort()
+      console.log(
+        url.href, url.protocol, url.username, url.password, url.hostname,
+        url.host, url.port, url.pathname, url.search, url.hash, url.origin,
+        relative.href, query.get("a"), query.getAll("a").join(","),
+        query.has("b"), query.size, query.toString(),
+      )
+      return (<body><text>{url.hostname} {relative.pathname} {query.size}</text></body>)
+    }
+    """,
+)
+case(
+    "url_module",
+    """
+    const moduleUrl = new URL("https://example.com/a/b?x=1")
+    const moduleParams = new URLSearchParams("m=3&n=4")
+    export default function App() {
+      console.log(moduleUrl.href, moduleUrl.pathname, moduleParams.get("n"), moduleParams.size)
+      return (<body><text>{moduleUrl.host} {moduleParams.get("m")}</text></body>)
+    }
+    """,
+)
+case(
+    "array_extras",
+    """
+    export default function App() {
+      const values = [5, 2, 8, 4]
+      const last = values.findLast((x) => x < 6)
+      const lastIndex = values.findLastIndex((x) => x % 2 === 0)
+      const sorted = values.toSorted((a, b) => a - b)
+      const reversed = values.toReversed()
+      const spliced = values.toSpliced(1, 2, 9, 8)
+      const replaced = values.with(-1, 0)
+      const sum = values.reduceRight((acc, x) => acc - x)
+      const copy = [1, 2, 3, 4, 5]
+      copy.copyWithin(0, 3)
+      const untouched = [1, 2, 3]
+      untouched.copyWithin()
+      const splicedZero = values.toSpliced()
+      console.log(
+        last, lastIndex, sorted.join(","), reversed.join(","),
+        spliced.join(","), replaced.join(","), sum, copy.join(","),
+        untouched.join(","), splicedZero.join(","), values.join(","),
+      )
+      return (<body><text>{sorted.join(",")} {last}</text></body>)
+    }
+    """,
+)
+case(
+    "url_no_args",
+    """
+    export default function App() {
+      const u = new URL()
+      return (<body><text>{u.href}</text></body>)
+    }
+    """,
+)
+case(
+    "url_arity",
+    """
+    export default function App() {
+      const u = new URL("https://a.test", "https://b.test", "c")
+      return (<body><text>{u.href}</text></body>)
+    }
+    """,
+)
+case(
+    "url_spread",
+    """
+    export default function App() {
+      const parts = ["https://a.test"]
+      const u = new URL(...parts)
+      return (<body><text>{u.href}</text></body>)
+    }
+    """,
+)
+case(
+    "url_field",
+    """
+    export default function App() {
+      const u = new URL("https://a.test/a")
+      u.href = "https://a.test/b"
+      return (<body><text>{u.href}</text></body>)
+    }
+    """,
+)
+case(
+    "url_member",
+    """
+    export default function App() {
+      const u = new URL("https://a.test/a")
+      return (<body><text>{u.portNumber}</text></body>)
+    }
+    """,
+)
+case(
+    "url_params_arity",
+    """
+    export default function App() {
+      const p = new URLSearchParams("a=1", "b=2")
+      return (<body><text>{p.size}</text></body>)
+    }
+    """,
+)
+case(
+    "url_params_field",
+    """
+    export default function App() {
+      const p = new URLSearchParams("a=1")
+      p.size = 2
+      return (<body><text>{p.size}</text></body>)
+    }
+    """,
+)
+case(
+    "url_params_member",
+    """
+    export default function App() {
+      const p = new URLSearchParams("a=1")
+      p.clear()
+      return (<body><text>{p.toString()}</text></body>)
+    }
+    """,
+)
+case(
+    "url_params_method_arity",
+    """
+    export default function App() {
+      const p = new URLSearchParams("a=1")
+      p.append("b")
+      return (<body><text>{p.toString()}</text></body>)
+    }
+    """,
+)
+case(
+    "string_raw_call",
+    """
+    export default function App() {
+      const text = String.raw("a\\nb")
+      return (<body><text>{text}</text></body>)
+    }
+    """,
+)
+case(
+    "string_static_value",
+    """
+    export default function App() {
+      const f = String.fromCharCode
+      return (<body><text>{f(65)}</text></body>)
+    }
+    """,
+)
+case(
+    "number_static_value",
+    """
+    export default function App() {
+      const f = Number.parseInt
+      return (<body><text>{f("42")}</text></body>)
+    }
+    """,
+)
+case(
+    "hasown_prop_receiver",
+    """
+    export default function App() {
+      const has = (1).hasOwnProperty("a")
+      return (<body><text>{has ? "yes" : "no"}</text></body>)
+    }
+    """,
+)
+case(
+    "array_extras_receiver",
+    """
+    export default function App() {
+      const sorted = "abc".toSorted()
+      return (<body><text>{sorted}</text></body>)
+    }
+    """,
+)
+case(
+    "array_extras_arity",
+    """
+    export default function App() {
+      const next = [1, 2, 3].with(0)
+      return (<body><text>{next.join(",")}</text></body>)
     }
     """,
 )

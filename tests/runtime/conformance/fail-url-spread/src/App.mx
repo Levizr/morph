@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-url-spread", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const parts = ["https://example.com"]
+  const u = new URL(...parts)
+  console.log(u.href)
+}

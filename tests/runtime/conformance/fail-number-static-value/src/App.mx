@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-number-static-value", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const f = Number.parseInt
+  console.log(f("42"))
+}

@@ -44,6 +44,8 @@ const NATIVE_GLOBALS: &[&str] = &[
     "parseInt",
     "parseFloat",
     "Date",
+    "URL",
+    "URLSearchParams",
 ];
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
@@ -458,7 +460,9 @@ impl<'a> Visit<'a> for JsMemberVisitor {
     fn visit_new_expression(&mut self, e: &NewExpression<'a>) {
         if let Expression::Identifier(id) = &e.callee {
             let name = id.name.as_str();
-            if (name == "Map" || name == "Set") && self.unresolved.contains(&id.span.start) {
+            if matches!(name, "Map" | "Set" | "URL" | "URLSearchParams")
+                && self.unresolved.contains(&id.span.start)
+            {
                 self.allowed_new_callees.insert(id.span.start);
             }
         }
@@ -584,7 +588,8 @@ fn check_js_members(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
             if CONVERSION_CALLS.contains(&name) && visitor.allowed_calls.contains(&span.start) {
                 continue;
             }
-            if (name == "Map" || name == "Set") && visitor.allowed_new_callees.contains(&span.start)
+            if matches!(name, "Map" | "Set" | "URL" | "URLSearchParams")
+                && visitor.allowed_new_callees.contains(&span.start)
             {
                 continue;
             }
@@ -2419,6 +2424,8 @@ enum RecvKind {
     Num,
     Bool,
     Date,
+    Url,
+    UrlParams,
 }
 
 /// Builtin namespace members with native lowering (mirrors the
@@ -2467,7 +2474,24 @@ fn supported_builtin_member(root: &str, member: &str) -> bool {
                 | "fround"
                 | "random"
         ) | ("JSON", "parse" | "stringify")
-            | ("Number", "isFinite" | "isNaN" | "isInteger")
+            | (
+                "Number",
+                "isFinite"
+                    | "isNaN"
+                    | "isInteger"
+                    | "isSafeInteger"
+                    | "parseInt"
+                    | "parseFloat"
+                    | "MAX_SAFE_INTEGER"
+                    | "MIN_SAFE_INTEGER"
+                    | "EPSILON"
+                    | "MAX_VALUE"
+                    | "MIN_VALUE"
+                    | "POSITIVE_INFINITY"
+                    | "NEGATIVE_INFINITY"
+                    | "NaN"
+            )
+            | ("String", "fromCharCode" | "raw")
             | ("Object", "keys" | "values" | "entries" | "assign" | "fromEntries" | "hasOwn")
             | ("Array", "isArray" | "from" | "of")
             | ("Date", "now" | "parse")
@@ -2536,6 +2560,10 @@ const fn supported_methods(kind: RecvKind) -> &'static [&'static str] {
             "toLocaleUpperCase",
             "toLocaleLowerCase",
             "toString",
+            "at",
+            "codePointAt",
+            "concat",
+            "hasOwnProperty",
         ],
         RecvKind::Arr => &[
             "push",
@@ -2564,11 +2592,25 @@ const fn supported_methods(kind: RecvKind) -> &'static [&'static str] {
             "flat",
             "flatMap",
             "toString",
+            "findLast",
+            "findLastIndex",
+            "reduceRight",
+            "toSorted",
+            "toReversed",
+            "toSpliced",
+            "with",
+            "copyWithin",
+            "hasOwnProperty",
         ],
-        RecvKind::Obj => &["has", "keys", "get", "values", "entries"],
+        RecvKind::Obj => &["has", "keys", "get", "values", "entries", "hasOwnProperty"],
         RecvKind::Num => &["toString", "toFixed", "toPrecision", "toExponential"],
         RecvKind::Bool => &["toString"],
         RecvKind::Date => DATE_METHODS,
+        RecvKind::Url => &["toString"],
+        RecvKind::UrlParams => &[
+            "append", "delete", "get", "getAll", "has", "set", "sort", "keys", "values", "entries",
+            "forEach", "toString",
+        ],
     }
 }
 
@@ -2580,6 +2622,8 @@ const fn recv_kind_name(kind: RecvKind) -> &'static str {
         RecvKind::Num => "numbers",
         RecvKind::Bool => "booleans",
         RecvKind::Date => "dates",
+        RecvKind::Url => "URLs",
+        RecvKind::UrlParams => "URLSearchParams",
     }
 }
 
@@ -7120,6 +7164,256 @@ fn check_object_array_statics(
         .collect()
 }
 
+/// `mx-js-syntax` / `mx-js-member`: URL constructor shapes and the
+/// read-only URL property subset. The runtime exposes URL fields as
+/// accessors; setters and unknown members would fail the C++ compile.
+fn check_url_usage(
+    program: &Program,
+    content: &str,
+    file_path: &str,
+    offsets: &[usize],
+) -> Vec<LintError> {
+    const URL_PROPERTIES: &[&str] = &[
+        "href",
+        "protocol",
+        "username",
+        "password",
+        "hostname",
+        "host",
+        "port",
+        "pathname",
+        "search",
+        "hash",
+        "origin",
+        "searchParams",
+    ];
+    const URL_PARAMS_PROPERTIES: &[&str] = &["size"];
+
+    fn recv_kind<'a>(
+        expr: &'a Expression<'a>,
+        states: &HashMap<String, RecvKind>,
+    ) -> Option<RecvKind> {
+        match expr {
+            Expression::NewExpression(n) if matches!(&n.callee, Expression::Identifier(id) if id.name.as_str() == "URL") => {
+                Some(RecvKind::Url)
+            }
+            Expression::NewExpression(n)
+                if matches!(
+                    &n.callee,
+                    Expression::Identifier(id) if id.name.as_str() == "URLSearchParams"
+                ) =>
+            {
+                Some(RecvKind::UrlParams)
+            }
+            Expression::StaticMemberExpression(m)
+                if m.property.name.as_str() == "searchParams"
+                    && matches!(recv_kind(&m.object, states), Some(RecvKind::Url)) =>
+            {
+                Some(RecvKind::UrlParams)
+            }
+            Expression::Identifier(id) => states.get(id.name.as_str()).copied(),
+            Expression::TSAsExpression(a) => recv_kind(&a.expression, states),
+            Expression::TSNonNullExpression(n) => recv_kind(&n.expression, states),
+            Expression::ParenthesizedExpression(p) => recv_kind(&p.expression, states),
+            _ => None,
+        }
+    }
+
+    struct Visitor<'a> {
+        states: &'a HashMap<String, RecvKind>,
+        allowed_statics: HashSet<u32>,
+        out: Vec<(u32, &'static str, String, String)>,
+    }
+
+    impl Visitor<'_> {
+        fn gate(&mut self, start: u32, code: &'static str, message: String, hint: &str) {
+            self.out.push((start, code, message, hint.to_string()));
+        }
+
+        fn check_static_member(&mut self, e: &StaticMemberExpression<'_>) {
+            let Expression::Identifier(root) = &e.object else { return };
+            let prop = e.property.name.as_str();
+            let gated = matches!((root.name.as_str(), prop), ("String", "raw" | "fromCharCode"))
+                || matches!(
+                    (root.name.as_str(), prop),
+                    ("Number", "isSafeInteger" | "parseInt" | "parseFloat")
+                );
+            if gated && !self.allowed_statics.contains(&e.span.start) {
+                let (message, hint) = if prop == "raw" {
+                    (
+                        "`String.raw` is only supported as a tagged template".to_string(),
+                        "Use String.raw`...` instead of calling the function directly",
+                    )
+                } else {
+                    (
+                        format!("`{}.{prop}` must be called directly", root.name),
+                        "Assigning the builtin function itself is not supported",
+                    )
+                };
+                self.gate(e.property.span.start, "mx-js-syntax", message, hint);
+            }
+        }
+
+        fn check_member(&mut self, object: &Expression<'_>, prop: &str, start: u32) {
+            let Some(kind) = recv_kind(object, self.states) else { return };
+            match kind {
+                RecvKind::Url => {
+                    if !URL_PROPERTIES.contains(&prop)
+                        && !supported_methods(RecvKind::Url).contains(&prop)
+                    {
+                        self.gate(
+                            start,
+                            "mx-js-member",
+                            format!("URL member `.{prop}` is not implemented"),
+                            "Use href/protocol/host/pathname/search/hash/searchParams or `.toString()`",
+                        );
+                    }
+                }
+                RecvKind::UrlParams => {
+                    if !URL_PARAMS_PROPERTIES.contains(&prop)
+                        && !supported_methods(RecvKind::UrlParams).contains(&prop)
+                    {
+                        self.gate(
+                            start,
+                            "mx-js-member",
+                            format!("URLSearchParams member `.{prop}` is not implemented"),
+                            "Use append/delete/get/getAll/has/set/sort/keys/values/entries/forEach/size/toString",
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl<'a> Visit<'a> for Visitor<'a> {
+        fn visit_new_expression(&mut self, e: &NewExpression<'a>) {
+            if let Expression::Identifier(id) = &e.callee {
+                match id.name.as_str() {
+                    "URL" => {
+                        let spread =
+                            e.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_)));
+                        if spread || e.arguments.is_empty() || e.arguments.len() > 2 {
+                            self.gate(
+                                e.span.start,
+                                "mx-js-syntax",
+                                "`new URL(...)` accepts one or two arguments".to_string(),
+                                "Pass the input string and, optionally, a base URL",
+                            );
+                        }
+                    }
+                    "URLSearchParams" => {
+                        let spread =
+                            e.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_)));
+                        if spread || e.arguments.len() > 1 {
+                            self.gate(
+                                e.span.start,
+                                "mx-js-syntax",
+                                "`new URLSearchParams(...)` accepts zero or one argument"
+                                    .to_string(),
+                                "Pass a query string, array of pairs, or object",
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            oxc_ast_visit::walk::walk_new_expression(self, e);
+        }
+
+        fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(m) = &e.callee {
+                if let Expression::Identifier(root) = &m.object {
+                    let prop = m.property.name.as_str();
+                    let supported = matches!(
+                        (root.name.as_str(), prop),
+                        ("String", "fromCharCode")
+                            | ("Number", "isSafeInteger" | "parseInt" | "parseFloat")
+                    );
+                    if supported {
+                        self.allowed_statics.insert(m.span.start);
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_call_expression(self, e);
+        }
+
+        fn visit_tagged_template_expression(&mut self, e: &TaggedTemplateExpression<'a>) {
+            if let Expression::StaticMemberExpression(m) = &e.tag {
+                if matches!(&m.object, Expression::Identifier(root) if root.name.as_str() == "String")
+                    && m.property.name.as_str() == "raw"
+                {
+                    self.allowed_statics.insert(m.span.start);
+                }
+            }
+            oxc_ast_visit::walk::walk_tagged_template_expression(self, e);
+        }
+
+        fn visit_static_member_expression(&mut self, e: &StaticMemberExpression<'a>) {
+            self.check_static_member(e);
+            self.check_member(&e.object, e.property.name.as_str(), e.property.span.start);
+            oxc_ast_visit::walk::walk_static_member_expression(self, e);
+        }
+
+        fn visit_computed_member_expression(&mut self, e: &ComputedMemberExpression<'a>) {
+            if let Expression::StringLiteral(prop) = &e.expression {
+                self.check_member(&e.object, prop.value.as_str(), e.span.start);
+            }
+            oxc_ast_visit::walk::walk_computed_member_expression(self, e);
+        }
+
+        fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+            let target = match &a.left {
+                AssignmentTarget::StaticMemberExpression(m) => {
+                    Some((&m.object, m.property.name.as_str(), m.property.span.start))
+                }
+                AssignmentTarget::ComputedMemberExpression(m) => match &m.expression {
+                    Expression::StringLiteral(prop) => {
+                        Some((&m.object, prop.value.as_str(), m.span.start))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((object, prop, start)) = target {
+                let kind = recv_kind(object, self.states);
+                if matches!(kind, Some(RecvKind::Url | RecvKind::UrlParams))
+                    && (URL_PROPERTIES.contains(&prop)
+                        || URL_PARAMS_PROPERTIES.contains(&prop)
+                        || supported_methods(RecvKind::Url).contains(&prop)
+                        || supported_methods(RecvKind::UrlParams).contains(&prop))
+                {
+                    self.gate(
+                        start,
+                        "mx-js-syntax",
+                        format!("URL member `.{prop}` is read-only in the native subset"),
+                        "Build a new URL/URLSearchParams value instead of assigning to its fields",
+                    );
+                }
+            }
+            oxc_ast_visit::walk::walk_assignment_expression(self, a);
+        }
+    }
+
+    let states = collect_state_kinds(program, content);
+    let mut visitor = Visitor { states: &states, allowed_statics: HashSet::new(), out: Vec::new() };
+    visitor.visit_program(program);
+    let mut out = Vec::new();
+    for (start, code, message, hint) in visitor.out {
+        let (line, col) = offset_to_line_col_fast(offsets, start);
+        out.push(LintError {
+            severity: "error".into(),
+            code: code.into(),
+            message,
+            suggestion: Some(hint),
+            file_path: file_path.into(),
+            line,
+            col,
+        });
+    }
+    out
+}
+
 /// `mx-js-method`: method calls on provably-typed receivers where the
 /// runtime type has no such method. Anything unprovable stays quiet;
 /// anything supported stays quiet; the rest names the exact method.
@@ -7142,6 +7436,18 @@ fn check_js_method_calls(
             Expression::NewExpression(n) if matches!(&n.callee, Expression::Identifier(id) if id.name.as_str() == "Date") => {
                 Some(RecvKind::Date)
             }
+            Expression::NewExpression(n) if matches!(&n.callee, Expression::Identifier(id) if id.name.as_str() == "URL") => {
+                Some(RecvKind::Url)
+            }
+            Expression::NewExpression(n) if matches!(&n.callee, Expression::Identifier(id) if id.name.as_str() == "URLSearchParams") => {
+                Some(RecvKind::UrlParams)
+            }
+            Expression::StaticMemberExpression(m)
+                if m.property.name.as_str() == "searchParams"
+                    && matches!(recv_of(&m.object, states), Some(RecvKind::Url)) =>
+            {
+                Some(RecvKind::UrlParams)
+            }
             Expression::Identifier(id) => states.get(id.name.as_str()).copied(),
             Expression::TSAsExpression(a) => recv_of(&a.expression, states),
             Expression::TSNonNullExpression(n) => recv_of(&n.expression, states),
@@ -7149,12 +7455,53 @@ fn check_js_method_calls(
             _ => None,
         }
     }
+    /// Method-call shapes the native runtime cannot express. Extra
+    /// arguments JS ignores are left alone when the lowering drops them;
+    /// missing arguments change the call into a compile error, so they are
+    /// rejected here with an actionable message.
+    fn arity_issue(kind: RecvKind, method: &str, argc: usize) -> Option<(String, String)> {
+        let (message, hint) = match (kind, method) {
+            (RecvKind::Arr, "findLast" | "findLastIndex" | "reduceRight") if argc == 0 => (
+                format!("`.{method}()` requires a callback"),
+                "Pass a callback as the first argument",
+            ),
+            (RecvKind::Arr, "with") if argc != 2 => (
+                "`.with()` requires an index and a value".to_string(),
+                "Call `arr.with(index, value)`",
+            ),
+            (RecvKind::UrlParams, "append" | "set") if argc != 2 => (
+                format!("`.{method}()` requires a name and a value"),
+                "Pass both the parameter name and value",
+            ),
+            (RecvKind::UrlParams, "delete" | "has") if argc == 0 || argc > 2 => (
+                format!("`.{method}()` accepts a name and an optional value"),
+                "Pass the parameter name and, optionally, its value",
+            ),
+            (RecvKind::UrlParams, "get" | "getAll") if argc != 1 => (
+                format!("`.{method}()` requires a parameter name"),
+                "Pass exactly one parameter name",
+            ),
+            (RecvKind::UrlParams, "sort" | "keys" | "values" | "entries" | "toString")
+                if argc != 0 =>
+            {
+                (format!("`.{method}()` takes no arguments"), "Remove the extra arguments")
+            }
+            (RecvKind::UrlParams, "forEach") if argc != 1 => {
+                ("`.forEach()` requires a callback".to_string(), "Pass exactly one callback")
+            }
+            (RecvKind::Url, "toString") if argc != 0 => {
+                ("`.toString()` takes no arguments".to_string(), "Remove the extra arguments")
+            }
+            _ => return None,
+        };
+        Some((message.to_string(), hint.to_string()))
+    }
     struct Visitor<'a> {
         states: &'a HashMap<String, RecvKind>,
         /// Spans of `.map` calls that are direct JSX children (list
         /// position): the only place list rendering lowers them.
         list_maps: HashSet<u32>,
-        out: Vec<(u32, u32, String, String)>,
+        out: Vec<(u32, u32, String, String, &'static str)>,
     }
     /// `arr.map(item => <jsx/>)` directly inside JSX children lowers
     /// through the list machinery (see the walker's `try_list_from_map`),
@@ -7244,12 +7591,28 @@ fn check_js_method_calls(
                     let jsx_map_outside_list = method == "map"
                         && is_list_map_call(e)
                         && !self.list_maps.contains(&e.span.start);
-                    if jsx_map_outside_list || !supported_methods(kind).contains(&method.as_str()) {
+                    let supported = supported_methods(kind).contains(&method.as_str());
+                    if jsx_map_outside_list || !supported {
                         self.out.push((
                             me.span().start,
                             me.span().end,
-                            method,
-                            recv_kind_name(kind).to_string(),
+                            format!(
+                                "Method `.{method}()` is not implemented for {}",
+                                recv_kind_name(kind)
+                            ),
+                            "Check the runtime type docs for supported methods, or use a `.cpp` helper"
+                                .to_string(),
+                            "mx-js-method",
+                        ));
+                    } else if let Some((message, hint)) =
+                        arity_issue(kind, &method, e.arguments.len())
+                    {
+                        self.out.push((
+                            me.span().start,
+                            me.span().end,
+                            message,
+                            hint,
+                            "mx-js-syntax",
                         ));
                     }
                 }
@@ -7273,8 +7636,13 @@ fn check_js_method_calls(
                             self.out.push((
                                 me.span().start,
                                 me.span().end,
-                                method,
-                                recv_kind_name(kind).to_string(),
+                                format!(
+                                    "Method `.{method}()` is not implemented for {}",
+                                    recv_kind_name(kind)
+                                ),
+                                "Check the runtime type docs for supported methods, or use a `.cpp` helper"
+                                    .to_string(),
+                                "mx-js-method",
                             ));
                         }
                     }
@@ -7287,17 +7655,17 @@ fn check_js_method_calls(
     let mut visitor = Visitor { states: &states, list_maps: HashSet::new(), out: Vec::new() };
     visitor.visit_program(program);
     let mut out = Vec::new();
-    for (start, _end, method, kind) in &visitor.out {
+    for (start, _end, message, suggestion, code) in &visitor.out {
         let (line, col) = offset_to_line_col_fast(offsets, *start);
-        let suggestion = if method == "length" {
+        let suggestion = if message.contains("`.length()`") {
             "Did you mean the `length` property (no call)?".to_string()
         } else {
-            "Check the runtime type docs for supported methods, or use a `.cpp` helper".to_string()
+            suggestion.clone()
         };
         out.push(LintError {
             severity: "error".into(),
-            code: "mx-js-method".into(),
-            message: format!("Method `.{method}()` is not implemented for {kind}"),
+            code: code.to_string(),
+            message: message.clone(),
             suggestion: Some(suggestion),
             file_path: file_path.into(),
             line,
@@ -7567,15 +7935,38 @@ fn collect_state_kinds(program: &Program, content: &str) -> HashMap<String, Recv
             // morphState-derived kind when both apply.
             if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) {
                 let text = span_text(self.content, init.span().start, init.span().end);
-                let annotated = d.type_annotation.as_ref().is_some_and(|a| {
+                let annotation = d.type_annotation.as_ref().map(|a| {
                     span_text(self.content, a.span().start, a.span().end)
                         .trim()
                         .trim_start_matches(':')
                         .trim()
-                        == "Date"
                 });
-                let kind =
-                    if annotated { Some(RecvKind::Date) } else { sniff_state_kind(None, text) };
+                let annotated = match annotation {
+                    Some("Date") => Some(RecvKind::Date),
+                    Some("URL") => Some(RecvKind::Url),
+                    Some("URLSearchParams") => Some(RecvKind::UrlParams),
+                    _ => None,
+                };
+                let initialized = match init {
+                    Expression::NewExpression(n) => match &n.callee {
+                        Expression::Identifier(callee) if callee.name.as_str() == "URL" => {
+                            Some(RecvKind::Url)
+                        }
+                        Expression::Identifier(callee)
+                            if callee.name.as_str() == "URLSearchParams" =>
+                        {
+                            Some(RecvKind::UrlParams)
+                        }
+                        _ => None,
+                    },
+                    Expression::StaticMemberExpression(m)
+                        if m.property.name.as_str() == "searchParams" =>
+                    {
+                        Some(RecvKind::UrlParams)
+                    }
+                    _ => None,
+                };
+                let kind = annotated.or(initialized).or_else(|| sniff_state_kind(None, text));
                 if let Some(kind) = kind {
                     self.out.entry(id.name.to_string()).or_insert(kind);
                 }
@@ -7594,11 +7985,11 @@ fn collect_state_kinds(program: &Program, content: &str) -> HashMap<String, Recv
     loop {
         let mut changed = false;
         for (dst, src) in &collector.aliases {
-            if collector.out.get(src) == Some(&RecvKind::Date)
-                && collector.out.get(dst) != Some(&RecvKind::Date)
-            {
-                collector.out.insert(dst.clone(), RecvKind::Date);
-                changed = true;
+            if let Some(kind) = collector.out.get(src).copied() {
+                if collector.out.get(dst) != Some(&kind) {
+                    collector.out.insert(dst.clone(), kind);
+                    changed = true;
+                }
             }
         }
         if !changed {
@@ -7738,6 +8129,8 @@ pub fn check(source: &str, file_path: &str) -> Vec<LintError> {
         errors.extend(check_collection_usage(&ret.program, source, file_path, &offsets));
         // Object/Array static argument shapes and value positions.
         errors.extend(check_object_array_statics(&ret.program, source, file_path, &offsets));
+        // URL/URLSearchParams constructor shapes, members, and read-only fields.
+        errors.extend(check_url_usage(&ret.program, source, file_path, &offsets));
         // Hoisting and temporal-dead-zone rules for `var`/`let`/`const`.
         errors.extend(check_js_declarations(&ret.program, file_path, &offsets));
         // Unimplemented methods on provably-typed receivers.
@@ -7933,6 +8326,8 @@ static UNSUPPORTED_JS_ROOTS: &[&str] = &[
     "Float64Array",
     "BigInt64Array",
     "BigUint64Array",
+    "URL",
+    "URLSearchParams",
 ];
 
 /// `console` itself is supported, but only these methods exist natively.
@@ -12904,8 +13299,8 @@ mod tests {
                 "strings",
             ),
             (
-                "const [items, setItems] = morphState([1, 2]);\n  const v = items.toSorted();",
-                "toSorted",
+                "const [items, setItems] = morphState([1, 2]);\n  const v = items.toFancySort();",
+                "toFancySort",
                 "arrays",
             ),
             ("const v = \"abc\".length();", "length", "strings"),
@@ -12922,6 +13317,41 @@ mod tests {
             assert_eq!(err.severity, "error");
             assert!(err.message.contains(&format!(".{method}()")), "{err:?}");
             assert!(err.message.contains(kind), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn part_4e_methods_are_supported() {
+        let content = "import { morphState } from 'morph'\nexport default function App() {\n  const [items] = morphState([1, 2, 3]);\n  const a = items.findLast((x) => x < 3);\n  const b = items.toSorted((a, b) => a - b);\n  const c = items.with(0, 9);\n  items.copyWithin();\n  const z = items.toSpliced();\n  const d = \"abc\".at(-1);\n  const e = \"abc\".codePointAt(0);\n  const f = \"a\".concat(\"b\");\n  const u = new URL(\"https://example.com/a?x=1\");\n  const g = u.href;\n  const p = new URLSearchParams(\"a=1\");\n  p.append(\"b\", \"2\");\n  const h = p.get(\"a\");\n  return (<div>{a}{b}{c}{d}{e}{f}{g}{h}</div>)\n}\n";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-method"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-js-member"), "{errs:?}");
+    }
+
+    #[test]
+    fn part_4e_rejects_bad_shapes() {
+        let cases = [
+            ("const u = new URL();", "mx-js-syntax"),
+            ("const u = new URL(\"https://a.test\", \"https://b.test\", \"c\");", "mx-js-syntax"),
+            ("const u = new URL(\"https://a.test\"); u.href = \"x\";", "mx-js-syntax"),
+            ("const u = new URL(\"https://a.test\"); const v = u.portNumber;", "mx-js-member"),
+            ("const p = new URLSearchParams(\"a=1\", \"b=2\");", "mx-js-syntax"),
+            ("const p = new URLSearchParams(\"a=1\"); p.size = 2;", "mx-js-syntax"),
+            ("const p = new URLSearchParams(\"a=1\"); p.clear();", "mx-js-member"),
+            ("const p = new URLSearchParams(\"a=1\"); p.append(\"b\");", "mx-js-syntax"),
+            ("const r = String.raw(\"a\");", "mx-js-syntax"),
+            ("const f = String.fromCharCode;", "mx-js-syntax"),
+            ("const f = Number.parseInt;", "mx-js-syntax"),
+            ("const has = (1).hasOwnProperty(\"a\");", "mx-js-method"),
+            ("const s = \"abc\".toSorted();", "mx-js-method"),
+            ("const next = [1, 2].with(0);", "mx-js-syntax"),
+        ];
+        for (body, code) in cases {
+            let content = format!(
+                "export default function App() {{\n  {body}\n  return (<div>x</div>)\n}}\n"
+            );
+            let errs = check(&content, "App.mx");
+            assert!(errs.iter().any(|e| e.code == code), "expected {code} for {body}: {errs:?}");
         }
     }
 

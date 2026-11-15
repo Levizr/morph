@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-url-params-arity", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const p = new URLSearchParams("a=1", "b=2")
+  console.log(p.size)
+}

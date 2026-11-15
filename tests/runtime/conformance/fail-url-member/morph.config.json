@@ -1,0 +1,11 @@
+{
+  "name": "fail-url-member",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-url-member"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

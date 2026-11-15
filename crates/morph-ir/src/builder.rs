@@ -1676,6 +1676,11 @@ impl IRBuilder {
         // bracket lookup; the declaration itself is translated separately.
         for (name, ty) in &module.global_var_types {
             frame.types.insert(name.clone(), ty.clone());
+            // Component/node snippets also receive ambient types from
+            // IRWindow's module bindings; record the type there so native
+            // values (`morph::URL`) lower field reads to method calls even
+            // outside the defining module function.
+            Self::set_module_binding_type(module_path, name, ty, ctx);
         }
         // Identifier handler refs call zero-param functions as `f()`.
         for fd in module
@@ -2221,6 +2226,17 @@ impl IRBuilder {
         m.insert("setter".into(), setter.to_string());
         if !ctx.shared_entries.iter().any(|e| e.get("key") == m.get("key")) {
             ctx.shared_entries.push(m);
+        }
+    }
+
+    /// Attach the C++ type of a module-level binding for codegen's
+    /// ambient type map (node expressions use it for member lowering).
+    fn set_module_binding_type(module_path: &Path, name: &str, ty: &str, ctx: &mut BuilderCtx) {
+        let key = binding_identity(module_path, name);
+        if let Some(entry) =
+            ctx.module_bindings.iter_mut().find(|entry| entry.get("key").is_some_and(|k| k == &key))
+        {
+            entry.insert("type".into(), ty.to_string());
         }
     }
 

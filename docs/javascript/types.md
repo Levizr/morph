@@ -71,6 +71,9 @@ String type with JS-compatible methods:
 | `toLowerCase()` | Convert to lowercase |
 | `trim()` | Remove whitespace |
 | `charAt(i)` | Get character at index |
+| `at(i)` | Code-point index with negative indexing; out of range → `undefined` |
+| `codePointAt(i)` | Unicode code point at a code-point index; out of range → `undefined` |
+| `concat(x, …)` | Concatenate values into a new string |
 | `indexOf(s)` | Find substring position |
 | `substring(start, end)` | Extract substring |
 | `slice(start, end)` | Extract substring |
@@ -78,6 +81,18 @@ String type with JS-compatible methods:
 | `split(sep)` | Split into array |
 
 String concatenation with `+` works: `"count: " + 42` produces `"count: 42"`.
+
+`String.fromCharCode(...codes)` builds a string from UTF-16 code units (each argument is masked to 16 bits, like JS). `String.raw` is supported only as a tagged template (`String.raw\`a\\n${x}\``); calling it directly is rejected. `at` and `codePointAt` index UTF-8 code points, which matches JS for BMP text; astral characters count as one index instead of two surrogate halves, and `codePointAt` returns `undefined` past the end.
+
+### String / Number extras
+
+| Form | Description |
+|---|---|
+| `Number.MAX_SAFE_INTEGER` / `MIN_SAFE_INTEGER` | Safe-integer bounds (`±9007199254740991`) |
+| `Number.EPSILON` / `MAX_VALUE` / `MIN_VALUE` | IEEE-754 constants |
+| `Number.POSITIVE_INFINITY` / `NEGATIVE_INFINITY` / `NaN` | Numeric sentinels |
+| `Number.isSafeInteger(x)` | No coercion; `true` only for finite integral values inside the safe range |
+| `Number.parseInt(s, radix?)` / `Number.parseFloat(s)` | Same lowering as the global `parseInt`/`parseFloat` |
 
 ## JsArray
 
@@ -92,6 +107,12 @@ Array backed by `shared_ptr<vector<JsValue>>`:
 | `includes(v, from?)` | Strict-equality membership |
 | `indexOf(v, from?)` / `lastIndexOf(v, from?)` | Strict-equality search |
 | `at(i)` | Index access with JS negative indexing; out of range → `undefined` |
+| `findLast(cb)` / `findLastIndex(cb)` | Search from the end; callback receives `(item, index, array)` |
+| `reduceRight(cb, initial?)` | Right-to-left reduction |
+| `toSorted(cmp?)` / `toReversed()` | Copying variants of `sort`/`reverse` |
+| `toSpliced(start?, deleteCount?, …items)` | Copying variant of `splice` |
+| `with(index, value)` | Copy with one index replaced; negative indices count from the end |
+| `copyWithin(target?, start?, end?)` | Copy a range in place, returns the array; no arguments is a no-op |
 | `reverse()` | Reverse in place, returns the array |
 | `toString()` | Same as `join()` |
 | `index(i)` | Access by index |
@@ -107,6 +128,7 @@ Object backed by `shared_ptr<unordered_map<string, JsValue>>`:
 | `has(key)` | Check if key exists |
 | `keys()` / `values()` / `entries()` | Enumerate properties |
 | `index(key)` | Access by key (also `obj["key"]`) |
+| `hasOwnProperty(key)` | Own-property check; also accepts arrays, strings, and `JsValue` receivers |
 
 Object enumeration — `Object.keys`/`values`/`entries` and `JSON.stringify` — walks keys in **sorted order**, not JavaScript insertion order. This is a deliberate trade-off of the unordered-map runtime (O(1) point lookups, see [`docs/future/shipped/kill-runtime-strings.md`](../future/shipped/kill-runtime-strings.md)); output is deterministic, but don't rely on insertion order.
 
@@ -212,6 +234,21 @@ Collections must be bound to a local with `new Map(...)` / `new Set(...)`; modul
 Module-scope and component-level `const`s keep their inferred result type at every use site, so `moduleMerged.b` reads through the object bracket lookup and `moduleOf[1]` works. `Object.assign` lowers to a plain runtime function (not a capturing lambda), so it is valid in namespace-scope initializers.
 
 `morph check` rejects non-object `Object.assign` targets, primitive sources, spread arguments on these statics, `Object.fromEntries` arity other than one, `Object.hasOwn` arity other than two and non-primitive keys, `Array.from` mapping callbacks and unsupported inputs, and using any static as a value or via computed access (`Object["assign"]`). `Array.of(...items)` remains blocked by the general call-spread gate.
+
+## URL / URLSearchParams
+
+`new URL(input, base?)` and `new URLSearchParams(init?)` lower to the native `morph::URL` / `morph::URLSearchParams` value types (`runtime/cpp/types/js_url.h`). The URL parser handles absolute URLs and relative resolution against a base string; URLSearchParams accepts a query string, an array of `[name, value]` pairs, an object, another params object, or no argument.
+
+```
+const url = new URL("../d?q=1", "https://example.com/a/b")
+const params = url.searchParams
+params.append("page", "2")
+console.log(url.href, params.get("q"))
+```
+
+URL members are read-only properties: `href`, `protocol`, `username`, `password`, `hostname`, `host`, `port`, `pathname`, `search`, `hash`, `origin`, and `searchParams`. Assigning any of them is rejected (`mx-js-syntax`); mutate `searchParams` instead. `toString()` returns `href`, and URL values stringify and compare by their serialized href.
+
+URLSearchParams supports `size` (property), `get`, `getAll`, `has` (name, or name + value), `append`, `set`, `delete`, `sort`, `keys`, `values`, `entries`, `forEach`, and `toString`. Mutating `url.searchParams` updates the URL's query. `append`/`set` require exactly a name and value; `get`/`getAll` require a name; zero-argument methods reject extra arguments. The constructor takes zero or one argument, and spread constructor arguments are rejected.
 
 ## JsBoolean
 

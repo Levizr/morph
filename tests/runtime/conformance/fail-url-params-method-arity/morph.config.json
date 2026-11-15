@@ -1,0 +1,11 @@
+{
+  "name": "fail-url-params-method-arity",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-url-params-method-arity"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

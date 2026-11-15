@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-url-member", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const u = new URL("https://example.com/a")
+  console.log(u.portNumber)
+}

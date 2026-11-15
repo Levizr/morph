@@ -1618,6 +1618,20 @@ fn ambient_state_types(win: &IRWindow) -> std::collections::HashMap<String, Stri
             }
         }
     }
+    // Module-level values with a recorded native type (URL/URLSearchParams,
+    // JS objects, collections) keep that type in node expressions.
+    for b in &win.module_bindings {
+        let key = if b.get("kind").map(String::as_str) == Some("import") {
+            b.get("local")
+        } else {
+            b.get("name")
+        };
+        if let (Some(key), Some(ty)) = (key, b.get("type")) {
+            if !key.is_empty() && !ty.is_empty() && ty != "auto" {
+                types.insert(key.clone(), ty.clone());
+            }
+        }
+    }
     types
 }
 
@@ -2993,6 +3007,13 @@ fn api_header_needs_collections(premain_code: &str, wrapped: &[(String, String)]
     contains(premain_code) || wrapped.iter().any(|(_, inner)| contains(inner))
 }
 
+/// True when a module-scope binding is typed `morph::URL`/`URLSearchParams`.
+fn api_header_needs_url(premain_code: &str, wrapped: &[(String, String)]) -> bool {
+    let contains =
+        |text: &str| text.contains("morph::URL") || text.contains("morph::URLSearchParams");
+    contains(premain_code) || wrapped.iter().any(|(_, inner)| contains(inner))
+}
+
 fn generate_morph_api_header<'w>(
     windows: impl IntoIterator<Item = &'w IRWindow>,
     routes_ir: impl IntoIterator<Item = &'w IRWindow>,
@@ -3024,6 +3045,9 @@ fn generate_morph_api_header<'w>(
     }
     if api_header_needs_collections(premain_code, wrapped) {
         lines.push("#include \"types/js_collections.h\"".to_string());
+    }
+    if api_header_needs_url(premain_code, wrapped) {
+        lines.push("#include \"types/js_url.h\"".to_string());
     }
     lines.extend([
         "#include \"reactivity/signal.h\"".to_string(),
@@ -3289,6 +3313,9 @@ pub fn generate_morph_api_header_dev(windows: &[IRWindow], premain_parts: &[Stri
     }
     if api_header_needs_collections(&premain_code, &[]) {
         lines.push("#include \"types/js_collections.h\"".to_string());
+    }
+    if api_header_needs_url(&premain_code, &[]) {
+        lines.push("#include \"types/js_url.h\"".to_string());
     }
     lines.extend([
         "#include \"reactivity/signal.h\"".to_string(),

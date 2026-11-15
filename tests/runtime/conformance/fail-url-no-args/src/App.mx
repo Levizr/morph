@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-url-no-args", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const u = new URL()
+  console.log(u.href)
+}

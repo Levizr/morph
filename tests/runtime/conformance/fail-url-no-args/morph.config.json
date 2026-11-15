@@ -1,0 +1,11 @@
+{
+  "name": "fail-url-no-args",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-url-no-args"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

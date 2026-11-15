@@ -1,0 +1,11 @@
+{
+  "name": "fail-hasown-receiver",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-hasown-receiver"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

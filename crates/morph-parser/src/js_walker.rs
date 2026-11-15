@@ -2215,6 +2215,8 @@ fn top_level_dynamic_type(
             match name {
                 "Map" => Some("morph::Map"),
                 "Set" => Some("morph::Set"),
+                "URL" => Some("morph::URL"),
+                "URLSearchParams" => Some("morph::URLSearchParams"),
                 _ => None,
             }
         }
@@ -2241,6 +2243,17 @@ fn top_level_dynamic_type(
             }
             _ => None,
         },
+        // `const params = new URL(...).searchParams` keeps the params type
+        // at every use site (append/set/delete/... lower to the runtime).
+        Expression::StaticMemberExpression(m)
+            if m.property.name.as_str() == "searchParams"
+                && matches!(
+                    top_level_dynamic_type(&m.object, known_classes),
+                    Some("morph::URL")
+                ) =>
+        {
+            Some("morph::URLSearchParams")
+        }
         Expression::ParenthesizedExpression(p) => {
             top_level_dynamic_type(&p.expression, known_classes)
         }

@@ -74,6 +74,7 @@ run_pass pass-date
 run_pass pass-regexp
 run_pass pass-collections
 run_pass pass-object-array-statics
+run_pass pass-string-number-url
 run_pass pass-window
 run_pass pass-late-values
 run_pass pass-control-flow
@@ -197,6 +198,21 @@ run_fail fail-statics-from-spread mx-js-syntax
 run_fail fail-statics-of-spread mx-js-syntax
 run_fail fail-statics-value mx-js-syntax
 run_fail fail-statics-computed mx-js-syntax
+run_fail fail-url-no-args mx-js-syntax
+run_fail fail-url-arity mx-js-syntax
+run_fail fail-url-spread mx-js-syntax
+run_fail fail-url-field mx-js-syntax
+run_fail fail-url-member mx-js-member
+run_fail fail-url-params-arity mx-js-syntax
+run_fail fail-url-params-field mx-js-syntax
+run_fail fail-url-params-member mx-js-member
+run_fail fail-url-params-method-arity mx-js-syntax
+run_fail fail-string-raw-call mx-js-syntax
+run_fail fail-string-static-value mx-js-syntax
+run_fail fail-number-static-value mx-js-syntax
+run_fail fail-hasown-receiver mx-js-method
+run_fail fail-array-extras-receiver mx-js-method
+run_fail fail-array-extras-arity mx-js-syntax
 run_fail fail-timer-args-short mx-js-syntax
 run_fail fail-promise-race-fetch mx-js-syntax
 run_fail fail-promise-position mx-js-syntax

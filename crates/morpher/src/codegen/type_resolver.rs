@@ -45,6 +45,8 @@ const CONTEXTUAL_TYPES: &[(&str, &str)] = &[
     ("FocusEvent", "MorphEvent*"),
     ("Promise", "auto"),
     ("Date", "morph::Date"),
+    ("URL", "morph::URL"),
+    ("URLSearchParams", "morph::URLSearchParams"),
     // Window handles are WID ints (see docs/api/windows.md); the type
     // annotation keeps helpers and typed locals on the same lowering path
     // as `const w = useWindow()`.
@@ -373,6 +375,11 @@ pub fn headers_for(cpp_type: &str) -> Vec<&'static str> {
         ("JsUndefined", "\"../../runtime/cpp/types/js_types.h\""),
         ("JsNull", "\"../../runtime/cpp/types/js_types.h\""),
         ("morph::Date", "\"../../runtime/cpp/types/js_date.h\""),
+        ("morph::URL", "\"../../runtime/cpp/types/js_url.h\""),
+        ("morph::URLSearchParams", "\"../../runtime/cpp/types/js_url.h\""),
+        ("morph::js_string_extras", "\"../../runtime/cpp/types/js_string_extras.h\""),
+        ("morph::js_array_extras", "\"../../runtime/cpp/types/js_array_extras.h\""),
+        ("morph::js_number_extras", "\"../../runtime/cpp/types/js_number_extras.h\""),
         ("morph::RegExp", "\"../../runtime/cpp/types/js_regexp.h\""),
         ("morph::Map", "\"../../runtime/cpp/types/js_collections.h\""),
         ("morph::Set", "\"../../runtime/cpp/types/js_collections.h\""),

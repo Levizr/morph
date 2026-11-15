@@ -1,0 +1,144 @@
+export const windowConfig = { title: "pass-string-number-url", width: 800, height: 600 }
+
+// Part 4E: String/Number helpers, URL/URLSearchParams, and the newer
+// Array.prototype methods. Module-scope results also exercise type
+// inference at use sites.
+const moduleUrl = new URL("https://example.com/a/b?x=1")
+const moduleParams = new URLSearchParams("m=3&n=4")
+const moduleSorted = [3, 1, 2].toSorted((a, b) => a - b)
+
+export default function App() {
+  return (
+    <body>
+      <text>
+        {moduleUrl.host} {moduleParams.get("m")} {moduleSorted.join(",")}
+      </text>
+    </body>
+  )
+}
+
+function run() {
+  const word = "hello"
+  console.log("string-at", word.at(0), word.at(-1), word.at(9))
+  console.log("code-point", "héllo".codePointAt(1), "abc".codePointAt(0))
+  console.log("concat", "a".concat("b", 1, true), ["x"].concat(["y"], "z").join(","))
+  console.log("from-char-code", String.fromCharCode(72, 105, 33))
+  console.log("raw", String.raw`line\n${1 + 1} end`)
+
+  console.log(
+    "safe",
+    Number.MAX_SAFE_INTEGER,
+    Number.MIN_SAFE_INTEGER,
+    Number.isSafeInteger(9007199254740991),
+    Number.isSafeInteger(9007199254740992),
+    Number.isSafeInteger(1.5),
+  )
+  console.log(
+    "number-parse",
+    Number.parseInt("42px"),
+    Number.parseInt("ff", 16),
+    Number.parseFloat("3.5x"),
+  )
+
+  const config = { a: 1 }
+  console.log(
+    "has-own",
+    config.hasOwnProperty("a"),
+    config.hasOwnProperty("b"),
+    [1, 2].hasOwnProperty("1"),
+    "text".hasOwnProperty("0"),
+  )
+
+  const url = new URL("https://user:pass@Example.COM:443/a/./b/../c?x=1&y=two#frag")
+  console.log(
+    "url",
+    url.href,
+    url.protocol,
+    url.username,
+    url.password,
+    url.hostname,
+    url.host,
+    url.port,
+    url.pathname,
+    url.search,
+    url.hash,
+    url.origin,
+  )
+
+  const relative = new URL("../d?q=a+b#h", "https://example.com/a/b/c")
+  console.log("url-relative", relative.href)
+  console.log("url-value", url, url.toString(), url.toString().at(0))
+
+  const params = new URLSearchParams("a=1&a=2&b=x+y")
+  console.log(
+    "params",
+    params.size,
+    params.get("a"),
+    params.has("b"),
+    params.getAll("a").join(","),
+  )
+  params.append("c", "3")
+  params.set("a", "9")
+  params.delete("b")
+  params.sort()
+  console.log(
+    "params-mutate",
+    params.toString(),
+    params.keys().join(","),
+    params.values().join(","),
+  )
+
+  const fromObject = new URLSearchParams({ a: "1", b: "2" })
+  console.log("params-object", fromObject.get("b"))
+  const fromPairs = new URLSearchParams([
+    ["k", "v"],
+    ["k", "w"],
+  ])
+  console.log("params-pairs", fromPairs.getAll("k").join(","))
+
+  const live = new URL("https://example.com/p?x=1")
+  live.searchParams.append("y", "2")
+  console.log("params-live", live.href, live.searchParams.size)
+
+  const values = [5, 2, 8, 4]
+  console.log(
+    "array-find-last",
+    values.findLast((x) => x < 6),
+    values.findLastIndex((x) => x % 2 === 0),
+  )
+  console.log(
+    "array-reduce-right",
+    values.reduceRight((acc, x) => acc - x),
+    values.reduceRight((acc, x) => acc - x, 100),
+  )
+  console.log(
+    "array-copy",
+    values.toSorted((a, b) => a - b).join(","),
+    values.toReversed().join(","),
+    values.join(","),
+  )
+  console.log(
+    "array-spliced",
+    values.toSpliced(1, 2, 9, 8).join(","),
+    values.join(","),
+  )
+  console.log(
+    "array-with",
+    values.with(1, 0).join(","),
+    values.with(-1, 0).join(","),
+    values.join(","),
+  )
+
+  const copy = [1, 2, 3, 4, 5]
+  copy.copyWithin(0, 3)
+  console.log("array-copy-within", copy.join(","))
+
+  const untouched = [1, 2, 3]
+  untouched.copyWithin()
+  console.log("array-copy-within-zero", untouched.join(","))
+  console.log("array-spliced-zero", values.toSpliced().join(","))
+
+  console.log("module", moduleUrl.href, moduleParams.get("n"), moduleSorted.join(","))
+}
+
+run()

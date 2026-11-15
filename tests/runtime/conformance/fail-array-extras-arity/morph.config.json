@@ -1,0 +1,11 @@
+{
+  "name": "fail-array-extras-arity",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-array-extras-arity"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

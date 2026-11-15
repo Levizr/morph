@@ -102,7 +102,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **4B** | `RegExp` literals + `.test`/`.exec` | 0 | regex runtime | ✅ Shipped: no flags or `i`, `.test`/`.exec`, array-like exec results; unsupported patterns/flags rejected |
 | **4C** | `Map`/`Set` | 0 | collection runtime | ✅ Shipped: insertion order, SameValueZero keys, `get`/`set`/`add`/`has`/`delete`/`clear`/`size`, `keys`/`values`/`entries`, `for...of`, `forEach`; generic positions rejected |
 | **4D** | `Object`/`Array` statics | 0 | collection runtime | ✅ Shipped: `Object.assign`/`fromEntries`/`hasOwn`, `Array.from`/`of`; mapping callbacks, spread, and unsupported source shapes rejected |
-| **4E** | String/Number/URL/object methods | 0 | runtime helpers | The listed helpers work on native and `JsValue` receivers |
+| **4E** | String/Number/URL/object methods | 0 | runtime helpers | ✅ Shipped: `String`/`Number` helpers, `Object.hasOwnProperty`, `URL`/`URLSearchParams`, and the newer array methods; native-type receivers and unsupported shapes rejected |
 | **5A** | Rest parameters and general spread | 0 | call/expression emitter | `f(...args)` and `new C(...args)` lower correctly |
 | **5B** | TypeScript enums | 0 | enum emitter | Numeric and string enums match TypeScript; `const enum` behavior documented |
 | **5C** | `typeof`/`instanceof` | 0 | operator emitter | Runtime type tags and class checks match JS |
@@ -420,12 +420,15 @@ Methods: Map `get`/`set`/`has`/`delete`/`clear`/`keys`/`values`/`entries`/`forEa
 
 ### 4E — String, Number, URL, and object methods
 
-- `String.at`, `codePointAt`, `concat`, `String.fromCharCode`, `String.raw`.
-- `Number.MAX_SAFE_INTEGER`, `Number.isSafeInteger`.
-- `Object.hasOwnProperty` (or a documented `Object.hasOwn` replacement).
-- `URL` / `URLSearchParams`.
-- `Array.findLast`, `findLastIndex`, `toSorted`, `toReversed`, `toSpliced`, `with`, `reduceRight`, `copyWithin`.
-- Remaining safe `Math`/`Number` members should be audited against the same table.
+**Shipped:** `String.at`/`codePointAt`/`concat` and `String.fromCharCode` lower through `runtime/cpp/types/js_string_extras.h`; `String.raw` lowers only as a tagged template. `at`/`codePointAt` index UTF-8 code points, which matches JS for BMP text; astral characters count as one index and `codePointAt` returns `undefined` past the end instead of a surrogate half. `Number.MAX_SAFE_INTEGER`/`MIN_SAFE_INTEGER`/`EPSILON`/`MAX_VALUE`/`MIN_VALUE`/`POSITIVE_INFINITY`/`NEGATIVE_INFINITY`/`NaN`, `Number.isSafeInteger`, and `Number.parseInt`/`parseFloat` lower through `js_number_extras.h`; the remaining safe `Math`/`Number` members were audited against the runtime tables (no new gaps). `Object.hasOwnProperty` reuses the 4D `js_object_has_own` helper for objects, arrays, vectors, strings, and `JsValue` receivers.
+
+`new URL(input, base?)` and `new URLSearchParams(init?)` lower to `morph::URL`/`morph::URLSearchParams` (`runtime/cpp/types/js_url.h`). URLs parse absolute input and relative references against a base; URL fields (`href`, `protocol`, `username`, `password`, `hostname`, `host`, `port`, `pathname`, `search`, `hash`, `origin`) are read-only, while `url.searchParams` is live, so `append`/`set`/`delete`/`sort` update the serialized URL. URLSearchParams accepts a query string, `[name, value]` pairs, an object, another params object, or nothing, and supports `size`, `get`, `getAll`, `has`, `append`, `set`, `delete`, `sort`, `keys`, `values`, `entries`, `forEach`, and `toString`. `delete` lowers to the C++ `remove` method.
+
+The new array methods (`findLast`, `findLastIndex`, `reduceRight`, `toSorted`, `toReversed`, `toSpliced`, `with`, and `copyWithin`) lower through `js_array_extras.h`, with `std::vector<T>` overloads. `copyWithin` mutates in place and returns the array; every other new method copies first, leaving the receiver unchanged. `with` and `toSpliced` accept negative indices.
+
+`morph check` rejects direct `String.raw(...)` calls, `String`/`Number` statics used as values, unsupported URL members, URL field assignment, URL/URLParams constructor arity or spread, bad params method arity, `hasOwnProperty` on primitive receivers, and array-extra methods on non-array receivers. Method arity errors report `mx-js-syntax`; unsupported members/methods report `mx-js-member`/`mx-js-method`.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-string-number-url` plus `tests/translate/test_string_number_url.py` cover string/number helpers, `hasOwnProperty` receivers, absolute/relative URLs, live `searchParams`, all params constructors/mutations, every new array method (copy vs in-place), and module-scope URL/array values read from JSX; 15 `fail-*` fixtures and 21 `check-parity.py` cases cover the rejected shapes.
 
 ## Part 5 — Language surface
 

@@ -219,6 +219,14 @@ const JS_ARRAY_METHODS: &[&str] = &[
     "push",
     "pop",
     "reverse",
+    "findLast",
+    "findLastIndex",
+    "reduceRight",
+    "toSorted",
+    "toReversed",
+    "toSpliced",
+    "with",
+    "copyWithin",
 ];
 
 /// `Math` constants with a runtime binding in `js_math.h`.
@@ -3186,6 +3194,13 @@ impl<'a> CppTranslator<'a> {
             }
             WidenedType::ToJsValue => "JsValue".to_string(),
             WidenedType::ToJsLateValue => "JsLateValue".to_string(),
+            // Native URL values own their fields and methods; an array
+            // method name on one (`.sort`) must not widen them to JsArray.
+            WidenedType::ToJsArray
+                if matches!(base_type.as_str(), "morph::URL" | "morph::URLSearchParams") =>
+            {
+                base_type.clone()
+            }
             WidenedType::ToJsArray => "JsArray".to_string(),
             WidenedType::None => {
                 if base_type == "auto" {
@@ -3370,6 +3385,30 @@ impl<'a> CppTranslator<'a> {
                 {
                     return Some("int64_t".to_string());
                 }
+                if m.property.name.as_str() == "size" && self.is_url_params_like_expr(&m.object) {
+                    return Some("int64_t".to_string());
+                }
+                if m.property.name.as_str() == "searchParams" && self.is_url_like_expr(&m.object) {
+                    return Some("morph::URLSearchParams".to_string());
+                }
+                if self.is_url_like_expr(&m.object)
+                    && matches!(
+                        m.property.name.as_str(),
+                        "href"
+                            | "protocol"
+                            | "username"
+                            | "password"
+                            | "hostname"
+                            | "host"
+                            | "port"
+                            | "pathname"
+                            | "search"
+                            | "hash"
+                            | "origin"
+                    )
+                {
+                    return Some("std::string".to_string());
+                }
                 let obj_type = self.infer_type_from_init(&m.object)?;
                 if obj_type == "JsObject" || obj_type == "JsValue" || obj_type == "JsArray" {
                     return Some("JsValue".to_string());
@@ -3391,6 +3430,12 @@ impl<'a> CppTranslator<'a> {
             }
             Expression::NewExpression(n) => {
                 if let Expression::Identifier(id) = &n.callee {
+                    if id.name.as_str() == "URL" {
+                        return Some("morph::URL".to_string());
+                    }
+                    if id.name.as_str() == "URLSearchParams" {
+                        return Some("morph::URLSearchParams".to_string());
+                    }
                     if id.name.as_str() == "Date" && self.date_is_builtin() {
                         return Some("morph::Date".to_string());
                     }
@@ -3446,6 +3491,22 @@ impl<'a> CppTranslator<'a> {
                     {
                         return Some("JsNumber".to_string());
                     }
+                    // General Array.prototype methods keep their runtime
+                    // result shapes so chained calls pick the right lowering.
+                    if JS_ARRAY_METHODS.contains(&member.property.name.as_str())
+                        && self.is_array_method_receiver(&member.object)
+                    {
+                        return match member.property.name.as_str() {
+                            "map" | "filter" | "splice" | "fill" | "flat" | "flatMap" | "sort"
+                            | "reverse" | "toSorted" | "toReversed" | "toSpliced" | "with"
+                            | "copyWithin" => Some("JsArray".to_string()),
+                            "findIndex" | "findLastIndex" | "push" | "unshift" => {
+                                Some("int64_t".to_string())
+                            }
+                            "some" | "every" => Some("bool".to_string()),
+                            _ => Some("JsValue".to_string()),
+                        };
+                    }
                     // Object/Array statics (Part 4D).
                     if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "Object")
                         && self.collection_is_builtin("Object")
@@ -3481,6 +3542,23 @@ impl<'a> CppTranslator<'a> {
                             "exec" => return Some("JsValue".to_string()),
                             _ => {}
                         }
+                    }
+                    if self.is_url_params_like_expr(&member.object) {
+                        match member.property.name.as_str() {
+                            "get" => return Some("JsValue".to_string()),
+                            "getAll" | "keys" | "values" | "entries" => {
+                                return Some("JsArray".to_string());
+                            }
+                            "has" => return Some("bool".to_string()),
+                            "size" => return Some("int64_t".to_string()),
+                            "toString" => return Some("std::string".to_string()),
+                            _ => {}
+                        }
+                    }
+                    if self.is_url_like_expr(&member.object)
+                        && member.property.name.as_str() == "toString"
+                    {
+                        return Some("std::string".to_string());
                     }
                     if self.collection_kind_of(&member.object).is_some() {
                         match member.property.name.as_str() {
@@ -6881,11 +6959,20 @@ impl<'a> CppTranslator<'a> {
                 self.private_field_access(&p.object, &field_name, &obj)
             }
             Expression::ChainExpression(chain) => self.emit_chain(chain),
-            Expression::TaggedTemplateExpression(t) => format!(
-                "{}({})",
-                self.emit_expression(&t.tag),
-                self.emit_template_literal(&t.quasi)
-            ),
+            Expression::TaggedTemplateExpression(t) => {
+                if let Expression::StaticMemberExpression(m) = &t.tag {
+                    if matches!(&m.object, Expression::Identifier(id) if id.name.as_str() == "String")
+                        && m.property.name.as_str() == "raw"
+                    {
+                        return self.emit_string_raw(t);
+                    }
+                }
+                format!(
+                    "{}({})",
+                    self.emit_expression(&t.tag),
+                    self.emit_template_literal(&t.quasi)
+                )
+            }
             Expression::ImportExpression(_) => "/* import */".to_string(),
             Expression::YieldExpression(y) => {
                 if let Some(arg) = &y.argument {
@@ -6993,6 +7080,23 @@ impl<'a> CppTranslator<'a> {
         // Formatter for Js* types is provided by js_types.h (which includes
         // js_value_format.h by default), so no need to add js_value_format.h here.
         format!("std::format(\"{}\", {})", esc, args.join(", "))
+    }
+
+    /// `String.raw` tagged templates keep the raw source text (escapes
+    /// unprocessed) and interpolate substitutions in order.
+    fn emit_string_raw(&mut self, t: &TaggedTemplateExpression<'a>) -> String {
+        self.ctx.need("morph::js_string_extras");
+        let mut parts: Vec<String> = Vec::new();
+        for (i, quasi) in t.quasi.quasis.iter().enumerate() {
+            parts.push(format!("\"{}\"", escape_cpp_text(quasi.value.raw.as_str())));
+            if let Some(expr) = t.quasi.expressions.get(i) {
+                parts.push(self.emit_expression(expr));
+            }
+        }
+        if parts.len() == 1 {
+            return parts.pop().unwrap_or_default();
+        }
+        format!("morph::js_string_concat({})", parts.join(", "))
     }
 
     fn emit_array(&mut self, arr: &ArrayExpression<'a>) -> String {
@@ -7518,6 +7622,43 @@ impl<'a> CppTranslator<'a> {
         }
     }
 
+    /// True for expressions holding a native `morph::URL` value.
+    fn is_url_like_expr(&self, expr: &Expression<'a>) -> bool {
+        match Self::unwrap_expr(expr) {
+            Expression::NewExpression(n) => {
+                matches!(&n.callee, Expression::Identifier(id) if id.name.as_str() == "URL")
+            }
+            Expression::Identifier(id) => {
+                self.ctx.var_types.get(id.name.as_str()).is_some_and(|t| {
+                    matches!(t.as_str(), "morph::URL" | "std::shared_ptr<morph::URL>")
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// True for expressions holding a native `morph::URLSearchParams` value:
+    /// `new URLSearchParams(...)`, `url.searchParams`, or a typed binding.
+    fn is_url_params_like_expr(&self, expr: &Expression<'a>) -> bool {
+        match Self::unwrap_expr(expr) {
+            Expression::NewExpression(n) => {
+                matches!(&n.callee, Expression::Identifier(id) if id.name.as_str() == "URLSearchParams")
+            }
+            Expression::StaticMemberExpression(m) => {
+                m.property.name.as_str() == "searchParams" && self.is_url_like_expr(&m.object)
+            }
+            Expression::Identifier(id) => {
+                self.ctx.var_types.get(id.name.as_str()).is_some_and(|t| {
+                    matches!(
+                        t.as_str(),
+                        "morph::URLSearchParams" | "std::shared_ptr<morph::URLSearchParams>"
+                    )
+                })
+            }
+            _ => false,
+        }
+    }
+
     /// True for expressions holding a native `morph::RegExp`: regex literals
     /// and bindings inferred as `morph::RegExp` (including closure-captured
     /// `shared_ptr` boxes).
@@ -7561,6 +7702,14 @@ impl<'a> CppTranslator<'a> {
             };
             let bare = Self::bare_pointer_type(ty);
             if self.ctx.class_names.contains(bare) {
+                return false;
+            }
+            // Native value types own their methods (`.sort` on
+            // URLSearchParams is not Array.prototype.sort).
+            if matches!(
+                bare,
+                "morph::URL" | "morph::URLSearchParams" | "morph::Date" | "morph::RegExp"
+            ) {
                 return false;
             }
             if matches!(
@@ -7616,8 +7765,9 @@ impl<'a> CppTranslator<'a> {
             {
                 return match method_name {
                     "map" | "filter" | "splice" | "fill" | "flat" | "flatMap" | "sort"
-                    | "reverse" => OperandClass::JsArray,
-                    "findIndex" | "push" | "unshift" => OperandClass::Integer,
+                    | "reverse" | "toSorted" | "toReversed" | "toSpliced" | "with"
+                    | "copyWithin" => OperandClass::JsArray,
+                    "findIndex" | "findLastIndex" | "push" | "unshift" => OperandClass::Integer,
                     "some" | "every" => OperandClass::Boolean,
                     _ => OperandClass::JsValue,
                 };
@@ -7651,6 +7801,19 @@ impl<'a> CppTranslator<'a> {
                     "keys" | "values" | "entries" => OperandClass::JsArray,
                     _ => OperandClass::JsValue,
                 };
+            }
+            if self.is_url_params_like_expr(&member.object) {
+                return match method_name {
+                    "get" => OperandClass::JsValue,
+                    "getAll" | "keys" | "values" | "entries" => OperandClass::JsArray,
+                    "has" => OperandClass::Boolean,
+                    "size" => OperandClass::Integer,
+                    "toString" => OperandClass::Text,
+                    _ => OperandClass::JsValue,
+                };
+            }
+            if self.is_url_like_expr(&member.object) && method_name == "toString" {
+                return OperandClass::Text;
             }
             if matches!(method_name, "indexOf" | "lastIndexOf" | "search" | "localeCompare") {
                 return OperandClass::Integer;
@@ -8831,6 +8994,76 @@ impl<'a> CppTranslator<'a> {
                     fixed.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
                 Some(format!("morph::js_is_array({arg})"))
             }
+            ("String", "fromCharCode") => {
+                if spread_count > 0 {
+                    return None;
+                }
+                self.ctx.need("morph::js_string_extras");
+                self.ctx.need("JsValue");
+                Some(format!("morph::js_string_from_char_code({})", fixed.join(", ")))
+            }
+            ("Number", "isSafeInteger") => {
+                self.ctx.need("morph::js_number_extras");
+                Some(self.emit_js_unary("morph::js_is_safe_integer", call))
+            }
+            ("Number", "parseInt") => {
+                self.ctx.need("JsValue");
+                let arg =
+                    fixed.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                if let Some(radix) = fixed.get(1) {
+                    Some(format!("morph::js_parse_int(JsValue({arg}), (int)({radix}))"))
+                } else {
+                    Some(format!("morph::js_parse_int(JsValue({arg}))"))
+                }
+            }
+            ("Number", "parseFloat") => {
+                self.ctx.need("JsValue");
+                let arg =
+                    fixed.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                Some(format!("morph::js_parse_float(JsValue({arg}))"))
+            }
+            (_, "hasOwnProperty") => {
+                if spread_count > 0 {
+                    return None;
+                }
+                self.ctx.need("JsValue");
+                let object = self.emit_expression(recv);
+                let key =
+                    fixed.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                Some(format!("morph::js_object_has_own({object}, JsValue({key}))"))
+            }
+            (_, "at") => {
+                let class = self.operand_class_of(recv);
+                if !matches!(
+                    class,
+                    OperandClass::Text | OperandClass::JsString | OperandClass::JsValue
+                ) {
+                    return None;
+                }
+                self.ctx.need("morph::js_string_extras");
+                self.ctx.need("JsValue");
+                let object = self.emit_expression(recv);
+                let index = fixed.first().cloned().unwrap_or_else(|| "JsValue(0)".to_string());
+                if matches!(class, OperandClass::JsValue) {
+                    Some(format!("morph::js_value_at({object}, JsValue({index}))"))
+                } else {
+                    Some(format!("morph::js_string_at({object}, JsValue({index}))"))
+                }
+            }
+            (_, "codePointAt") => {
+                let class = self.operand_class_of(recv);
+                if !matches!(
+                    class,
+                    OperandClass::Text | OperandClass::JsString | OperandClass::JsValue
+                ) {
+                    return None;
+                }
+                self.ctx.need("morph::js_string_extras");
+                self.ctx.need("JsValue");
+                let object = self.emit_expression(recv);
+                let index = fixed.first().cloned().unwrap_or_else(|| "JsValue(0)".to_string());
+                Some(format!("morph::js_string_code_point_at({object}, JsValue({index}))"))
+            }
             (_, "toFixed" | "toPrecision" | "toExponential") => {
                 // Numeric receivers only (ints, doubles, JsNumber, JsValue):
                 // strings keep their own lowering, classes are untouched.
@@ -8849,13 +9082,23 @@ impl<'a> CppTranslator<'a> {
                 Some(format!("JsNumber({obj}).{method}({})", args.join(", ")))
             }
             (_, "concat") => {
-                // Array receivers only; strings have no concat here. Array
-                // literals infer as vectors but emit as JsArray, so they
-                // count too.
-                let is_arr = matches!(
-                    self.operand_class_of(recv),
-                    OperandClass::JsArray | OperandClass::JsValue
-                ) || matches!(recv, Expression::ArrayExpression(_));
+                // String receivers concatenate text; array receivers keep
+                // the array concat lowering below.
+                let class = self.operand_class_of(recv);
+                if matches!(class, OperandClass::Text | OperandClass::JsString) {
+                    if spread_count > 0 {
+                        return None;
+                    }
+                    self.ctx.need("morph::js_string_extras");
+                    let obj = self.emit_expression(recv);
+                    let mut parts = vec![obj];
+                    parts.extend(fixed.iter().cloned());
+                    return Some(format!("morph::js_string_concat({})", parts.join(", ")));
+                }
+                // Array receivers only; array literals infer as vectors but
+                // emit as JsArray, so they count too.
+                let is_arr = matches!(class, OperandClass::JsArray | OperandClass::JsValue)
+                    || matches!(recv, Expression::ArrayExpression(_));
                 if !is_arr {
                     return None;
                 }
@@ -8960,6 +9203,19 @@ impl<'a> CppTranslator<'a> {
         }
         self.ctx.need("JsArray");
         self.ctx.need("JsValue");
+        if matches!(
+            method,
+            "findLast"
+                | "findLastIndex"
+                | "reduceRight"
+                | "toSorted"
+                | "toReversed"
+                | "toSpliced"
+                | "with"
+                | "copyWithin"
+        ) {
+            self.ctx.need("morph::js_array_extras");
+        }
         let object = self.emit_expression(&member.object);
         match method {
             "map" | "filter" | "forEach" | "find" | "findIndex" | "some" | "every" | "flatMap" => {
@@ -9045,6 +9301,81 @@ impl<'a> CppTranslator<'a> {
                 } else {
                     Some(format!("morph::js_array_flat({object})"))
                 }
+            }
+            "findLast" => {
+                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                Some(format!("morph::js_array_find_last({object}, {callback})"))
+            }
+            "findLastIndex" => {
+                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                Some(format!("morph::js_array_find_last_index({object}, {callback})"))
+            }
+            "reduceRight" => {
+                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                if let Some(initial) = call.arguments.get(1) {
+                    let initial = self.emit_array_argument(initial)?;
+                    Some(format!("morph::js_array_reduce_right({object}, {callback}, {initial})"))
+                } else {
+                    Some(format!("morph::js_array_reduce_right({object}, {callback})"))
+                }
+            }
+            "toSorted" => {
+                if let Some(callback) = call.arguments.first() {
+                    let callback = self.emit_array_argument(callback)?;
+                    Some(format!("morph::js_array_to_sorted({object}, {callback})"))
+                } else {
+                    Some(format!("morph::js_array_to_sorted({object})"))
+                }
+            }
+            "toReversed" => Some(format!("morph::js_array_to_reversed({object})")),
+            "toSpliced" => {
+                let source = format!("morph::js_array_view({object})");
+                let Some(first) = call.arguments.first() else {
+                    // `arr.toSpliced()` copies without changes.
+                    return Some(format!("morph::js_array_clone({source})"));
+                };
+                let start = self.emit_array_index_argument(first)?;
+                if call.arguments.len() == 1 {
+                    return Some(format!("morph::js_array_to_spliced({source}, {start})"));
+                }
+                let delete = self.emit_array_index_argument(&call.arguments[1])?;
+                if call.arguments.len() == 2 {
+                    return Some(format!(
+                        "morph::js_array_to_spliced({source}, {start}, {delete})"
+                    ));
+                }
+                let items = &call.arguments[2..];
+                let items = if Self::array_args_have_spread(items) {
+                    self.emit_array_spread_args(items)
+                } else {
+                    format!("{{{}}}", self.emit_array_items(items))
+                };
+                Some(format!("morph::js_array_to_spliced({source}, {start}, {delete}, {items})"))
+            }
+            "with" => {
+                let index = self.emit_array_index_argument(call.arguments.first()?)?;
+                let value = self.emit_array_argument(call.arguments.get(1)?)?;
+                Some(format!(
+                    "morph::js_array_with(morph::js_array_view({object}), {index}, JsValue({value}))"
+                ))
+            }
+            "copyWithin" => {
+                // `arr.copyWithin()` defaults to target 0 (a no-op).
+                let target = match call.arguments.first() {
+                    Some(target) => self.emit_array_index_argument(target)?,
+                    None => "int64_t(0)".to_string(),
+                };
+                if call.arguments.len() <= 1 {
+                    return Some(format!("morph::js_array_copy_within({object}, {target})"));
+                }
+                let start = self.emit_array_index_argument(&call.arguments[1])?;
+                if call.arguments.len() == 2 {
+                    return Some(format!(
+                        "morph::js_array_copy_within({object}, {target}, {start})"
+                    ));
+                }
+                let end = self.emit_array_index_argument(&call.arguments[2])?;
+                Some(format!("morph::js_array_copy_within({object}, {target}, {start}, {end})"))
             }
             _ => None,
         }
@@ -9347,6 +9678,25 @@ impl<'a> CppTranslator<'a> {
                     }
                 }
                 return format!("{}.push({})", obj, arg);
+            }
+        }
+        // URL values have method-backed members and their own `toString`.
+        if let Expression::StaticMemberExpression(m) = &call.callee {
+            if m.property.name.as_str() == "toString"
+                && (self.is_url_like_expr(&m.object) || self.is_url_params_like_expr(&m.object))
+            {
+                let obj = self.emit_expression(&m.object);
+                return format!("{obj}.toString()");
+            }
+        }
+        // `URLSearchParams.delete` is `remove` in C++ (keyword).
+        if let Expression::StaticMemberExpression(m) = &call.callee {
+            if m.property.name.as_str() == "delete" && self.is_url_params_like_expr(&m.object) {
+                self.ctx.need("morph::URLSearchParams");
+                let obj = self.emit_expression(&m.object);
+                let args: Vec<String> =
+                    call.arguments.iter().map(|a| self.emit_argument(a)).collect();
+                return format!("{obj}.remove({})", args.join(", "));
             }
         }
         // General Array.prototype methods (`map`, `filter`, `reduce`, ...)
@@ -9708,6 +10058,41 @@ impl<'a> CppTranslator<'a> {
                 self.ctx.need("JsValue");
                 return format!("morph::js_math::{prop}");
             }
+            if id.name.as_str() == "Number" && self.collection_is_builtin("Number") {
+                let constant = match prop.as_str() {
+                    "MAX_SAFE_INTEGER" => Some("MAX_SAFE_INTEGER"),
+                    "MIN_SAFE_INTEGER" => Some("MIN_SAFE_INTEGER"),
+                    "EPSILON" => Some("EPSILON"),
+                    "MAX_VALUE" => Some("MAX_VALUE"),
+                    "MIN_VALUE" => Some("MIN_VALUE"),
+                    "POSITIVE_INFINITY" => Some("POSITIVE_INFINITY"),
+                    "NEGATIVE_INFINITY" => Some("NEGATIVE_INFINITY"),
+                    "NaN" => Some("NaN"),
+                    _ => None,
+                };
+                if let Some(constant) = constant {
+                    self.ctx.need("morph::js_number_extras");
+                    return format!("morph::js_number::{constant}");
+                }
+            }
+        }
+        if self.is_url_like_expr(&m.object) {
+            match prop.as_str() {
+                "href" | "protocol" | "username" | "password" | "hostname" | "host" | "port"
+                | "pathname" | "search" | "hash" | "origin" => {
+                    self.ctx.need("morph::URL");
+                    return format!("{obj}.{prop}()");
+                }
+                "searchParams" => {
+                    self.ctx.need("morph::URL");
+                    return format!("{obj}.searchParams()");
+                }
+                _ => {}
+            }
+        }
+        if self.is_url_params_like_expr(&m.object) && prop == "size" {
+            self.ctx.need("morph::URLSearchParams");
+            return format!("(int64_t)({obj}.size())");
         }
         if self.collection_kind_of(&m.object).is_some() {
             match prop.as_str() {
@@ -10022,6 +10407,22 @@ impl<'a> CppTranslator<'a> {
                 })
                 .collect();
             return format!("morph::Date({{{}}})", parts.join(", "));
+        }
+        // `new URL(...)` / `new URLSearchParams(...)` lower to the native
+        // URL subset. Argument shapes are gated by `morph check`.
+        if let Expression::Identifier(id) = &n.callee {
+            let name = id.name.as_str();
+            if name == "URL" && self.collection_is_builtin("URL") {
+                self.ctx.need("morph::URL");
+                return format!("morph::URL({})", args.join(", "));
+            }
+            if name == "URLSearchParams" && self.collection_is_builtin("URLSearchParams") {
+                self.ctx.need("morph::URLSearchParams");
+                if args.is_empty() {
+                    return "morph::URLSearchParams()".to_string();
+                }
+                return format!("morph::URLSearchParams({})", args[0]);
+            }
         }
         // `new Map(...)` / `new Set(...)` lower to the native collection
         // types. The checker restricts arguments to zero or one array
