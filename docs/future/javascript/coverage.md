@@ -101,7 +101,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **4A** | `Date` subset | 0 | date runtime | ✅ Shipped: construction, `now`, `parse`, `getTime`, `toISOString`, local/UTC getters; timezone-aware formatting/setters rejected |
 | **4B** | `RegExp` literals + `.test`/`.exec` | 0 | regex runtime | ✅ Shipped: no flags or `i`, `.test`/`.exec`, array-like exec results; unsupported patterns/flags rejected |
 | **4C** | `Map`/`Set` | 0 | collection runtime | ✅ Shipped: insertion order, SameValueZero keys, `get`/`set`/`add`/`has`/`delete`/`clear`/`size`, `keys`/`values`/`entries`, `for...of`, `forEach`; generic positions rejected |
-| **4D** | `Object`/`Array` statics | 0 | collection runtime | `Object.assign`/`fromEntries`/`hasOwn`, `Array.from`/`of` |
+| **4D** | `Object`/`Array` statics | 0 | collection runtime | ✅ Shipped: `Object.assign`/`fromEntries`/`hasOwn`, `Array.from`/`of`; mapping callbacks, spread, and unsupported source shapes rejected |
 | **4E** | String/Number/URL/object methods | 0 | runtime helpers | The listed helpers work on native and `JsValue` receivers |
 | **5A** | Rest parameters and general spread | 0 | call/expression emitter | `f(...args)` and `new C(...args)` lower correctly |
 | **5B** | TypeScript enums | 0 | enum emitter | Numeric and string enums match TypeScript; `const enum` behavior documented |
@@ -412,7 +412,11 @@ Methods: Map `get`/`set`/`has`/`delete`/`clear`/`keys`/`values`/`entries`/`forEa
 
 ### 4D — `Object` / `Array` statics
 
-`Object.assign`, `Object.fromEntries`, `Object.hasOwn`, `Array.from`, and `Array.of`. Keep `Object.keys`/`values`/`entries` and `Array.isArray` working.
+**Shipped:** `Object.assign`, `Object.fromEntries`, `Object.hasOwn`, `Array.from`, and `Array.of` lower to runtime helpers in `runtime/cpp/types/js_value.h`; `Object.keys`/`values`/`entries` and `Array.isArray` keep their existing lowering. `Object.assign` copies the target, applies each source in order, and returns the copy (so the target binding is mutated in place and `same === target` holds); sources may be objects, arrays, or `JsValue`s. `Object.fromEntries` accepts arrays of `[key, value]` pairs, `Map`s, `Set`s, and `JsValue`s. `Object.hasOwn` accepts objects, arrays, and `JsValue` receivers with string, number, boolean, or JS-value keys; array receivers answer `true` for `"length"` and in-range indices. `Array.from` accepts arrays, strings (split by code point), array-likes with `length`, `Map`s (entries), `Set`s (values), and `JsValue`s; the mapping-callback form is rejected. `Array.of` builds a `JsArray` from its arguments and keeps an array argument as one nested value. Module-scope results keep their inferred type at every use site (dot access lowers to bracket lookups and numeric indexing works), and `Object.assign` lowers to a plain runtime function rather than a capturing lambda so it is valid at namespace scope.
+
+`morph check` rejects non-object `Object.assign` targets, primitive sources, spread arguments on all five statics, `Object.fromEntries` arity other than one or non-array/Map/Set/`JsValue` inputs, `Object.hasOwn` arity other than two or non-object/array/`JsValue` receivers and non-primitive keys, `Array.from` mapping callbacks or unsupported inputs, and using any static as a value or through computed access (`Object["assign"]`). `Array.of(...items)` stays blocked by the general call-spread gate (Part 5A).
+
+**Exit:** ✅ `tests/runtime/conformance/pass-object-array-statics` plus `tests/translate/test_object_array_statics.py` cover assign sources/identity/module scope, `fromEntries` arrays/Map/Set, `hasOwn` object/array/JS-value receivers, `Array.from` arrays/strings/array-likes/Map/Set/JS values, and `Array.of` values/nesting/module scope; 15 `fail-statics-*` fixtures and 17 `check-parity.py` cases cover the rejected shapes.
 
 ### 4E — String, Number, URL, and object methods
 

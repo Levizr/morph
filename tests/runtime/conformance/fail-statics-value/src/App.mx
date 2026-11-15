@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-statics-value", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const assign = Object.assign
+  console.log(assign)
+}

@@ -2468,8 +2468,8 @@ fn supported_builtin_member(root: &str, member: &str) -> bool {
                 | "random"
         ) | ("JSON", "parse" | "stringify")
             | ("Number", "isFinite" | "isNaN" | "isInteger")
-            | ("Object", "keys" | "values" | "entries")
-            | ("Array", "isArray")
+            | ("Object", "keys" | "values" | "entries" | "assign" | "fromEntries" | "hasOwn")
+            | ("Array", "isArray" | "from" | "of")
             | ("Date", "now" | "parse")
     )
 }
@@ -6108,8 +6108,29 @@ fn check_collection_usage(
                     }
                 }
             }
-            for arg in &call.arguments {
+            // `Object.fromEntries(map)` and `Array.from(map)` consume a
+            // collection as their input; the Object/Array static pass
+            // validates that shape.
+            let collection_input = match strip(&call.callee) {
+                Expression::StaticMemberExpression(member) => {
+                    let root = match strip(&member.object) {
+                        Expression::Identifier(id) if symbol_of(self.scoping, id).is_none() => {
+                            Some(id.name.as_str())
+                        }
+                        _ => None,
+                    };
+                    matches!(
+                        (root, member.property.name.as_str()),
+                        (Some("Object"), "fromEntries") | (Some("Array"), "from")
+                    )
+                }
+                _ => false,
+            };
+            for (index, arg) in call.arguments.iter().enumerate() {
                 if let Some(expr) = arg.as_expression() {
+                    if collection_input && index == 0 && self.kind_of(expr).is_some() {
+                        continue;
+                    }
                     self.gate_value(expr, "as call arguments");
                 }
             }
@@ -6490,6 +6511,613 @@ fn check_collection_usage(
         });
     }
     out
+}
+
+/// `mx-js-syntax`: argument shapes for the `Object`/`Array` statics
+/// (Part 4D). The runtime helpers are total over objects, arrays, strings,
+/// and `JsValue`s; anything that would land in a different C++ type is
+/// rejected here instead of failing the build.
+fn check_object_array_statics(
+    program: &Program,
+    content: &str,
+    file_path: &str,
+    offsets: &[usize],
+) -> Vec<LintError> {
+    fn span_text<'s>(content: &'s str, start: u32, end: u32) -> &'s str {
+        content.get(start as usize..end as usize).unwrap_or("").trim()
+    }
+    fn strip<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
+        match expr {
+            Expression::ParenthesizedExpression(p) => strip(&p.expression),
+            Expression::TSAsExpression(a) => strip(&a.expression),
+            Expression::TSSatisfiesExpression(s) => strip(&s.expression),
+            Expression::TSNonNullExpression(n) => strip(&n.expression),
+            Expression::TSTypeAssertion(t) => strip(&t.expression),
+            Expression::TSInstantiationExpression(i) => strip(&i.expression),
+            _ => expr,
+        }
+    }
+    fn symbol_of(scoping: &Scoping, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        id.reference_id.get().and_then(|reference| scoping.get_reference(reference).symbol_id())
+    }
+    fn binding_symbol(id: &BindingIdentifier<'_>) -> Option<SymbolId> {
+        id.symbol_id.get()
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Object,
+        Array,
+        String,
+        Value,
+        Map,
+        Set,
+        Primitive,
+    }
+
+    fn describe(kind: Option<Kind>) -> &'static str {
+        match kind {
+            Some(Kind::Object) => "an object",
+            Some(Kind::Array) => "an array",
+            Some(Kind::String) => "a string",
+            Some(Kind::Value) => "a JS value",
+            Some(Kind::Map) => "a Map",
+            Some(Kind::Set) => "a Set",
+            Some(Kind::Primitive) => "a primitive",
+            None => "an unsupported value",
+        }
+    }
+
+    fn annotation_kind(text: &str) -> Option<Kind> {
+        let text = text.trim().trim_start_matches(':').trim();
+        if text.is_empty() {
+            return None;
+        }
+        if text == "object" || text.starts_with("Record<") || text.starts_with('{') {
+            Some(Kind::Object)
+        } else if matches!(text, "any" | "unknown" | "JsValue") {
+            Some(Kind::Value)
+        } else if matches!(text, "string" | "String") {
+            Some(Kind::String)
+        } else if text.ends_with("[]") || text.starts_with("Array<") {
+            Some(Kind::Array)
+        } else if text.starts_with("Map<") {
+            Some(Kind::Map)
+        } else if text.starts_with("Set<") {
+            Some(Kind::Set)
+        } else if matches!(
+            text,
+            "number"
+                | "Number"
+                | "boolean"
+                | "Boolean"
+                | "bigint"
+                | "int"
+                | "int32"
+                | "int64"
+                | "uint"
+                | "uint32"
+                | "uint64"
+                | "float"
+                | "double"
+                | "null"
+                | "undefined"
+                | "void"
+        ) {
+            Some(Kind::Primitive)
+        } else {
+            None
+        }
+    }
+
+    fn static_member(root: &str, prop: &str) -> bool {
+        matches!(
+            (root, prop),
+            ("Object", "keys" | "values" | "entries" | "assign" | "fromEntries" | "hasOwn")
+                | ("Array", "isArray" | "from" | "of")
+        )
+    }
+
+    fn builtin_root<'a>(expr: &'a Expression<'a>, scoping: &Scoping) -> Option<&'a str> {
+        let Expression::Identifier(id) = strip(expr) else {
+            return None;
+        };
+        if symbol_of(scoping, id).is_some() {
+            return None;
+        }
+        match id.name.as_str() {
+            "Object" => Some("Object"),
+            "Array" => Some("Array"),
+            _ => None,
+        }
+    }
+
+    fn call_kind(
+        call: &CallExpression<'_>,
+        kinds: &HashMap<SymbolId, Kind>,
+        scoping: &Scoping,
+    ) -> Option<Kind> {
+        let callee = strip(&call.callee);
+        if let Expression::StaticMemberExpression(m) = callee {
+            let method = m.property.name.as_str();
+            if let Some(root) = builtin_root(&m.object, scoping) {
+                return match (root, method) {
+                    ("Object", "assign" | "fromEntries") => Some(Kind::Object),
+                    ("Object", "keys" | "values" | "entries") => Some(Kind::Array),
+                    ("Object", "hasOwn") => Some(Kind::Primitive),
+                    ("Array", "from" | "of") => Some(Kind::Array),
+                    ("Array", "isArray") => Some(Kind::Primitive),
+                    _ => None,
+                };
+            }
+            if let Expression::Identifier(id) = strip(&m.object) {
+                if symbol_of(scoping, id).is_none() {
+                    if id.name.as_str() == "JSON" {
+                        match method {
+                            "parse" => return Some(Kind::Value),
+                            // Stringify returns text, not a dynamic value.
+                            "stringify" => return Some(Kind::String),
+                            _ => {}
+                        }
+                    }
+                    if id.name.as_str() == "Date" && matches!(method, "now" | "parse") {
+                        return Some(Kind::Primitive);
+                    }
+                }
+            }
+            if matches!(method, "entries" | "values" | "keys")
+                && matches!(expr_kind(&m.object, kinds, scoping), Some(Kind::Map | Kind::Set))
+            {
+                return Some(Kind::Array);
+            }
+            if method == "split" {
+                return Some(Kind::Array);
+            }
+            return None;
+        }
+        let Expression::Identifier(id) = callee else {
+            return None;
+        };
+        if symbol_of(scoping, id).is_some() {
+            return None;
+        }
+        match id.name.as_str() {
+            "Number" | "Boolean" | "parseInt" | "parseFloat" => Some(Kind::Primitive),
+            "String" => Some(Kind::String),
+            _ => None,
+        }
+    }
+
+    fn expr_kind(
+        expr: &Expression<'_>,
+        kinds: &HashMap<SymbolId, Kind>,
+        scoping: &Scoping,
+    ) -> Option<Kind> {
+        match strip(expr) {
+            Expression::ObjectExpression(_) => Some(Kind::Object),
+            Expression::ArrayExpression(_) => Some(Kind::Array),
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Some(Kind::String),
+            Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => Some(Kind::Primitive),
+            Expression::Identifier(id) => match id.name.as_str() {
+                "undefined" | "NaN" | "Infinity" => Some(Kind::Primitive),
+                _ => symbol_of(scoping, id).and_then(|symbol| kinds.get(&symbol).copied()),
+            },
+            Expression::NewExpression(n) => {
+                let Expression::Identifier(id) = strip(&n.callee) else {
+                    return None;
+                };
+                if symbol_of(scoping, id).is_some() {
+                    return None;
+                }
+                match id.name.as_str() {
+                    "Map" => Some(Kind::Map),
+                    "Set" => Some(Kind::Set),
+                    _ => None,
+                }
+            }
+            Expression::CallExpression(call) => call_kind(call, kinds, scoping),
+            Expression::AwaitExpression(a) => expr_kind(&a.argument, kinds, scoping),
+            Expression::ConditionalExpression(c) => {
+                let consequent = expr_kind(&c.consequent, kinds, scoping)?;
+                let alternate = expr_kind(&c.alternate, kinds, scoping)?;
+                (consequent == alternate).then_some(consequent)
+            }
+            Expression::LogicalExpression(l) => {
+                let left = expr_kind(&l.left, kinds, scoping)?;
+                let right = expr_kind(&l.right, kinds, scoping)?;
+                (left == right).then_some(left)
+            }
+            Expression::UnaryExpression(u) => match u.operator.as_str() {
+                "!" | "typeof" | "void" | "-" | "+" | "~" => Some(Kind::Primitive),
+                _ => None,
+            },
+            Expression::BinaryExpression(_) => Some(Kind::Primitive),
+            _ => None,
+        }
+    }
+
+    #[derive(Default)]
+    struct Facts {
+        kinds: HashMap<SymbolId, Kind>,
+    }
+
+    struct Collector<'s> {
+        content: &'s str,
+        scoping: &'s Scoping,
+        facts: &'s mut Facts,
+        changed: bool,
+        aliases: Vec<(SymbolId, SymbolId)>,
+    }
+
+    impl Collector<'_> {
+        fn record_parameter(&mut self, p: &FormalParameter<'_>) {
+            let BindingPattern::BindingIdentifier(id) = &p.pattern else {
+                return;
+            };
+            let Some(ann) = &p.type_annotation else {
+                return;
+            };
+            let Some(kind) =
+                annotation_kind(span_text(self.content, ann.span().start, ann.span().end))
+            else {
+                return;
+            };
+            let Some(symbol) = binding_symbol(id) else {
+                return;
+            };
+            if self.facts.kinds.insert(symbol, kind) != Some(kind) {
+                self.changed = true;
+            }
+        }
+        fn record_declarator(&mut self, d: &VariableDeclarator<'_>) {
+            let BindingPattern::BindingIdentifier(id) = &d.id else {
+                return;
+            };
+            let Some(symbol) = binding_symbol(id) else {
+                return;
+            };
+            let annotated = d.type_annotation.as_ref().and_then(|ann| {
+                annotation_kind(span_text(self.content, ann.span().start, ann.span().end))
+            });
+            let inferred =
+                d.init.as_ref().and_then(|init| expr_kind(init, &self.facts.kinds, self.scoping));
+            if let Some(kind) = annotated.or(inferred) {
+                if self.facts.kinds.insert(symbol, kind) != Some(kind) {
+                    self.changed = true;
+                }
+            }
+            if annotated.is_none() {
+                if let Some(Expression::Identifier(source)) = &d.init {
+                    if let Some(source_symbol) = symbol_of(self.scoping, source) {
+                        self.aliases.push((symbol, source_symbol));
+                    }
+                }
+            }
+        }
+    }
+
+    impl<'a> Visit<'a> for Collector<'_> {
+        fn visit_formal_parameter(&mut self, p: &FormalParameter<'a>) {
+            self.record_parameter(p);
+            oxc_ast_visit::walk::walk_formal_parameter(self, p);
+        }
+        fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+            self.record_declarator(d);
+            oxc_ast_visit::walk::walk_variable_declarator(self, d);
+        }
+    }
+
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+    let mut unresolved = HashSet::new();
+    for (atom, refs) in scoping.root_unresolved_references() {
+        if atom != "Object" && atom != "Array" {
+            continue;
+        }
+        for ref_id in refs {
+            let node_id = scoping.get_reference(*ref_id).node_id();
+            unresolved.insert(semantic.nodes().get_node(node_id).span().start);
+        }
+    }
+    if unresolved.is_empty() {
+        return Vec::new();
+    }
+
+    let mut facts = Facts::default();
+    loop {
+        let mut collector =
+            Collector { content, scoping, facts: &mut facts, changed: false, aliases: Vec::new() };
+        collector.visit_program(program);
+        let mut changed = collector.changed;
+        let aliases = std::mem::take(&mut collector.aliases);
+        drop(collector);
+        for (target, source) in aliases {
+            if let Some(kind) = facts.kinds.get(&source).copied() {
+                if facts.kinds.insert(target, kind) != Some(kind) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    struct Visitor<'s> {
+        facts: &'s Facts,
+        scoping: &'s Scoping,
+        skip: &'s SkipSpans,
+        callee_members: HashSet<u32>,
+        out: Vec<(u32, String, String, &'static str)>,
+    }
+
+    impl<'s> Visitor<'s> {
+        fn gate(&mut self, start: u32, message: impl Into<String>, hint: impl Into<String>) {
+            self.out.push((start, message.into(), hint.into(), "mx-js-syntax"));
+        }
+        fn kind_of(&self, expr: &Expression<'_>) -> Option<Kind> {
+            expr_kind(expr, &self.facts.kinds, self.scoping)
+        }
+        fn validate_call(&mut self, root: &str, prop: &str, start: u32, call: &CallExpression<'_>) {
+            let has_spread =
+                call.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_)));
+            let args: Vec<&Expression<'_>> =
+                call.arguments.iter().filter_map(|arg| arg.as_expression()).collect();
+            match (root, prop) {
+                ("Object", "assign") => {
+                    if has_spread {
+                        self.gate(
+                            start,
+                            "`Object.assign` does not support spread arguments in this subset",
+                            "Pass each source explicitly",
+                        );
+                        return;
+                    }
+                    let Some(target) = args.first() else {
+                        self.gate(
+                            start,
+                            "`Object.assign` expects at least one argument",
+                            "Pass the target object first",
+                        );
+                        return;
+                    };
+                    let target_kind = self.kind_of(target);
+                    if target_kind != Some(Kind::Object) {
+                        self.gate(
+                            start,
+                            format!(
+                                "`Object.assign` target must be an object in this subset (got {})",
+                                describe(target_kind)
+                            ),
+                            "Bind the target to an object literal or an object-typed local",
+                        );
+                        return;
+                    }
+                    for source in &args[1..] {
+                        let kind = self.kind_of(source);
+                        if !matches!(kind, Some(Kind::Object | Kind::Array | Kind::Value)) {
+                            self.gate(
+                                start,
+                                format!(
+                                    "`Object.assign` sources must be objects, arrays, or JS values in this subset (got {})",
+                                    describe(kind)
+                                ),
+                                "Pass an object, an array, or a parsed JS value",
+                            );
+                        }
+                    }
+                }
+                ("Object", "fromEntries") => {
+                    if has_spread {
+                        self.gate(
+                            start,
+                            "`Object.fromEntries` does not support spread arguments in this subset",
+                            "Pass one entries value",
+                        );
+                        return;
+                    }
+                    if args.len() != 1 {
+                        self.gate(
+                            start,
+                            "`Object.fromEntries` expects exactly one argument",
+                            "Pass an array of pairs, a Map, or a Set",
+                        );
+                        return;
+                    }
+                    let kind = self.kind_of(args[0]);
+                    if !matches!(kind, Some(Kind::Array | Kind::Value | Kind::Map | Kind::Set)) {
+                        self.gate(
+                            start,
+                            format!(
+                                "`Object.fromEntries` expects an array, Map, Set, or JS value in this subset (got {})",
+                                describe(kind)
+                            ),
+                            "Build the entries with `new Map([...])` or an array of `[key, value]` pairs",
+                        );
+                    }
+                }
+                ("Object", "hasOwn") => {
+                    if has_spread {
+                        self.gate(
+                            start,
+                            "`Object.hasOwn` does not support spread arguments in this subset",
+                            "Pass the object and key explicitly",
+                        );
+                        return;
+                    }
+                    if args.len() != 2 {
+                        self.gate(
+                            start,
+                            "`Object.hasOwn` expects exactly two arguments",
+                            "Pass the object and the property key",
+                        );
+                        return;
+                    }
+                    let object_kind = self.kind_of(args[0]);
+                    if !matches!(object_kind, Some(Kind::Object | Kind::Array | Kind::Value)) {
+                        self.gate(
+                            start,
+                            format!(
+                                "`Object.hasOwn` expects an object, array, or JS value receiver (got {})",
+                                describe(object_kind)
+                            ),
+                            "Pass an object or array",
+                        );
+                    }
+                    let key_kind = self.kind_of(args[1]);
+                    if !matches!(key_kind, Some(Kind::String | Kind::Primitive | Kind::Value)) {
+                        self.gate(
+                            start,
+                            format!(
+                                "`Object.hasOwn` keys must be strings, numbers, booleans, or JS values in this subset (got {})",
+                                describe(key_kind)
+                            ),
+                            "Pass a string or a primitive key",
+                        );
+                    }
+                }
+                ("Array", "from") => {
+                    if has_spread {
+                        self.gate(
+                            start,
+                            "`Array.from` does not support spread arguments in this subset",
+                            "Pass one source value",
+                        );
+                        return;
+                    }
+                    if args.len() != 1 {
+                        self.gate(
+                            start,
+                            "`Array.from` does not support a mapping callback in this subset",
+                            "Call `.map(...)` on the result instead",
+                        );
+                        return;
+                    }
+                    let kind = self.kind_of(args[0]);
+                    if !matches!(
+                        kind,
+                        Some(
+                            Kind::Array
+                                | Kind::String
+                                | Kind::Object
+                                | Kind::Value
+                                | Kind::Map
+                                | Kind::Set
+                        )
+                    ) {
+                        self.gate(
+                            start,
+                            format!(
+                                "`Array.from` expects an array, string, object, Map, Set, or JS value in this subset (got {})",
+                                describe(kind)
+                            ),
+                            "Pass an array, string, Map, or Set",
+                        );
+                    }
+                }
+                ("Array", "of") => {
+                    for arg in &call.arguments {
+                        let Argument::SpreadElement(spread) = arg else {
+                            continue;
+                        };
+                        let kind = self.kind_of(&spread.argument);
+                        if !matches!(kind, Some(Kind::Array | Kind::Value)) {
+                            self.gate(
+                                start,
+                                format!(
+                                    "`Array.of` spread arguments must be arrays or JS values in this subset (got {})",
+                                    describe(kind)
+                                ),
+                                "Spread an array or a JS array value",
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl<'a> Visit<'a> for Visitor<'_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(m) = strip(&call.callee) {
+                if let Some(root) = builtin_root(&m.object, self.scoping) {
+                    let prop = m.property.name.as_str();
+                    if static_member(root, prop) {
+                        self.callee_members.insert(m.span.start);
+                        self.validate_call(root, prop, m.span.start, call);
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_call_expression(self, call);
+        }
+        fn visit_static_member_expression(&mut self, e: &StaticMemberExpression<'a>) {
+            if let Some(root) = builtin_root(&e.object, self.scoping) {
+                let prop = e.property.name.as_str();
+                if static_member(root, prop)
+                    && !self.callee_members.contains(&e.span.start)
+                    && !self
+                        .skip
+                        .type_ranges
+                        .iter()
+                        .any(|(start, end)| e.span.start >= *start && e.span.end <= *end)
+                {
+                    self.gate(
+                        e.span.start,
+                        format!("`{root}.{prop}` must be called; it cannot be used as a value"),
+                        "Call the static with its supported arguments",
+                    );
+                }
+            }
+            oxc_ast_visit::walk::walk_static_member_expression(self, e);
+        }
+        fn visit_computed_member_expression(&mut self, e: &ComputedMemberExpression<'a>) {
+            if let Some(root) = builtin_root(&e.object, self.scoping) {
+                if let Expression::StringLiteral(prop) = strip(&e.expression) {
+                    if static_member(root, prop.value.as_str()) {
+                        self.gate(
+                            e.span.start,
+                            format!(
+                                "`{root}[...]` is not supported for statics; use dot notation and call the static"
+                            ),
+                            "Write `Object.assign(...)` or `Array.from(...)`",
+                        );
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_computed_member_expression(self, e);
+        }
+    }
+
+    let skip = collect_skip_spans(program);
+    let mut visitor = Visitor {
+        facts: &facts,
+        scoping,
+        skip: &skip,
+        callee_members: HashSet::new(),
+        out: Vec::new(),
+    };
+    visitor.visit_program(program);
+    visitor.out.sort_by_key(|(start, ..)| *start);
+    visitor
+        .out
+        .into_iter()
+        .map(|(start, message, hint, code)| {
+            let (line, col) = offset_to_line_col_fast(offsets, start);
+            LintError {
+                severity: "error".into(),
+                code: code.into(),
+                message,
+                suggestion: Some(hint),
+                file_path: file_path.into(),
+                line,
+                col,
+            }
+        })
+        .collect()
 }
 
 /// `mx-js-method`: method calls on provably-typed receivers where the
@@ -7108,6 +7736,8 @@ pub fn check(source: &str, file_path: &str) -> Vec<LintError> {
         errors.extend(check_regexp_usage(&ret.program, source, file_path, &offsets));
         // Native Map/Set construction, methods, and value positions.
         errors.extend(check_collection_usage(&ret.program, source, file_path, &offsets));
+        // Object/Array static argument shapes and value positions.
+        errors.extend(check_object_array_statics(&ret.program, source, file_path, &offsets));
         // Hoisting and temporal-dead-zone rules for `var`/`let`/`const`.
         errors.extend(check_js_declarations(&ret.program, file_path, &offsets));
         // Unimplemented methods on provably-typed receivers.
@@ -11806,6 +12436,82 @@ mod tests {
             ),
             ("class C { m = new Map() }\n  console.log(new C().m.size)", "mx-js-syntax"),
             ("function f(m = new Map()) { return m.size }\n  console.log(f)", "mx-js-syntax"),
+        ] {
+            let content = format!(
+                "import {{ morphState }} from 'morph'\nexport default function App() {{\n  {body}\n  return (<div>x</div>)\n}}\n"
+            );
+            let found = check(&content, "App.mx");
+            assert!(
+                found.iter().any(|e| e.code == code),
+                "{body:?} should report {code}, got {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn object_array_statics_subset_is_supported_and_gated() {
+        let ok = "import { morphState } from 'morph'\n\
+                  const moduleBase = { a: 1 }\n\
+                  const moduleMerged = Object.assign({}, moduleBase, { b: 2 })\n\
+                  const moduleEntries = Object.fromEntries([[\"m\", 3]])\n\
+                  const moduleFrom = Array.from([1, 2])\n\
+                  const moduleOf = Array.of(\"x\", \"y\")\n\
+                  export default function App() {\n\
+                    const defaults = { a: 1, b: 2 }\n\
+                    const merged = Object.assign({}, defaults, { b: 3 })\n\
+                    const target = { x: 1 }\n\
+                    const same = Object.assign(target, { y: 2 })\n\
+                    const fromArray = Object.assign({}, [\"p\", \"q\"])\n\
+                    const parsed = JSON.parse('{\"q\":9}')\n\
+                    const fromValue = Object.assign({}, parsed)\n\
+                    const pairs = [[\"k\", 1], [\"j\", 2]]\n\
+                    const fromPairs = Object.fromEntries(pairs)\n\
+                    const fromMap = Object.fromEntries(new Map([[\"m\", 3]]))\n\
+                    const fromSet = Object.fromEntries(new Set([\"s\"]))\n\
+                    const has = Object.hasOwn(merged, \"a\") && Object.hasOwn(pairs, 0) && Object.hasOwn(parsed, \"q\")\n\
+                    const arr = Array.from([1, 2])\n\
+                    const chars = Array.from(\"ab\")\n\
+                    const arrayLike = { length: 2, 0: \"a\", 1: \"b\" }\n\
+                    const fromObject = Array.from(arrayLike)\n\
+                    const fromSetArr = Array.from(new Set([4, 5]))\n\
+                    const fromMapArr = Array.from(new Map([[\"m\", 3]]))\n\
+                    const fromValueArr = Array.from(JSON.parse('[\"x\",\"y\"]'))\n\
+                    const of = Array.of(1, \"two\", true)\n\
+                    const nested = Array.of([1, 2])\n\
+                    console.log(moduleMerged.b, moduleEntries.m, moduleFrom.length, moduleOf[1], merged.b, same.y, fromArray[0], fromValue.q, fromPairs.k, fromMap.m, fromSet.s, has, arr.length, chars.length, fromObject.length, fromSetArr.length, fromMapArr.length, fromValueArr.length, of.length, nested[0].length)\n\
+                    return (<div>{merged.b}</div>)\n\
+                  }\n";
+        let errs = check(ok, "App.mx");
+        for code in ["mx-js-syntax", "mx-js-member", "mx-js-op", "mx-undefined"] {
+            assert!(!codes(&errs).contains(&code), "{code}: {errs:?}");
+        }
+
+        for (body, code) in [
+            ("const merged = Object.assign(1, { a: 1 })\n  console.log(merged)", "mx-js-syntax"),
+            ("const merged = Object.assign({}, 1)\n  console.log(merged)", "mx-js-syntax"),
+            (
+                "const sources = [{ a: 1 }]\n  const merged = Object.assign({}, ...sources)\n  console.log(merged)",
+                "mx-js-syntax",
+            ),
+            ("const obj = Object.fromEntries(\"nope\")\n  console.log(obj)", "mx-js-syntax"),
+            ("const obj = Object.fromEntries([], [])\n  console.log(obj)", "mx-js-syntax"),
+            ("const has = Object.hasOwn(\"nope\", \"a\")\n  console.log(has)", "mx-js-syntax"),
+            ("const has = Object.hasOwn({ a: 1 }, { a: 1 })\n  console.log(has)", "mx-js-syntax"),
+            ("const has = Object.hasOwn({ a: 1 })\n  console.log(has)", "mx-js-syntax"),
+            (
+                "const doubled = Array.from([1, 2], (n) => n * 2)\n  console.log(doubled)",
+                "mx-js-syntax",
+            ),
+            ("const items = Array.from(1)\n  console.log(items)", "mx-js-syntax"),
+            (
+                "const items = [1, 2]\n  const out = Array.of(...items)\n  console.log(out)",
+                "mx-js-syntax",
+            ),
+            ("const assign = Object.assign\n  console.log(assign)", "mx-js-syntax"),
+            (
+                "const merged = Object[\"assign\"]({}, { a: 1 })\n  console.log(merged)",
+                "mx-js-syntax",
+            ),
         ] {
             let content = format!(
                 "import {{ morphState }} from 'morph'\nexport default function App() {{\n  {body}\n  return (<div>x</div>)\n}}\n"

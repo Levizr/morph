@@ -2219,11 +2219,25 @@ fn top_level_dynamic_type(
             }
         }
         Expression::CallExpression(call) => match &call.callee {
-            Expression::StaticMemberExpression(member)
-                if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "JSON")
-                    && matches!(member.property.name.as_str(), "parse" | "stringify") =>
-            {
-                Some("JsValue")
+            Expression::StaticMemberExpression(member) => {
+                let Expression::Identifier(root) = &member.object else {
+                    return None;
+                };
+                let root = root.name.as_str();
+                // A class named like the builtin shadows it (same rule as
+                // `new Map`/`new Set` above).
+                if known_classes.iter().any(|c| c.name == root) {
+                    return None;
+                }
+                match (root, member.property.name.as_str()) {
+                    ("JSON", "parse" | "stringify") => Some("JsValue"),
+                    // Part 4D statics: the result type decides bracket
+                    // access and array methods at every module use site.
+                    ("Object", "assign" | "fromEntries") => Some("JsObject"),
+                    ("Object", "keys" | "values" | "entries") => Some("JsArray"),
+                    ("Array", "from" | "of") => Some("JsArray"),
+                    _ => None,
+                }
             }
             _ => None,
         },

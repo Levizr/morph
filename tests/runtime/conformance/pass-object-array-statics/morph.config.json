@@ -1,0 +1,11 @@
+{
+  "name": "pass-object-array-statics",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "pass-object-array-statics"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

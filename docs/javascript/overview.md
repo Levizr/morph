@@ -117,6 +117,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - `Date`: `new Date(...)` (epoch milliseconds, ISO text, or local calendar parts), `Date.now()`, `Date.parse(text)`, `getTime`/`valueOf`, `toISOString`, and local/UTC getters. Invalid dates report `NaN` and `toISOString()` throws a catchable `RangeError`; timezone-aware formatting and setters are rejected (see [Runtime Types](./types.md#date))
 - `RegExp`: literals with no flags or `i`, bound to a local and used directly or through an alias; `.test(text)` and `.exec(text)`, with array-like exec results (`m[0]`, `m.index`, `m.input`, `m.length`). Patterns match UTF-16 code units, `.` excludes all JS line terminators, and `\s` covers JS whitespace. Lookbehind, named groups, backreferences, property escapes, other flags, and generic value positions are rejected (see [Runtime Types](./types.md#regexp))
 - `Map`/`Set`: `new Map()`/`new Set()` with an optional array literal, insertion-ordered `get`/`set`/`add`/`has`/`delete`/`clear`/`size`, `keys`/`values`/`entries`, `for...of`, and `forEach`. Keys use SameValueZero (`NaN` matches, objects by identity); aliases share storage. Annotations, parameters, returns, exports, class fields, and generic value positions are rejected (see [Runtime Types](./types.md#map--set))
+- `Object.assign`/`fromEntries`/`hasOwn` and `Array.from`/`of`: assign object, array, and `JsValue` sources in order; build objects from `[key, value]` pairs, `Map`s, and `Set`s; test own properties on objects, arrays, and `JsValue`s; copy arrays, strings, array-likes, `Map`s, `Set`s, and `JsValue`s; and build arrays from values. Mapping callbacks and spread on these statics are rejected (see [Runtime Types](./types.md#object--array-statics))
 - `Array.push` on both `JsArray` (`.push`) and `std::vector` (`.push_back`); multi-argument `push`, `unshift`, and `splice` accept spread elements. `.length` on vectors, arrays, and strings alike (`.size()` where native)
 - Console output: `console.log` / `console.warn` / `console.error` / `console.info` print natively (visible in the DevTools **Logs** tab)
 - Destructuring declarations (including at the top of a component body) and callable/event payloads, including defaults (`{ a = 1 }`), rest elements (`{ ...rest }`, `[head, ...tail]`), and computed keys (`{ [key]: value }`). Defaults are lazy and apply only when the value is `undefined`; computed keys evaluate once.
@@ -148,8 +149,6 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - `RegExp` flags other than `i`, Unicode case folding, `lastIndex`/global
   matching, lookbehind, named groups, backreferences, property escapes,
   `new RegExp(...)`, and `: RegExp` annotations (rejected by `morph check`)
-- Object/Array statics such as `Object.assign`, `Object.fromEntries`,
-  `Array.from`, and `Array.of`
 - TypeScript `enum` declarations
 - `import * as ns` namespace imports and `import.meta`
 - Browser globals (`document`, `window`, `localStorage`, …)

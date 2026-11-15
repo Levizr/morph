@@ -199,6 +199,20 @@ Map methods: `get(key)`, `set(key, value)`, `has(key)`, `delete(key)`, `clear()`
 
 Collections must be bound to a local with `new Map(...)` / `new Set(...)`; module-scope and component-level `const`s keep one identity for the process. Aliases and reassignment to another same-kind collection are allowed. Every other boundary is rejected by `morph check` rather than emitting a native type that does not fit: `: Map<...>`/`: Set<...>` annotations, parameters, parameter defaults, returns, exports, class fields, call arguments, JSX, template interpolation, spread, array/object literals, operators, conditions, computed access (`m["size"]`), destructuring, `for...in`, and calling a collection variable. Bare `Map`/`Set` and their static members are `mx-js-member`; compound assignment (`m += 1`) is `mx-js-op`. `new Map(existingMap)` is rejected because C++ copy semantics would share storage while JS copies the entries. Build a collection from an array literal instead.
 
+## Object / Array statics
+
+`Object.assign`, `Object.fromEntries`, `Object.hasOwn`, `Array.from`, and `Array.of` lower to runtime helpers in `runtime/cpp/types/js_value.h`.
+
+- `Object.assign(target, ...sources)` copies `target`, applies each source in order, and returns the copy. The original target binding is mutated in place, so `const same = Object.assign(obj, extra)` satisfies `same === obj`. Sources may be objects, arrays (index properties), or `JsValue`s (`JSON.parse(...)`). Targets must be objects.
+- `Object.fromEntries(entries)` accepts an array of `[key, value]` pairs, a `Map`, a `Set`, or a `JsValue`. Pair keys convert with JS `ToString`.
+- `Object.hasOwn(object, key)` accepts objects, arrays, and `JsValue` receivers. Array receivers answer `true` for `"length"` and in-range index keys. Keys may be strings, numbers, booleans, or `JsValue`s.
+- `Array.from(source)` accepts arrays, strings (split by code point, so an astral character is one element), array-like objects with a numeric `length`, `Map`s (each entry becomes a `[key, value]` pair), `Set`s (values), and `JsValue`s. The mapping-callback form is rejected; call `.map(...)` on the result instead.
+- `Array.of(...items)` builds a `JsArray` from its arguments. An array argument stays one nested array value.
+
+Module-scope and component-level `const`s keep their inferred result type at every use site, so `moduleMerged.b` reads through the object bracket lookup and `moduleOf[1]` works. `Object.assign` lowers to a plain runtime function (not a capturing lambda), so it is valid in namespace-scope initializers.
+
+`morph check` rejects non-object `Object.assign` targets, primitive sources, spread arguments on these statics, `Object.fromEntries` arity other than one, `Object.hasOwn` arity other than two and non-primitive keys, `Array.from` mapping callbacks and unsupported inputs, and using any static as a value or via computed access (`Object["assign"]`). `Array.of(...items)` remains blocked by the general call-spread gate.
+
 ## JsBoolean
 
 Wrapper around `bool` with truthiness semantics.

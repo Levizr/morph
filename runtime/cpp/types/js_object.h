@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <unordered_map>
 #include <string>
@@ -37,6 +38,12 @@ struct JsObject {
     // Bracket access: obj["key"]
     JsValue operator[](const std::string& key) const;
     JsValue& operator[](const std::string& key);
+
+    // Numeric keys follow JS: obj[0] is obj["0"]. Needed because the
+    // translator emits computed access verbatim, and an object returned by
+    // `Object.assign({}, array)` is indexed numerically.
+    JsValue operator[](int64_t key) const;
+    JsValue& operator[](int64_t key);
 
     std::vector<std::string> keys() const;
 

@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-statics-assign-source", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const merged = Object.assign({}, 1)
+  console.log(merged)
+}

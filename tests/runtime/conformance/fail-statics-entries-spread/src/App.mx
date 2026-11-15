@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-statics-entries-spread", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const pairs = [["a", 1]]
+  const obj = Object.fromEntries(...pairs)
+  console.log(obj)
+}

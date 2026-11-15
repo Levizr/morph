@@ -1,0 +1,103 @@
+export const windowConfig = { title: "pass-object-array-statics", width: 800, height: 600 }
+
+// Part 4D: Object.assign / Object.fromEntries / Object.hasOwn and
+// Array.from / Array.of. Module-scope results keep their inferred types so
+// dot access at use sites still lowers to bracket lookups. The runtime
+// test runs headlessly via `--morph-self-test`; module initializers and the
+// `run()` call below execute before the generated checks.
+const moduleBase = { a: 1 }
+const moduleMerged = Object.assign({}, moduleBase, { b: 2 })
+const moduleEntries = Object.fromEntries([
+  ["m", 3],
+  ["n", 4],
+])
+const moduleFrom = Array.from([1, 2])
+const moduleOf = Array.of("x", "y")
+
+export default function App() {
+  return (
+    <body>
+      <text>pass-object-array-statics</text>
+    </body>
+  )
+}
+
+function run() {
+  const defaults = { a: 1, b: 2 }
+  const merged = Object.assign({}, defaults, { b: 3 })
+  console.log("assign", merged.a, merged.b, defaults.b)
+
+  // The target is returned, so identity and in-place mutation match JS.
+  const target = { x: 1 }
+  const same = Object.assign(target, { y: 2 })
+  console.log("assign-target", same.y, target.y, target.x)
+
+  // Array sources copy index properties; JS values copy their object shape.
+  const fromArray = Object.assign({}, ["p", "q"])
+  console.log("assign-array", fromArray[0], fromArray[1])
+  const parsed = JSON.parse('{"q":9}')
+  const fromValue = Object.assign({}, parsed)
+  console.log("assign-value", fromValue.q)
+
+  const pairs = [
+    ["k", 1],
+    ["j", 2],
+  ]
+  const fromPairs = Object.fromEntries(pairs)
+  console.log("entries", fromPairs.k, fromPairs.j)
+
+  const map = new Map([["m", 3]])
+  const fromMap = Object.fromEntries(map)
+  console.log("entries-map", fromMap.m)
+
+  // Set.entries() yields [value, value], so a set of keys round-trips to
+  // the same key/value pairs.
+  const fromSet = Object.fromEntries(new Set(["s"]))
+  console.log("entries-set", fromSet.s)
+
+  const has = Object.hasOwn(merged, "a")
+  const missing = Object.hasOwn(merged, "z")
+  const hasIndex = Object.hasOwn(pairs, 0)
+  const hasLength = Object.hasOwn(pairs, "length")
+  const hasParsed = Object.hasOwn(parsed, "q")
+  console.log("hasOwn", has, missing, hasIndex, hasLength, hasParsed)
+
+  const arr = Array.from([1, 2])
+  arr.push(3)
+  console.log("from-array", arr.length, arr[2])
+
+  const chars = Array.from("a😀b")
+  console.log("from-string", chars.length, chars[1])
+
+  const arrayLike = { length: 2, 0: "a", 1: "b" }
+  const fromObject = Array.from(arrayLike)
+  console.log("from-object", fromObject.length, fromObject[1])
+
+  const fromSetArr = Array.from(new Set([4, 5]))
+  console.log("from-set", fromSetArr.length, fromSetArr.join(","))
+
+  const fromMapArr = Array.from(map)
+  console.log("from-map", fromMapArr.length, fromMapArr[0][0], fromMapArr[0][1])
+
+  const fromValueArr = Array.from(JSON.parse('["x","y"]'))
+  console.log("from-value", fromValueArr.length, fromValueArr[1])
+
+  const of = Array.of(1, "two", true)
+  console.log("of", of.length, of[0], of[1], of[2])
+
+  // A vector argument stays one nested array value, not spread elements.
+  const nested = Array.of([1, 2])
+  console.log("of-nested", nested.length, nested[0].length, nested[0][1])
+
+  console.log(
+    "module",
+    moduleMerged.a,
+    moduleMerged.b,
+    moduleEntries.m,
+    moduleEntries.n,
+    moduleFrom.length,
+    moduleOf[1],
+  )
+}
+
+run()

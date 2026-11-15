@@ -73,6 +73,7 @@ run_pass pass-math
 run_pass pass-date
 run_pass pass-regexp
 run_pass pass-collections
+run_pass pass-object-array-statics
 run_pass pass-window
 run_pass pass-late-values
 run_pass pass-control-flow
@@ -181,6 +182,21 @@ run_fail fail-collection-member mx-js-member
 run_fail fail-collection-forin mx-js-syntax
 run_fail fail-collection-foreach mx-js-syntax
 run_fail fail-collection-assign mx-js-syntax
+run_fail fail-statics-assign-target mx-js-syntax
+run_fail fail-statics-assign-source mx-js-syntax
+run_fail fail-statics-assign-spread mx-js-syntax
+run_fail fail-statics-entries-arg mx-js-syntax
+run_fail fail-statics-entries-arity mx-js-syntax
+run_fail fail-statics-entries-spread mx-js-syntax
+run_fail fail-statics-hasown-receiver mx-js-syntax
+run_fail fail-statics-hasown-key mx-js-syntax
+run_fail fail-statics-hasown-arity mx-js-syntax
+run_fail fail-statics-from-callback mx-js-syntax
+run_fail fail-statics-from-arg mx-js-syntax
+run_fail fail-statics-from-spread mx-js-syntax
+run_fail fail-statics-of-spread mx-js-syntax
+run_fail fail-statics-value mx-js-syntax
+run_fail fail-statics-computed mx-js-syntax
 run_fail fail-timer-args-short mx-js-syntax
 run_fail fail-promise-race-fetch mx-js-syntax
 run_fail fail-promise-position mx-js-syntax

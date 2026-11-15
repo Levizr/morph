@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-statics-entries-arity", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const obj = Object.fromEntries([], [])
+  console.log(obj)
+}

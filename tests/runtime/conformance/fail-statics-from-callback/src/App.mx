@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-statics-from-callback", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const doubled = Array.from([1, 2], (n) => n * 2)
+  console.log(doubled)
+}

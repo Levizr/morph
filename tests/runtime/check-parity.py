@@ -62,6 +62,21 @@ EXPECTED_REJECTIONS = {
     "collection_mutate": {"mx-js-syntax"},
     "collection_op": {"mx-js-op"},
     "collection_value": {"mx-js-syntax"},
+    "statics_assign_target": {"mx-js-syntax"},
+    "statics_assign_source": {"mx-js-syntax"},
+    "statics_assign_spread": {"mx-js-syntax"},
+    "statics_entries_arg": {"mx-js-syntax"},
+    "statics_entries_arity": {"mx-js-syntax"},
+    "statics_entries_spread": {"mx-js-syntax"},
+    "statics_hasown_receiver": {"mx-js-syntax"},
+    "statics_hasown_key": {"mx-js-syntax"},
+    "statics_hasown_arity": {"mx-js-syntax"},
+    "statics_from_callback": {"mx-js-syntax"},
+    "statics_from_arg": {"mx-js-syntax"},
+    "statics_from_spread": {"mx-js-syntax"},
+    "statics_of_spread": {"mx-js-syntax"},
+    "statics_value": {"mx-js-syntax"},
+    "statics_computed": {"mx-js-syntax"},
     "cpp_keyword_fn": {"mx-js-syntax"},
     "cpp_keyword_name": {"mx-js-syntax"},
     "delete_op": {"mx-js-op"},
@@ -1067,6 +1082,190 @@ case(
     export default function App() {
       console.log(new Map())
       return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "statics_subset",
+    """
+    export default function App() {
+      const defaults = { a: 1, b: 2 }
+      const merged = Object.assign({}, defaults, { b: 3 })
+      const fromArray = Object.assign({}, ["p", "q"])
+      const parsed = JSON.parse('{"q":9}')
+      const fromValue = Object.assign({}, parsed)
+      const pairs = [["k", 1], ["j", 2]]
+      const fromPairs = Object.fromEntries(pairs)
+      const fromMap = Object.fromEntries(new Map([["m", 3]]))
+      const fromSet = Object.fromEntries(new Set(["s"]))
+      const has = Object.hasOwn(merged, "a") && Object.hasOwn(pairs, 0) && Object.hasOwn(parsed, "q")
+      const arr = Array.from([1, 2])
+      const chars = Array.from("a😀b")
+      const fromObject = Array.from({ length: 2, 0: "a", 1: "b" })
+      const fromSetArr = Array.from(new Set([4, 5]))
+      const fromMapArr = Array.from(new Map([["m", 3]]))
+      const fromValueArr = Array.from(JSON.parse('["x","y"]'))
+      const of = Array.of(1, "two", true)
+      const nested = Array.of([1, 2])
+      console.log(
+        merged.b, fromArray[0], fromValue.q, fromPairs.k, fromMap.m, fromSet.s,
+        has, arr.length, chars.length, fromObject.length, fromSetArr.length,
+        fromMapArr.length, fromValueArr.length, of.length, nested[0].length,
+      )
+      return (<body><text>{merged.b}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_module",
+    """
+    const moduleBase = { a: 1 }
+    const moduleMerged = Object.assign({}, moduleBase, { b: 2 })
+    const moduleEntries = Object.fromEntries([["m", 3]])
+    const moduleFrom = Array.from([1, 2])
+    const moduleOf = Array.of("x", "y")
+    export default function App() {
+      console.log(moduleMerged.a, moduleMerged.b, moduleEntries.m, moduleFrom.length, moduleOf[1])
+      return (<body><text>{moduleMerged.b}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_assign_target",
+    """
+    export default function App() {
+      const merged = Object.assign(1, { a: 1 })
+      return (<body><text>{merged.a}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_assign_source",
+    """
+    export default function App() {
+      const merged = Object.assign({}, 1)
+      return (<body><text>{merged.a}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_assign_spread",
+    """
+    export default function App() {
+      const sources = [{ a: 1 }]
+      const merged = Object.assign({}, ...sources)
+      return (<body><text>{merged.a}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_entries_arg",
+    """
+    export default function App() {
+      const obj = Object.fromEntries("nope")
+      return (<body><text>{obj.a}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_entries_arity",
+    """
+    export default function App() {
+      const obj = Object.fromEntries([], [])
+      return (<body><text>{obj.a}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_entries_spread",
+    """
+    export default function App() {
+      const pairs = [["a", 1]]
+      const obj = Object.fromEntries(...pairs)
+      return (<body><text>{obj.a}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_hasown_receiver",
+    """
+    export default function App() {
+      const has = Object.hasOwn("nope", "a")
+      return (<body><text>{has ? "yes" : "no"}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_hasown_key",
+    """
+    export default function App() {
+      const has = Object.hasOwn({ a: 1 }, { a: 1 })
+      return (<body><text>{has ? "yes" : "no"}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_hasown_arity",
+    """
+    export default function App() {
+      const has = Object.hasOwn({ a: 1 })
+      return (<body><text>{has ? "yes" : "no"}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_from_callback",
+    """
+    export default function App() {
+      const doubled = Array.from([1, 2], (n) => n * 2)
+      return (<body><text>{doubled.length}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_from_arg",
+    """
+    export default function App() {
+      const items = Array.from(1)
+      return (<body><text>{items.length}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_from_spread",
+    """
+    export default function App() {
+      const sources = [[1, 2]]
+      const items = Array.from(...sources)
+      return (<body><text>{items.length}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_of_spread",
+    """
+    export default function App() {
+      const items = [1, 2]
+      const out = Array.of(...items)
+      return (<body><text>{out.length}</text></body>)
+    }
+    """,
+)
+case(
+    "statics_value",
+    """
+    export default function App() {
+      const assign = Object.assign
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "statics_computed",
+    """
+    export default function App() {
+      const merged = Object["assign"]({}, { a: 1 })
+      return (<body><text>{merged.a}</text></body>)
     }
     """,
 )

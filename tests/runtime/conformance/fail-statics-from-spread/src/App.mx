@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-statics-from-spread", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const sources = [[1, 2]]
+  const items = Array.from(...sources)
+  console.log(items)
+}

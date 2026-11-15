@@ -1,0 +1,11 @@
+{
+  "name": "fail-statics-from-arg",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-statics-from-arg"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

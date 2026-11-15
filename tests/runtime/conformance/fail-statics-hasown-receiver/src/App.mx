@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-statics-hasown-receiver", width: 800, height: 600 }
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}
+
+function run() {
+  const has = Object.hasOwn("nope", "a")
+  console.log(has)
+}

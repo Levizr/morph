@@ -1,0 +1,11 @@
+{
+  "name": "fail-statics-entries-arity",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-statics-entries-arity"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

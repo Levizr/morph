@@ -1,0 +1,11 @@
+{
+  "name": "fail-statics-hasown-arity",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-statics-hasown-arity"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

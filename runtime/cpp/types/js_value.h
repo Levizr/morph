@@ -487,6 +487,17 @@ inline JsString::JsString(const JsNumber& num) {
 #endif
 }
 
+// Throw a catchable TypeError. Same contract as throw_range_error: apps
+// that can observe the throw get -fexceptions from the build scan.
+[[noreturn]] inline void throw_js_type_error(const char* what) {
+#ifdef __cpp_exceptions
+    throw JsValue(JsObject{{"name", JsValue("TypeError")}, {"message", JsValue(what)}});
+#else
+    (void)what;
+    std::abort();
+#endif
+}
+
 
 inline JsString JsNumber::toFixed(int64_t digits) const {
     if (digits < 0 || digits > 100) throw_range_error("toFixed() digits out of range");
@@ -854,6 +865,14 @@ inline JsValue JsObject::operator[](const std::string& key) const {
 
 inline JsValue& JsObject::operator[](const std::string& key) {
     return (*properties)[key];
+}
+
+inline JsValue JsObject::operator[](int64_t key) const {
+    return get(std::to_string(key));
+}
+
+inline JsValue& JsObject::operator[](int64_t key) {
+    return (*properties)[std::to_string(key)];
 }
 
 inline std::vector<std::string> JsObject::keys() const {
@@ -1379,6 +1398,295 @@ namespace morph {
         {
             js_object_assign(target, std::get<JsArray>(source.inner));
         }
+    }
+
+    // `Object.assign(target, ...sources)`: copy the sources onto a copy of
+    // the target and return it. A plain function rather than a lambda so
+    // module-scope initializers (which cannot capture locals) lower the
+    // same way as function locals.
+    template <typename... Sources>
+    inline JsObject js_object_assign_to(const JsObject& target, const Sources&... sources)
+    {
+        JsObject out = target;
+        (js_object_assign(out, sources), ...);
+        return out;
+    }
+
+    // ── Object/Array statics (Part 4D) ──
+
+    // Convert a value from a native container into the matching JsValue.
+    // Nested vectors become JsArray, which is what an array literal of
+    // pairs looks like after the fast-path type inference.
+    inline JsValue js_value_from(const JsValue& value) { return value; }
+    inline JsValue js_value_from(const JsArray& value) { return JsValue(value); }
+    inline JsValue js_value_from(const JsObject& value) { return JsValue(value); }
+    inline JsValue js_value_from(const std::string& value) { return JsValue(value); }
+    inline JsValue js_value_from(const char* value) { return JsValue(value); }
+    inline JsValue js_value_from(bool value) { return JsValue(value); }
+    inline JsValue js_value_from(int value) { return JsValue(value); }
+    inline JsValue js_value_from(int64_t value) { return JsValue(value); }
+    inline JsValue js_value_from(double value) { return JsValue(value); }
+    template <typename T>
+    inline JsValue js_value_from(const std::vector<T>& value)
+    {
+        return JsValue(JsArray(value));
+    }
+
+    // Fallback: JsValue's own constructors cover every other native type
+    // (JsString, JsNumber, JsBoolean, morph::Date, ...). The vector
+    // overload above stays more specialized, so arrays still box whole.
+    template <typename T>
+    inline JsValue js_value_from(const T& value)
+    {
+        return JsValue(value);
+    }
+
+    template <typename T>
+    inline void js_object_assign(JsObject& target, const std::vector<T>& source)
+    {
+        for (size_t i = 0; i < source.size(); ++i)
+        {
+            target.set(std::to_string(i), js_value_from(source[i]));
+        }
+    }
+
+    // Length of a UTF-8 string in UTF-16 code units (JavaScript's
+    // `String.prototype.length`). Invalid sequences count as U+FFFD.
+    inline size_t js_string_length_utf16(const std::string& text)
+    {
+        size_t units = 0;
+        size_t i = 0;
+        while (i < text.size())
+        {
+            const auto lead = static_cast<unsigned char>(text[i]);
+            size_t width = 1;
+            uint32_t code_point = lead;
+            if ((lead & 0xE0) == 0xC0)
+            {
+                width = 2;
+                code_point = lead & 0x1Fu;
+            }
+            else if ((lead & 0xF0) == 0xE0)
+            {
+                width = 3;
+                code_point = lead & 0x0Fu;
+            }
+            else if ((lead & 0xF8) == 0xF0)
+            {
+                width = 4;
+                code_point = lead & 0x07u;
+            }
+            if (i + width > text.size())
+            {
+                width = 1;
+                code_point = 0xFFFD;
+            }
+            else
+            {
+                for (size_t k = 1; k < width; ++k)
+                {
+                    code_point =
+                        (code_point << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+                }
+            }
+            units += code_point >= 0x10000 ? 2 : 1;
+            i += width;
+        }
+        return units;
+    }
+
+    inline bool js_object_has_own(const JsObject& target, const JsValue& key)
+    {
+        return target.has(_js_to_string(key));
+    }
+
+    inline bool js_object_has_own(const JsArray& target, const JsValue& key)
+    {
+        const std::string name = _js_to_string(key);
+        if (name == "length")
+        {
+            return true;
+        }
+        size_t index = 0;
+        return array_key_index(name, index) && index < target.length();
+    }
+
+    template <typename T>
+    inline bool js_object_has_own(const std::vector<T>& target, const JsValue& key)
+    {
+        const std::string name = _js_to_string(key);
+        if (name == "length")
+        {
+            return true;
+        }
+        size_t index = 0;
+        return array_key_index(name, index) && index < target.size();
+    }
+
+    inline bool js_object_has_own(const JsValue& target, const JsValue& key)
+    {
+        if (target.is_object())
+        {
+            return js_object_has_own(std::get<JsObject>(target.inner), key);
+        }
+        if (target.is_array())
+        {
+            return js_object_has_own(std::get<JsArray>(target.inner), key);
+        }
+        if (target.is_string())
+        {
+            // Strings expose own index properties plus `length`. Indices
+            // count UTF-16 code units, so an astral character occupies two
+            // slots even though it is four UTF-8 bytes here.
+            const std::string name = _js_to_string(key);
+            if (name == "length")
+            {
+                return true;
+            }
+            size_t index = 0;
+            return array_key_index(name, index)
+                && index < js_string_length_utf16(std::get<JsString>(target.inner).value);
+        }
+        return false;
+    }
+
+    // Split a UTF-8 string into code points. JavaScript iterates strings
+    // by code point in `Array.from`, so an astral character stays one
+    // element even though it is four bytes here.
+    inline JsArray js_array_from_string(const std::string& source)
+    {
+        JsArray out;
+        size_t i = 0;
+        while (i < source.size())
+        {
+            const auto lead = static_cast<unsigned char>(source[i]);
+            size_t width = 1;
+            if ((lead & 0xE0) == 0xC0)
+            {
+                width = 2;
+            }
+            else if ((lead & 0xF0) == 0xE0)
+            {
+                width = 3;
+            }
+            else if ((lead & 0xF8) == 0xF0)
+            {
+                width = 4;
+            }
+            if (i + width > source.size())
+            {
+                width = 1;
+            }
+            out.push(JsString(source.substr(i, width)));
+            i += width;
+        }
+        return out;
+    }
+
+    inline JsArray js_array_from(const JsArray& source)
+    {
+        JsArray out;
+        out.elements->reserve(source.length());
+        for (size_t i = 0; i < source.length(); ++i)
+        {
+            out.push(source[static_cast<int64_t>(i)]);
+        }
+        return out;
+    }
+
+    template <typename T>
+    inline JsArray js_array_from(const std::vector<T>& source)
+    {
+        JsArray out;
+        out.elements->reserve(source.size());
+        for (const auto& item : source)
+        {
+            out.push(js_value_from(item));
+        }
+        return out;
+    }
+
+    inline JsArray js_array_from(const JsObject& source)
+    {
+        JsArray out;
+        const JsValue length = source.get("length");
+        int64_t count = length.is_number() ? length.as_int() : 0;
+        if (count < 0)
+        {
+            count = 0;
+        }
+        for (int64_t i = 0; i < count; ++i)
+        {
+            out.push(source.get(std::to_string(i)));
+        }
+        return out;
+    }
+
+    inline JsArray js_array_from(const JsValue& source)
+    {
+        if (source.is_array())
+        {
+            return js_array_from(std::get<JsArray>(source.inner));
+        }
+        if (source.is_string())
+        {
+            return js_array_from_string(std::get<JsString>(source.inner).value);
+        }
+        if (source.is_object())
+        {
+            return js_array_from(std::get<JsObject>(source.inner));
+        }
+        return JsArray{};
+    }
+
+    inline JsArray js_array_from(const JsString& source)
+    {
+        return js_array_from_string(source.value);
+    }
+
+    inline void js_object_add_entry(JsObject& target, const JsValue& entry)
+    {
+        if (!entry.is_array())
+        {
+            throw_js_type_error("Object.fromEntries entries must be arrays");
+        }
+        const JsArray pair = std::get<JsArray>(entry.inner);
+        if (pair.length() < 2)
+        {
+            throw_js_type_error("Object.fromEntries entries must have two elements");
+        }
+        target.set(_js_to_string(pair[static_cast<int64_t>(0)]),
+                   pair[static_cast<int64_t>(1)]);
+    }
+
+    inline JsObject js_object_from_entries(const JsArray& entries)
+    {
+        JsObject out;
+        for (size_t i = 0; i < entries.length(); ++i)
+        {
+            js_object_add_entry(out, entries[static_cast<int64_t>(i)]);
+        }
+        return out;
+    }
+
+    template <typename T>
+    inline JsObject js_object_from_entries(const std::vector<T>& entries)
+    {
+        JsObject out;
+        for (const auto& entry : entries)
+        {
+            js_object_add_entry(out, js_value_from(entry));
+        }
+        return out;
+    }
+
+    inline JsObject js_object_from_entries(const JsValue& entries)
+    {
+        if (entries.is_array())
+        {
+            return js_object_from_entries(std::get<JsArray>(entries.inner));
+        }
+        throw_js_type_error("Object.fromEntries requires an array of entries");
     }
 }
 // Codegen adds <format> only when `${}` is used.

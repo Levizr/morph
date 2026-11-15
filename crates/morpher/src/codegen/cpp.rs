@@ -3446,6 +3446,28 @@ impl<'a> CppTranslator<'a> {
                     {
                         return Some("JsNumber".to_string());
                     }
+                    // Object/Array statics (Part 4D).
+                    if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "Object")
+                        && self.collection_is_builtin("Object")
+                    {
+                        match member.property.name.as_str() {
+                            "assign" | "fromEntries" => return Some("JsObject".to_string()),
+                            "keys" | "values" | "entries" => {
+                                return Some("JsArray".to_string());
+                            }
+                            "hasOwn" => return Some("bool".to_string()),
+                            _ => {}
+                        }
+                    }
+                    if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "Array")
+                        && self.collection_is_builtin("Array")
+                    {
+                        match member.property.name.as_str() {
+                            "from" | "of" => return Some("JsArray".to_string()),
+                            "isArray" => return Some("bool".to_string()),
+                            _ => {}
+                        }
+                    }
                     if self.is_response_like_expr(&member.object) {
                         match member.property.name.as_str() {
                             "json" => return Some("JsValue".to_string()),
@@ -7606,6 +7628,23 @@ impl<'a> CppTranslator<'a> {
                     _ => OperandClass::JsValue,
                 };
             }
+            if let Expression::Identifier(root) = &member.object {
+                if root.name.as_str() == "Object" && self.collection_is_builtin("Object") {
+                    return match method_name {
+                        "assign" | "fromEntries" => OperandClass::JsObject,
+                        "keys" | "values" | "entries" => OperandClass::JsArray,
+                        "hasOwn" => OperandClass::Boolean,
+                        _ => OperandClass::JsValue,
+                    };
+                }
+                if root.name.as_str() == "Array" && self.collection_is_builtin("Array") {
+                    return match method_name {
+                        "from" | "of" => OperandClass::JsArray,
+                        "isArray" => OperandClass::Boolean,
+                        _ => OperandClass::JsValue,
+                    };
+                }
+            }
             if self.collection_kind_of(&member.object).is_some() {
                 return match method_name {
                     "has" | "delete" => OperandClass::Boolean,
@@ -8694,6 +8733,99 @@ impl<'a> CppTranslator<'a> {
                 let arg = fixed.first().cloned().unwrap_or_else(|| "JsObject{}".to_string());
                 Some(format!("JsValue({arg}).{method}()"))
             }
+            ("Object", "assign") => {
+                if spread_count > 0 || !self.collection_is_builtin("Object") {
+                    return None;
+                }
+                self.ctx.need("JsObject");
+                if fixed.is_empty() {
+                    return None;
+                }
+                // Keep the target expression first: the helper copies it,
+                // applies every source in order, and returns the copy.
+                Some(format!("morph::js_object_assign_to({})", fixed.join(", ")))
+            }
+            ("Object", "fromEntries") => {
+                if spread_count > 0 || !self.collection_is_builtin("Object") {
+                    return None;
+                }
+                self.ctx.need("JsObject");
+                self.ctx.need("JsValue");
+                let mut arg = fixed.first().cloned().unwrap_or_else(|| "JsArray{}".to_string());
+                if let Some(expr) = call.arguments.first().and_then(|a| a.as_expression()) {
+                    match self.collection_kind_of(expr) {
+                        Some("morph::Map") => {
+                            self.ctx.need("morph::Map");
+                            arg = format!("({arg}).entries()");
+                        }
+                        Some("morph::Set") => {
+                            self.ctx.need("morph::Set");
+                            arg = format!("({arg}).entries()");
+                        }
+                        _ => {}
+                    }
+                }
+                Some(format!("morph::js_object_from_entries({arg})"))
+            }
+            ("Object", "hasOwn") => {
+                if spread_count > 0 || !self.collection_is_builtin("Object") {
+                    return None;
+                }
+                self.ctx.need("JsValue");
+                let object = fixed.first().cloned().unwrap_or_else(|| "JsObject{}".to_string());
+                let key =
+                    fixed.get(1).cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                Some(format!("morph::js_object_has_own({object}, JsValue({key}))"))
+            }
+            ("Array", "from") => {
+                if spread_count > 0 || !self.collection_is_builtin("Array") {
+                    return None;
+                }
+                self.ctx.need("JsArray");
+                self.ctx.need("JsValue");
+                let arg = fixed.first().cloned().unwrap_or_else(|| "JsArray{}".to_string());
+                if let Some(expr) = call.arguments.first().and_then(|a| a.as_expression()) {
+                    match self.collection_kind_of(expr) {
+                        Some("morph::Map") => {
+                            self.ctx.need("morph::Map");
+                            return Some(format!("morph::js_array_from(({arg}).entries())"));
+                        }
+                        Some("morph::Set") => {
+                            self.ctx.need("morph::Set");
+                            return Some(format!("morph::js_array_from(({arg}).values())"));
+                        }
+                        _ => {}
+                    }
+                    match self.operand_class_of(expr) {
+                        OperandClass::Text => {
+                            return Some(format!("morph::js_array_from_string({arg})"));
+                        }
+                        OperandClass::JsString => {
+                            return Some(format!(
+                                "morph::js_array_from_string(({arg}).to_std_string())"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                Some(format!("morph::js_array_from({arg})"))
+            }
+            ("Array", "of") => {
+                if !self.collection_is_builtin("Array") {
+                    return None;
+                }
+                self.ctx.need("JsArray");
+                self.ctx.need("JsValue");
+                // No spread: build the array directly so module-scope
+                // initializers never emit a capturing lambda. The spread
+                // path (gated by the linter) stays available for when
+                // call spreads land.
+                if Self::array_args_have_spread(&call.arguments) {
+                    Some(self.emit_array_spread_args(&call.arguments))
+                } else {
+                    Some(format!("JsArray{{{}}}", self.emit_array_items(&call.arguments)))
+                }
+            }
             ("Array", "isArray") => {
                 let arg =
                     fixed.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
@@ -8758,13 +8890,15 @@ impl<'a> CppTranslator<'a> {
         args.iter().any(|arg| matches!(arg, Argument::SpreadElement(_)))
     }
 
-    /// Comma-separated `JsValue(...)` items for an `initializer_list`.
+    /// Comma-separated `JsValue` items for an `initializer_list`.
+    /// `js_value_from` also boxes native vectors, so `Array.of(v)` and
+    /// `push(v)` keep JS's "one array value" behavior.
     fn emit_array_items(&mut self, args: &[Argument<'a>]) -> String {
         self.ctx.need("JsValue");
         args.iter()
             .filter_map(|arg| match arg {
                 Argument::SpreadElement(_) => None,
-                _ => Some(format!("JsValue({})", self.emit_argument(arg))),
+                _ => Some(format!("morph::js_value_from({})", self.emit_argument(arg))),
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -8784,7 +8918,7 @@ impl<'a> CppTranslator<'a> {
                 }
                 _ => {
                     let value = self.emit_argument(arg);
-                    lines.push(format!("    __args.push(JsValue({value}));"));
+                    lines.push(format!("    __args.push(morph::js_value_from({value}));"));
                 }
             }
         }
