@@ -42,6 +42,10 @@ fn apply_ambient_state(translator: &mut CppTranslator, options: &TranslateOption
     for (name, sig) in &options.classes.functions {
         translator.ctx.fn_signatures.insert(name.clone(), sig.clone());
     }
+    translator
+        .ctx
+        .enums
+        .extend(options.classes.enums.iter().map(|(name, info)| (name.clone(), info.clone())));
 }
 
 /// Collect field types and accessor metadata for classes declared in

@@ -1,0 +1,12 @@
+export const windowConfig = { title: "fail-enum-reverse", width: 800, height: 600 }
+
+enum Color {
+  Red,
+}
+
+// Enums have no runtime object, so reverse mapping is unsupported.
+const name = Color[0]
+
+export default function App() {
+  return (<body><text>{name}</text></body>)
+}

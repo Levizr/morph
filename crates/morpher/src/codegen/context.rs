@@ -74,6 +74,9 @@ pub struct Ctx {
     pub class_constructors: HashMap<String, CallableSignature>,
     /// Visible user function shapes (rest parameter packing at call sites).
     pub fn_signatures: HashMap<String, CallableSignature>,
+    /// Visible TypeScript enums by local name; member accesses inline to
+    /// their number/string values.
+    pub enums: HashMap<String, morph_parser::MxEnum>,
     pub var_types: HashMap<String, String>,
     /// C++ types for unannotated parameters at positions where the call
     /// site fixes the type (`.then((response) => ...)`). Keyed by the
@@ -128,6 +131,7 @@ impl Default for Ctx {
             class_accessors: HashMap::new(),
             class_constructors: HashMap::new(),
             fn_signatures: HashMap::new(),
+            enums: HashMap::new(),
             var_types: HashMap::new(),
             contextual_param_types: HashMap::new(),
             shared_ptr_vars: HashSet::new(),
@@ -173,6 +177,7 @@ impl Ctx {
             class_accessors: self.class_accessors.clone(),
             class_constructors: self.class_constructors.clone(),
             fn_signatures: self.fn_signatures.clone(),
+            enums: self.enums.clone(),
             var_types: self.var_types.clone(),
             contextual_param_types: self.contextual_param_types.clone(),
             shared_ptr_vars: self.shared_ptr_vars.clone(),

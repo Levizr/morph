@@ -30,6 +30,9 @@ pub struct ClassMetadata {
     /// declarations need call-site packing even when the call has no spread,
     /// so every direct call must know the callee's shape.
     pub functions: HashMap<String, CallableSignature>,
+    /// Visible TypeScript enums keyed by their local name. Member accesses
+    /// inline to the recorded values; enum names never become C++ types.
+    pub enums: HashMap<String, morph_parser::MxEnum>,
 }
 
 impl ClassMetadata {
@@ -50,6 +53,9 @@ impl ClassMetadata {
         if let Some(sig) = other.functions.get(from) {
             self.functions.insert(to.to_string(), sig.clone());
         }
+        if let Some(info) = other.enums.get(from) {
+            self.enums.insert(to.to_string(), info.clone());
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -58,6 +64,7 @@ impl ClassMetadata {
             && self.accessors.is_empty()
             && self.constructors.is_empty()
             && self.functions.is_empty()
+            && self.enums.is_empty()
     }
 }
 

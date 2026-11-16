@@ -1,0 +1,11 @@
+{
+  "name": "fail-enum-declare",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-enum-declare"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

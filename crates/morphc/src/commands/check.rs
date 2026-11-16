@@ -316,8 +316,17 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
             .as_ref()
             .map(|graph| morph_parser::linter::imported_rest_signatures(graph, f))
             .unwrap_or_default();
+        let imported_enums = resolved_graph
+            .as_ref()
+            .map(|graph| morph_parser::linter::imported_enum_exports(graph, f))
+            .unwrap_or_default();
         let hash = morph_cache::sha256_bytes(
-            format!("{cache_namespace}:{content}:{}", imported_rest.fingerprint()).as_bytes(),
+            format!(
+                "{cache_namespace}:{content}:{}:{}",
+                imported_rest.fingerprint(),
+                morph_parser::linter::enum_exports_fingerprint(&imported_enums)
+            )
+            .as_bytes(),
         );
         let key = f.display().to_string();
         contents.insert(key.clone(), content.clone());
@@ -333,7 +342,12 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
                 let errs = if is_css {
                     morph_parser::css_lint::check_css_file(&content, &key)
                 } else {
-                    morph_parser::linter::check_with_imports(&content, &key, &imported_rest)
+                    morph_parser::linter::check_with_imports_and_enums(
+                        &content,
+                        &key,
+                        &imported_rest,
+                        &imported_enums,
+                    )
                 };
                 cache.insert(key.clone(), (hash.clone(), errs.clone()));
                 cache_dirty = true;
@@ -343,7 +357,12 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
             let errs = if is_css {
                 morph_parser::css_lint::check_css_file(&content, &key)
             } else {
-                morph_parser::linter::check_with_imports(&content, &key, &imported_rest)
+                morph_parser::linter::check_with_imports_and_enums(
+                    &content,
+                    &key,
+                    &imported_rest,
+                    &imported_enums,
+                )
             };
             cache.insert(key.clone(), (hash.clone(), errs.clone()));
             cache_dirty = true;

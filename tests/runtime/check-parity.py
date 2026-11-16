@@ -95,7 +95,12 @@ EXPECTED_REJECTIONS = {
     "cpp_keyword_fn": {"mx-js-syntax"},
     "cpp_keyword_name": {"mx-js-syntax"},
     "delete_op": {"mx-js-op"},
-    "enum_decl": {"mx-js-syntax"},
+    "enum_reverse": {"mx-js-syntax"},
+    "enum_unknown_member": {"mx-js-syntax"},
+    "enum_value": {"mx-js-syntax"},
+    "enum_mixed": {"mx-js-syntax"},
+    "enum_computed": {"mx-js-syntax"},
+    "enum_assign": {"mx-js-syntax"},
     "filter_non_jsx": {"mx-js-method"},
     "find_non_jsx": {"mx-js-method"},
     "for_in_pattern_body": {"mx-js-syntax"},
@@ -923,9 +928,88 @@ case(
 case(
     "enum_decl",
     """
-    enum Color { Red, Green }
+    enum Color { Red, Green = Red + 2, Blue = 1 << 2 }
+    enum Tone { Warm = "warm", Cool = "cool" }
+    const c: Color = Color.Green
+    function shade(t: Tone): string { return t + "!" }
+    export default function App() {
+      return (<body><text>{c} {Color.Blue} {shade(Tone.Cool)}</text></body>)
+    }
+    """,
+)
+module_case(
+    "enum_reexport",
+    {
+        "src/App.mx": app(
+            """
+            import { Shade, ShadeAlias } from './barrel.ts'
+            const c: Shade = Shade.Dark
+            export default function App() {
+              return (<body><text>{c} {ShadeAlias.Mid}</text></body>)
+            }
+            """
+        ),
+        "src/colors.ts": """
+export enum Shade { Light = 10, Mid = Light + 10, Dark = Mid << 1 }
+""",
+        "src/barrel.ts": "export { Shade as ShadeAlias, Shade } from './colors.ts'\n",
+    },
+)
+case(
+    "enum_reverse",
+    """
+    enum Color { Red }
+    const name = Color[0]
+    export default function App() {
+      return (<body><text>{name}</text></body>)
+    }
+    """,
+)
+case(
+    "enum_unknown_member",
+    """
+    enum Color { Red }
+    const missing = Color.Blue
+    export default function App() {
+      return (<body><text>{missing}</text></body>)
+    }
+    """,
+)
+case(
+    "enum_value",
+    """
+    enum Color { Red }
+    const palette = Color
+    export default function App() {
+      return (<body><text>{palette.Red}</text></body>)
+    }
+    """,
+)
+case(
+    "enum_mixed",
+    """
+    enum Color { Red = 1, Blue = "blue" }
     export default function App() {
       return (<body><text>{Color.Red}</text></body>)
+    }
+    """,
+)
+case(
+    "enum_computed",
+    """
+    enum Color { Red = Math.random() }
+    export default function App() {
+      return (<body><text>{Color.Red}</text></body>)
+    }
+    """,
+)
+case(
+    "enum_assign",
+    """
+    enum Color { Red }
+    function paint() { Color.Red = 2 }
+    export default function App() {
+      return (<body><button onClick={paint}>paint</button></body>)
     }
     """,
 )

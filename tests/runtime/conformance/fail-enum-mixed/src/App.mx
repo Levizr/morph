@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-enum-mixed", width: 800, height: 600 }
+
+// Numeric and string members cannot share one enum.
+enum Color {
+  Red = 1,
+  Blue = "blue",
+}
+
+export default function App() {
+  return (<body><text>{Color.Red}</text></body>)
+}

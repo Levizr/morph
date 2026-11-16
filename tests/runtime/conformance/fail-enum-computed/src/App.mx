@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-enum-computed", width: 800, height: 600 }
+
+// Enum values must be constant at build time.
+enum Color {
+  Red = Math.random(),
+}
+
+export default function App() {
+  return (<body><text>{Color.Red}</text></body>)
+}

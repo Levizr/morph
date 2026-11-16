@@ -310,6 +310,7 @@ fn translate_expr_with_classes(
 fn rest_class_metadata(
     rest_functions: &HashMap<String, usize>,
     rest_constructors: &HashMap<String, usize>,
+    enums: &HashMap<String, morph_parser::MxEnum>,
 ) -> morpher::ClassMetadata {
     let signature = |fixed: &usize| morpher::CallableSignature { fixed: *fixed, rest: true };
     morpher::ClassMetadata {
@@ -321,6 +322,7 @@ fn rest_class_metadata(
             .iter()
             .map(|(name, fixed)| (name.clone(), signature(fixed)))
             .collect(),
+        enums: enums.clone(),
         ..Default::default()
     }
 }
@@ -332,6 +334,7 @@ fn translate_handler(
     shadowed: &[String],
     rest_functions: &HashMap<String, usize>,
     rest_constructors: &HashMap<String, usize>,
+    enums: &HashMap<String, morph_parser::MxEnum>,
 ) -> String {
     let trimmed = target.trim_start();
     if trimmed.starts_with("[&]") || trimmed.starts_with("[]") {
@@ -363,7 +366,7 @@ fn translate_handler(
     let cpp = translate_expr_with_classes(
         &body,
         &local_maps,
-        &rest_class_metadata(rest_functions, rest_constructors),
+        &rest_class_metadata(rest_functions, rest_constructors, enums),
     );
     // Same capture rule as the build emitter (see node_emitter.rs): a handler
     // inside a list-item factory that references `__it` / `__index` must
@@ -378,10 +381,18 @@ fn translate_handler(
     format!("[{}](JsObject e) {{ {}; }}", caps.join(", "), cpp.trim().trim_end_matches(';'))
 }
 
-/// Translate a branch condition (already C++-leaning from the builder is
-/// fine verbatim, but raw JS must go through morpher first).
-fn translate_cond(condition: &str, maps: &AmbientMaps) -> String {
-    let translated = translate_expr(condition, maps);
+/// Translate a node's reactive JS with the enums visible where it was
+/// authored, falling back to the ambient map when none are present.
+fn translate_node_expr(js: &str, maps: &AmbientMaps, node: &IRNode) -> String {
+    if node.enums.is_empty() {
+        return translate_expr(js, maps);
+    }
+    let classes = morpher::ClassMetadata { enums: node.enums.clone(), ..Default::default() };
+    translate_expr_with_classes(js, maps, &classes)
+}
+
+fn translate_cond(condition: &str, maps: &AmbientMaps, node: &IRNode) -> String {
+    let translated = translate_node_expr(condition, maps, node);
     if translated == condition.trim() {
         translate_condition(condition, &maps.vars)
     } else {
@@ -443,6 +454,7 @@ fn emit_node_events(
                     &event.shadowed,
                     &event.rest_functions,
                     &event.rest_constructors,
+                    &event.enums,
                 );
                 lines.push(format!("{indent}if (auto* n = nodes.get(\"{}\")) {{", node.node_id));
                 lines.push(format!("{indent}    n->{member} = {rhs};"));
@@ -470,7 +482,7 @@ fn emit_text_effect(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps, 
     if node.reactive_text.is_empty() {
         return;
     }
-    let cpp = translate_expr(&node.reactive_text, maps);
+    let cpp = translate_node_expr(&node.reactive_text, maps, node);
     lines.push(format!("{indent}__effects[__effect_count++] = morph::create_effect([&]() {{"));
     lines.push(format!("{indent}    auto* n = nodes.get(\"{}\");", node.node_id));
     lines.push(format!("{indent}    if (n) n->setText(morph::str({cpp}));"));
@@ -486,7 +498,7 @@ fn emit_conditional_effect(
     let id = node.node_id.as_str();
     let then_id = node.then_nodes.first().map_or("", |n| n.node_id.as_str());
     let else_id = node.else_nodes.first().map_or("", |n| n.node_id.as_str());
-    let condition = translate_cond(&node.condition_expr, maps);
+    let condition = translate_cond(&node.condition_expr, maps, node);
     lines.push(format!("{indent}__effects[__effect_count++] = morph::create_effect([&]() {{"));
     lines.push(format!("{indent}    auto* container = nodes.get(\"{id}\");"));
     lines.push(format!("{indent}    if (!container) return;"));
@@ -525,7 +537,7 @@ fn emit_conditional_effect(
 
 fn emit_list_wiring(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps, indent: &str) {
     let id = node.node_id.as_str();
-    let array_expr = translate_expr(&node.list_expr, maps);
+    let array_expr = translate_node_expr(&node.list_expr, maps, node);
     let array_expr = array_expr.trim().trim_end_matches(';').to_string();
     lines.push(format!(
         "{indent}if (auto* lc = dynamic_cast<morph::ListContainer*>(nodes.get(\"{id}\"))) {{"
@@ -561,7 +573,7 @@ fn emit_style_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps
     props.sort_by(|a, b| a.0.cmp(b.0));
     for (css_prop, raw_expr) in props {
         let Some((field_name, val_type)) = css_to_style_field(css_prop) else { continue };
-        let cpp = translate_expr(raw_expr, maps);
+        let cpp = translate_node_expr(raw_expr, maps, node);
         let cpp = cpp.trim().trim_end_matches(';').to_string();
         let assignment = match val_type {
             "float" => format!("n->style.{field_name} = (float)({cpp});"),
@@ -607,7 +619,7 @@ fn emit_font_size_effects(
     if css_to_style_field("font-size").map(|(_, t)| t) != Some("length") {
         return;
     }
-    let cpp = translate_expr(raw_expr, maps);
+    let cpp = translate_node_expr(raw_expr, maps, node);
     let cpp = cpp.trim().trim_end_matches(';').to_string();
     for child in &node.children {
         if child.node_type != "__text__" {
@@ -635,7 +647,7 @@ fn emit_attr_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps,
     let mut attrs: Vec<(&String, &String)> = node.reactive_attrs.iter().collect();
     attrs.sort_by(|a, b| a.0.cmp(b.0));
     for (attr_key, raw_expr) in attrs {
-        let cpp = translate_expr(raw_expr, maps);
+        let cpp = translate_node_expr(raw_expr, maps, node);
         let cpp = cpp.trim().trim_end_matches(';').to_string();
         lines.push(format!("{indent}__effects[__effect_count++] = morph::create_effect([&]() {{"));
         lines.push(format!("{indent}    auto* n = nodes.get(\"{id}\");"));

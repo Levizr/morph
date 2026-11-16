@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast_types::{JsxNode, JsxPropValue, LintError, MxImportKind, MxSource};
+use crate::enums::MxEnum;
 use crate::js_walker::window_config_object;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -708,7 +709,7 @@ fn check_js_operators(program: &Program, file_path: &str, offsets: &[usize]) -> 
 /// names. A binding emits an identifier the C++ compiler rejects
 /// (`auto double`); a class field or method named `delete` fails the same
 /// way, even though `delete` is a legal JS property key.
-const CPP_KEYWORDS: &[&str] = &[
+pub(crate) const CPP_KEYWORDS: &[&str] = &[
     "alignas",
     "alignof",
     "and",
@@ -2026,14 +2027,6 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
             ));
             return;
         }
-        if let Declaration::TSEnumDeclaration(e) = d {
-            self.out.push((
-                e.span.start,
-                "`enum` declaration",
-                "Use a plain object const with string/number literals",
-            ));
-            return;
-        }
         oxc_ast_visit::walk::walk_declaration(self, d);
     }
     fn visit_import_declaration(&mut self, d: &ImportDeclaration<'a>) {
@@ -2277,6 +2270,68 @@ pub fn imported_rest_signatures(
         for (local, imported) in specifiers {
             record(local, imported);
         }
+    }
+    out
+}
+
+/// Enum exports visible to one module by its local import names. The linter
+/// uses this to validate member access in a file that only imports an enum.
+pub fn imported_enum_exports(
+    graph: &crate::resolve::ModuleGraph,
+    module: &std::path::Path,
+) -> HashMap<String, MxEnum> {
+    let module = std::fs::canonicalize(module).unwrap_or_else(|_| module.to_path_buf());
+    let Some(resolved) = graph.get(&module) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for imp in &resolved.source.imports {
+        if !imp.kind.is_module_source() {
+            continue;
+        }
+        let MxImportKind::Component { path, default, specifiers, .. } = &imp.kind else {
+            continue;
+        };
+        let Some((_, target)) = resolved.module_imports.iter().find(|(p, _)| p == path) else {
+            continue;
+        };
+        if let Some(local) = default {
+            if let Some(info) = crate::resolve_enum_export(graph, target, "default") {
+                out.insert(local.clone(), info);
+            }
+        }
+        for (local, imported) in specifiers {
+            if let Some(info) = crate::resolve_enum_export(graph, target, imported) {
+                out.insert(local.clone(), info);
+            }
+        }
+    }
+    out
+}
+
+/// Stable cache key for imported enum metadata (values affect lowering).
+pub fn enum_exports_fingerprint(enums: &HashMap<String, MxEnum>) -> String {
+    let mut entries: Vec<_> = enums.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    let mut out = String::new();
+    for (local, info) in entries {
+        out.push_str(local);
+        out.push('=');
+        out.push_str(&info.name);
+        for member in &info.members {
+            out.push(',');
+            out.push_str(&member.name);
+            out.push(':');
+            match &member.value {
+                crate::enums::EnumValue::Number(n) => out.push_str(&n.to_string()),
+                crate::enums::EnumValue::String(s) => {
+                    out.push('"');
+                    out.push_str(s);
+                    out.push('"');
+                }
+            }
+        }
+        out.push(';');
     }
     out
 }
@@ -2574,6 +2629,241 @@ impl<'a> Visit<'a> for AllowedRestValueSpans {
         }
         oxc_ast_visit::walk::walk_export_specifier(self, spec);
     }
+}
+
+/// Validate top-level TypeScript enums and every value use of one.
+///
+/// Enums inline to their member values, so `Color.Red` is fine but the enum
+/// object itself has no runtime representation: reverse mapping, dynamic
+/// lookup, unknown members, and using `Color` as a value are rejected here
+/// instead of producing uncompilable or wrong C++.
+fn check_enums(
+    program: &Program<'_>,
+    file_path: &str,
+    offsets: &[usize],
+    imported: &HashMap<String, MxEnum>,
+) -> Vec<LintError> {
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+
+    let mut imported_by_symbol: HashMap<SymbolId, MxEnum> = HashMap::new();
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(import) = stmt else { continue };
+        if matches!(import.import_kind, ImportOrExportKind::Type) {
+            continue;
+        }
+        let Some(specifiers) = &import.specifiers else { continue };
+        for specifier in specifiers {
+            match specifier {
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                    if let Some(info) = imported.get(s.local.name.as_str()) {
+                        if let Some(symbol) = s.local.symbol_id.get() {
+                            imported_by_symbol.insert(symbol, info.clone());
+                        }
+                    }
+                }
+                ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                    if matches!(s.import_kind, ImportOrExportKind::Type) {
+                        continue;
+                    }
+                    if let Some(info) = imported.get(s.local.name.as_str()) {
+                        if let Some(symbol) = s.local.symbol_id.get() {
+                            imported_by_symbol.insert(symbol, info.clone());
+                        }
+                    }
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {}
+            }
+        }
+    }
+
+    let mut out: Vec<(u32, String, String)> = Vec::new();
+    let mut by_symbol: HashMap<SymbolId, MxEnum> = HashMap::new();
+    let mut invalid_symbols: HashSet<SymbolId> = HashSet::new();
+    let mut top_spans: HashSet<u32> = HashSet::new();
+    for stmt in &program.body {
+        let decl = match stmt {
+            Statement::TSEnumDeclaration(e) => e,
+            Statement::ExportDeclaration(d) => {
+                let Declaration::TSEnumDeclaration(e) = &d.declaration else { continue };
+                e
+            }
+            _ => continue,
+        };
+        top_spans.insert(decl.span.start);
+        match crate::enums::evaluate_enum(decl) {
+            Ok(info) => {
+                if let Some(symbol) = decl.id.symbol_id.get() {
+                    by_symbol.insert(symbol, info);
+                }
+            }
+            Err(err) => {
+                if let Some(symbol) = decl.id.symbol_id.get() {
+                    invalid_symbols.insert(symbol);
+                }
+                out.push((err.span, err.message, err.hint));
+            }
+        }
+    }
+
+    struct NestedEnums<'a> {
+        top: &'a HashSet<u32>,
+        out: Vec<(u32, String, String)>,
+    }
+    impl<'a> Visit<'a> for NestedEnums<'_> {
+        fn visit_ts_enum_declaration(&mut self, decl: &TSEnumDeclaration<'a>) {
+            if !self.top.contains(&decl.span.start) {
+                self.out.push((
+                    decl.span.start,
+                    "nested `enum` declaration".to_string(),
+                    "Move the enum to module scope — enums lower to compile-time constants"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    let mut nested = NestedEnums { top: &top_spans, out: Vec::new() };
+    nested.visit_program(program);
+    out.extend(nested.out);
+
+    struct EnumUses<'s> {
+        by_symbol: &'s HashMap<SymbolId, MxEnum>,
+        imported_by_symbol: &'s HashMap<SymbolId, MxEnum>,
+        invalid: &'s HashSet<SymbolId>,
+        scoping: &'s Scoping,
+        consumed: HashSet<u32>,
+        out: Vec<(u32, String, String)>,
+    }
+    impl EnumUses<'_> {
+        fn enum_for(&self, id: &IdentifierReference<'_>) -> Option<&MxEnum> {
+            let reference_id = id.reference_id.get()?;
+            let symbol = self.scoping.get_reference(reference_id).symbol_id()?;
+            if self.invalid.contains(&symbol) {
+                return None;
+            }
+            self.by_symbol.get(&symbol).or_else(|| self.imported_by_symbol.get(&symbol))
+        }
+    }
+    impl<'a> Visit<'a> for EnumUses<'_> {
+        fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+            if let Expression::Identifier(id) = &m.object {
+                if let Some(info) = self.enum_for(id) {
+                    let known = info.member(m.property.name.as_str()).is_some();
+                    let enum_name = info.name.clone();
+                    let names: Vec<String> =
+                        info.members.iter().map(|member| member.name.clone()).collect();
+                    self.consumed.insert(id.span.start);
+                    if !known {
+                        self.out.push((
+                            m.span.start,
+                            format!(
+                                "`{}.{}` is not a member of enum `{}`",
+                                id.name, m.property.name, enum_name
+                            ),
+                            if names.is_empty() {
+                                "The enum has no members".to_string()
+                            } else {
+                                format!("Use one of: {}", names.join(", "))
+                            },
+                        ));
+                    }
+                    return;
+                }
+            }
+            oxc_ast_visit::walk::walk_static_member_expression(self, m);
+        }
+
+        fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+            if let Expression::Identifier(id) = &m.object {
+                if let Some(info) = self.enum_for(id) {
+                    let enum_name = info.name.clone();
+                    self.consumed.insert(id.span.start);
+                    self.out.push((
+                        m.span.start,
+                        format!("computed access on enum `{}` (`{}[...]`)", enum_name, id.name),
+                        "Enums have no runtime object; reverse mapping and dynamic lookup are unsupported — use `Enum.Member`"
+                            .to_string(),
+                    ));
+                    return;
+                }
+            }
+            oxc_ast_visit::walk::walk_computed_member_expression(self, m);
+        }
+
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if !self.consumed.contains(&id.span.start) {
+                if let Some(info) = self.enum_for(id) {
+                    self.out.push((
+                        id.span.start,
+                        format!("enum object `{}` used as a value", info.name),
+                        "Access a member (`Color.Red`) or inline the underlying number/string; enums have no runtime object"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            if let SimpleAssignmentTarget::StaticMemberExpression(m) = target {
+                if let Expression::Identifier(id) = &m.object {
+                    if let Some(info) = self.enum_for(id) {
+                        self.out.push((
+                            m.span.start,
+                            format!("assignment to enum member `{}.{}`", id.name, m.property.name),
+                            format!(
+                                "Enum members are constant values — assign to a variable instead (enum `{}`)",
+                                info.name
+                            ),
+                        ));
+                        self.consumed.insert(id.span.start);
+                        return;
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
+        }
+
+        // Types are erased and enums are validated separately; do not treat
+        // a type annotation or an enum initializer as a value use.
+        fn visit_ts_type_annotation(&mut self, _annotation: &TSTypeAnnotation<'a>) {}
+        fn visit_ts_type_alias_declaration(&mut self, _decl: &TSTypeAliasDeclaration<'a>) {}
+        fn visit_ts_interface_declaration(&mut self, _decl: &TSInterfaceDeclaration<'a>) {}
+        fn visit_ts_enum_declaration(&mut self, _decl: &TSEnumDeclaration<'a>) {}
+        fn visit_export_specifier(&mut self, _specifier: &ExportSpecifier<'a>) {}
+
+        fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
+            if matches!(&decl.declaration, ExportDefaultDeclarationKind::Identifier(_)) {
+                return;
+            }
+            oxc_ast_visit::walk::walk_export_default_declaration(self, decl);
+        }
+    }
+
+    let mut uses = EnumUses {
+        by_symbol: &by_symbol,
+        imported_by_symbol: &imported_by_symbol,
+        invalid: &invalid_symbols,
+        scoping,
+        consumed: HashSet::new(),
+        out: Vec::new(),
+    };
+    uses.visit_program(program);
+    out.extend(uses.out);
+
+    out.into_iter()
+        .map(|(start, message, hint)| {
+            let (line, col) = offset_to_line_col_fast(offsets, start);
+            LintError {
+                severity: "error".into(),
+                code: "mx-js-syntax".into(),
+                message,
+                suggestion: Some(hint),
+                file_path: file_path.into(),
+                line,
+                col,
+            }
+        })
+        .collect()
 }
 
 fn check_js_syntax(
@@ -8634,6 +8924,18 @@ pub fn check_with_imports(
     file_path: &str,
     imported_rest: &ImportedRestSignatures,
 ) -> Vec<LintError> {
+    check_with_imports_and_enums(source, file_path, imported_rest, &HashMap::new())
+}
+
+/// [`check_with_imports`] plus enum exports visible through the module
+/// graph. Imported enum values are needed to validate member access and to
+/// inline enum constants at build time.
+pub fn check_with_imports_and_enums(
+    source: &str,
+    file_path: &str,
+    imported_rest: &ImportedRestSignatures,
+    imported_enums: &HashMap<String, MxEnum>,
+) -> Vec<LintError> {
     let offsets = build_line_offsets(source);
     let allocator = Allocator::default();
     let source_type = SourceType::from_path("file.tsx").unwrap();
@@ -8683,6 +8985,8 @@ pub fn check_with_imports(
         errors.extend(check_js_operators(&ret.program, file_path, &offsets));
         // Unhandleable syntax (generators, `with`, call spread, ...).
         errors.extend(check_js_syntax(&ret.program, file_path, &offsets, imported_rest));
+        // TypeScript enums: supported declarations inline to member values.
+        errors.extend(check_enums(&ret.program, file_path, &offsets, imported_enums));
         // `Date` construction/static subset gates.
         errors.extend(check_date_usage(&ret.program, file_path, &offsets));
         // Date values in generic JS value positions (conversions,
@@ -8721,6 +9025,7 @@ pub fn check_with_imports(
         inner_functions: walker.inner_functions,
         function_declarations: walker.function_declarations,
         class_declarations: walker.class_declarations,
+        enum_declarations: walker.enum_declarations,
         exported_vars: walker.exported_vars,
         named_exports: walker.named_exports,
         default_export: walker.default_export,
@@ -13685,10 +13990,7 @@ mod tests {
 
     #[test]
     fn runtime_only_syntax_rejections_error() {
-        let cases = [
-            ("enum Color { Red }", "`enum` declaration"),
-            ("const f = (...xs: number[]) => xs", "rest parameter"),
-        ];
+        let cases = [("const f = (...xs: number[]) => xs", "rest parameter")];
         for (stmt, what) in cases {
             let content = format!(
                 "import {{ morphState }} from 'morph'\nconst x = {{}};\n{stmt}\nexport default function App() {{ return (<div>x</div>) }}\n"
@@ -13699,6 +14001,36 @@ mod tests {
                 .find(|e| e.code == "mx-js-syntax")
                 .unwrap_or_else(|| panic!("{stmt} fires mx-js-syntax, got {errs:?}"));
             assert!(err.message.contains(what), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn enums_inline_to_member_values() {
+        let content = "import { morphState } from 'morph'\nenum Color { Red, Green = Red + 2 }\nenum Tone { Warm = \"warm\" }\nexport default function App() {\n  const c: Color = Color.Green;\n  return (<div>{c}{Tone.Warm}</div>)\n}\n";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+    }
+
+    #[test]
+    fn unsupported_enum_uses_are_rejected() {
+        let cases = [
+            ("enum Color { Red }\nconst c = Color.Blue;", "is not a member"),
+            ("enum Color { Red }\nconst c = Color[0];", "computed access on enum"),
+            ("enum Color { Red }\nconst c = Color;", "enum object"),
+            ("enum Color { Red }\nColor.Red = 2;", "assignment to enum member"),
+            ("enum Color { Red = 1, Blue = \"b\" }", "mixes number and string"),
+            ("enum Color { Red = f() }", "computed initializer"),
+        ];
+        for (stmt, what) in cases {
+            let content = format!(
+                "import {{ morphState }} from 'morph'\n{stmt}\nexport default function App() {{ return (<div>x</div>) }}\n"
+            );
+            let errs = check(&content, "App.mx");
+            let err = errs
+                .iter()
+                .find(|e| e.code == "mx-js-syntax" && e.message.contains(what))
+                .unwrap_or_else(|| panic!("{stmt} fires mx-js-syntax, got {errs:?}"));
+            assert_eq!(err.severity, "error");
         }
     }
 

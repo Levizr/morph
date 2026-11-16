@@ -1,0 +1,14 @@
+export const windowConfig = { title: "fail-enum-assign", width: 800, height: 600 }
+
+enum Color {
+  Red,
+}
+
+// Enum members are compile-time constants.
+function paint() {
+  Color.Red = 2
+}
+
+export default function App() {
+  return (<body><button onClick={paint}>paint</button></body>)
+}

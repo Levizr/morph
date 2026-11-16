@@ -6,6 +6,7 @@ pub(crate) mod ast_types;
 pub mod css_lint;
 mod css_parser;
 pub mod css_registry;
+pub mod enums;
 pub(crate) mod js_walker;
 pub mod linter;
 pub mod regexp;
@@ -13,6 +14,7 @@ pub mod resolve;
 pub mod routes;
 
 pub use ast_types::*;
+pub use enums::{EnumError, EnumMember, EnumValue, MxEnum};
 pub use linter::{check as lint_check, docs_url, lint};
 pub use resolve::{
     module_ns_path, module_ns_path_from_base, module_ns_segments, module_ns_segments_from_base,
@@ -34,6 +36,57 @@ pub fn exported_component<'a>(source: &'a MxSource, exported: &str) -> Option<&'
     }
     let original = source.named_exports.iter().find(|(_, e)| e == exported).map(|(l, _)| l)?;
     source.components.iter().find(|c| c.name == *original && c.exported)
+}
+
+/// Resolve an enum export by name, including `export { Color as Shade }`
+/// aliases and an enum named behind `export default Color`.
+pub fn exported_enum<'a>(source: &'a MxSource, exported: &str) -> Option<&'a MxEnum> {
+    if exported == "default" {
+        let local = source.default_export.as_deref()?;
+        return source.enum_declarations.iter().find(|e| e.name == local);
+    }
+    let alias = source.named_exports.iter().find(|(_, e)| e == exported);
+    let local = alias.map_or(exported, |(l, _)| l.as_str());
+    if alias.is_none() && !source.enum_declarations.iter().any(|e| e.name == local && e.exported) {
+        return None;
+    }
+    source.enum_declarations.iter().find(|e| e.name == local)
+}
+
+/// Resolve an enum export through re-export chains (barrel modules), like
+/// [`resolve_component_export`].
+pub fn resolve_enum_export(graph: &ModuleGraph, module: &Path, exported: &str) -> Option<MxEnum> {
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut current_path = module.to_path_buf();
+    let mut current_name = exported.to_string();
+    loop {
+        if !visited.insert(current_path.clone()) {
+            return None;
+        }
+        let resolved = graph.modules.get(&current_path)?;
+        if let Some(e) = exported_enum(&resolved.source, &current_name) {
+            return Some(e.clone());
+        }
+        let mut next: Option<(String, String)> = None;
+        for re in &resolved.source.re_exports {
+            if re.star {
+                if current_name != "default" {
+                    next = Some((re.path.clone(), current_name.clone()));
+                    break;
+                }
+                continue;
+            }
+            if let Some((original, _)) = re.names.iter().find(|(_, e)| e == &current_name) {
+                next = Some((re.path.clone(), original.clone()));
+                break;
+            }
+        }
+        let (raw_path, next_name) = next?;
+        let target =
+            resolved.module_imports.iter().find(|(p, _)| p == &raw_path).map(|(_, t)| t.clone())?;
+        current_path = target;
+        current_name = next_name;
+    }
 }
 
 /// Resolve a component export through re-export chains (barrel modules).
@@ -122,6 +175,7 @@ pub fn parse_mx_str(source: &str, filename: &str) -> Result<MxSource> {
         inner_functions: walker.inner_functions,
         function_declarations: walker.function_declarations,
         class_declarations: walker.class_declarations,
+        enum_declarations: walker.enum_declarations,
         exported_vars: walker.exported_vars,
         named_exports: walker.named_exports,
         default_export: walker.default_export,

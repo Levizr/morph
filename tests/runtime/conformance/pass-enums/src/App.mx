@@ -1,0 +1,55 @@
+import { morphState } from 'morph'
+import { Shade, Tone, darkShade } from './colors.ts'
+import { ShadeAlias } from './barrel.ts'
+
+export const windowConfig = { title: "pass-enums", width: 800, height: 600 }
+
+// Part 5B: numeric and string enums inline to JavaScript values.
+const enum Flag {
+  Off = 0,
+  On = 1,
+  Both = On | Off,
+}
+
+enum Local {
+  Zero,
+  One,
+  Two = One + 1,
+  Neg = -Two,
+  Bits = (1 << 3) | 1,
+}
+
+let localValue: Local = Local.Two
+const label: Tone = Tone.Base
+
+function describe(tone: Tone): string {
+  return tone + "!"
+}
+
+function total(shade: Shade, extra: number): number {
+  return shade + extra
+}
+
+function run() {
+  console.log("enum-num", Local.Zero, Local.One, Local.Two, Local.Neg, Local.Bits)
+  console.log("enum-string", Tone.Warm, Tone.Cool, Tone.Base, describe(Tone.Cool))
+  console.log("enum-cross", Shade.Mid, ShadeAlias.Dark, darkShade(), total(Shade.Light, 5))
+  console.log("enum-const", Flag.On, Flag.Both)
+  console.log("enum-annotated", localValue, label)
+}
+
+run()
+
+export default function App() {
+  const [n, setN] = morphState(0)
+  const add = () => setN(n + 1)
+  return (
+    <body>
+      <button onClick={add}>add</button>
+      <button onClick={() => console.log("enum-handler", Local.Bits, Tone.Warm)}>
+        log
+      </button>
+      <text>{n} {Local.Two} {Tone.Cool}</text>
+    </body>
+  )
+}

@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-enum-declare", width: 800, height: 600 }
+
+// Ambient enums carry no runtime values to inline.
+declare enum Color {
+  Red,
+}
+
+export default function App() {
+  return (<body><text>{Color.Red}</text></body>)
+}

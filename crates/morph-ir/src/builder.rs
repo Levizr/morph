@@ -1713,6 +1713,11 @@ impl IRBuilder {
         // this pass; collect it before imports so imported classes can use
         // the module's own classes for type inference.
         frame.classes = Self::collect_module_classes(module, frame)?;
+        // Enum member values inline at every use site; the defining
+        // module's own snippets need them without a C++ declaration.
+        for info in &module.enum_declarations {
+            frame.classes.enums.insert(info.name.clone(), info.clone());
+        }
         // Rest-parameter shapes travel with the same ambient metadata as
         // classes: every direct call in this module's snippets needs them,
         // including calls with no spread at all.
@@ -1806,6 +1811,12 @@ impl IRBuilder {
         let target_ns = ns_of(graph, target_path)?;
         // Components keep use-site resolution.
         if morph_parser::resolve_component_export(graph, target_path, imported).is_some() {
+            return Ok(());
+        }
+        // Enums are compile-time values: import the member table under the
+        // local name, not a C++ symbol. Follows re-export chains.
+        if let Some(info) = morph_parser::resolve_enum_export(graph, target_path, imported) {
+            frame.classes.enums.insert(local.to_string(), info);
             return Ok(());
         }
         // Named imports name the target's *export*; `export { local as
@@ -1965,6 +1976,10 @@ impl IRBuilder {
             return Ok(());
         };
         if target.components.iter().any(|c| c.name == decl) {
+            return Ok(());
+        }
+        if let Some(info) = morph_parser::resolve_enum_export(graph, target_path, "default") {
+            frame.classes.enums.insert(local.to_string(), info);
             return Ok(());
         }
         let target_ns = ns_of(graph, target_path)?;
@@ -2200,6 +2215,11 @@ impl IRBuilder {
                 // Components resolve at use sites through the same re-export
                 // chain; no value alias is emitted for them.
                 if morph_parser::resolve_component_export(graph, &target_path, orig).is_some() {
+                    continue;
+                }
+                // Enums travel as metadata and inline at use sites; they
+                // need no value alias in the barrel's namespace.
+                if morph_parser::resolve_enum_export(graph, &target_path, orig).is_some() {
                     continue;
                 }
                 let (ultimate_ns, ultimate_name) =
@@ -3138,7 +3158,12 @@ impl IRBuilder {
                     );
                 }
                 let node_id = self.next_id();
-                let mut node = IRNode { node_id, node_type: tag.clone(), ..Default::default() };
+                let mut node = IRNode {
+                    node_id,
+                    node_type: tag.clone(),
+                    enums: frame.classes.enums.clone(),
+                    ..Default::default()
+                };
                 let mut hover_style = IRStyle::new();
                 for (prop, val) in ua_hover_defaults(tag) {
                     apply_css_prop(&mut hover_style, prop, val);
@@ -3481,6 +3506,7 @@ impl IRBuilder {
                         shadowed: vec!["e".into()],
                         rest_functions: rest_function_shapes(&frame.classes),
                         rest_constructors: rest_constructor_shapes(&frame.classes),
+                        enums: frame.classes.enums.clone(),
                     });
                 }
                 for (k, v) in props {
@@ -3525,6 +3551,7 @@ impl IRBuilder {
                                 shadowed,
                                 rest_functions: rest_function_shapes(&frame.classes),
                                 rest_constructors: rest_constructor_shapes(&frame.classes),
+                                enums: frame.classes.enums.clone(),
                             });
                             continue;
                         }
@@ -3677,6 +3704,7 @@ impl IRBuilder {
                 let mut node = IRNode {
                     node_id: self.next_id(),
                     node_type: "__fragment__".into(),
+                    enums: frame.classes.enums.clone(),
                     ..Default::default()
                 };
                 for child in children {
@@ -3697,6 +3725,7 @@ impl IRBuilder {
                 let mut node = IRNode {
                     node_id: self.next_id(),
                     node_type: "__text__".into(),
+                    enums: frame.classes.enums.clone(),
                     ..Default::default()
                 };
                 node.text_content = t.clone();
@@ -3706,6 +3735,7 @@ impl IRBuilder {
                 let mut node = IRNode {
                     node_id: self.next_id(),
                     node_type: "__expr__".into(),
+                    enums: frame.classes.enums.clone(),
                     ..Default::default()
                 };
                 node.reactive_text = capture_raw(e, frame);
@@ -3715,6 +3745,7 @@ impl IRBuilder {
                 let mut node = IRNode {
                     node_id: self.next_id(),
                     node_type: "__conditional__".into(),
+                    enums: frame.classes.enums.clone(),
                     ..Default::default()
                 };
                 node.condition_expr = capture_raw(condition, frame);
@@ -3764,6 +3795,7 @@ impl IRBuilder {
                         item_param.clone()
                     },
                     list_index_param: index_param.clone(),
+                    enums: frame.classes.enums.clone(),
                     ..Default::default()
                 };
                 node.list_expr = capture_raw(array_expr, frame);
@@ -8538,6 +8570,7 @@ mod tests {
                 exported: false,
             }],
             class_declarations: Vec::new(),
+            enum_declarations: Vec::new(),
             exported_vars: Vec::new(),
             named_exports: Vec::new(),
             default_export: None,
@@ -8859,6 +8892,7 @@ mod tests {
             inner_functions: Vec::new(),
             function_declarations: Vec::new(),
             class_declarations: Vec::new(),
+            enum_declarations: Vec::new(),
             exported_vars: Vec::new(),
             named_exports: Vec::new(),
             default_export: None,

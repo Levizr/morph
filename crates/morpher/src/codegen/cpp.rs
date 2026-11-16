@@ -1039,6 +1039,7 @@ impl<'a> CppTranslator<'a> {
                 &self.ctx.template_params,
                 false,
                 &self.ctx.class_names,
+                &self.ctx.enums,
             )
         } else if f.r#async {
             "JsValue".to_string()
@@ -1338,7 +1339,16 @@ impl<'a> CppTranslator<'a> {
                     self.ctx.class_names.insert(i.id.name.to_string());
                 }
                 Statement::TSEnumDeclaration(e) => {
-                    self.ctx.class_names.insert(e.id.name.to_string());
+                    if let Ok(info) = morph_parser::enums::evaluate_enum(e) {
+                        self.ctx.enums.insert(info.name.clone(), info);
+                    }
+                }
+                Statement::ExportDeclaration(e) => {
+                    if let Declaration::TSEnumDeclaration(decl) = &e.declaration {
+                        if let Ok(info) = morph_parser::enums::evaluate_enum(decl) {
+                            self.ctx.enums.insert(info.name.clone(), info);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1459,7 +1469,7 @@ impl<'a> CppTranslator<'a> {
             Statement::ClassDeclaration(c) => Some(self.emit_class(c)),
             Statement::TSInterfaceDeclaration(i) => Some(self.emit_interface(i)),
             Statement::TSTypeAliasDeclaration(t) => self.emit_type_alias(t),
-            Statement::TSEnumDeclaration(e) => Some(self.emit_enum(e)),
+            Statement::TSEnumDeclaration(_) => None,
             Statement::BlockStatement(b) => Some(self.emit_block(b)),
             Statement::ExpressionStatement(e) => {
                 if let Some((prop, call)) = awaited_promise_combinator(&e.expression) {
@@ -1508,7 +1518,7 @@ impl<'a> CppTranslator<'a> {
             Declaration::ClassDeclaration(c) => Some(self.emit_class(c)),
             Declaration::TSTypeAliasDeclaration(t) => self.emit_type_alias(t),
             Declaration::TSInterfaceDeclaration(i) => Some(self.emit_interface(i)),
-            Declaration::TSEnumDeclaration(e) => Some(self.emit_enum(e)),
+            Declaration::TSEnumDeclaration(_) => None,
             _ => None,
         }
     }
@@ -1547,29 +1557,10 @@ impl<'a> CppTranslator<'a> {
             &self.ctx.template_params,
             false,
             &self.ctx.class_names,
+            &self.ctx.enums,
         );
         self.ctx.need(&ty);
         Some(format!("{}using {}{} = {};", self.indent(), name, tp, ty))
-    }
-
-    fn emit_enum(&mut self, decl: &TSEnumDeclaration<'a>) -> String {
-        let name = decl.id.name.to_string();
-        self.ctx.class_names.insert(name.clone());
-        let mut lines = vec![format!("{}enum class {} {{", self.indent(), name)];
-        for m in &decl.body.members {
-            let id = match &m.id {
-                TSEnumMemberName::Identifier(id) => id.name.to_string(),
-                TSEnumMemberName::String(s) => s.value.to_string(),
-                _ => "/* member */".to_string(),
-            };
-            if let Some(init) = &m.initializer {
-                lines.push(format!("{}{} = {},", self.indent(), id, self.emit_expression(init)));
-            } else {
-                lines.push(format!("{}{},", self.indent(), id));
-            }
-        }
-        lines.push(format!("{}}};", self.indent()));
-        lines.join("\n")
     }
 
     fn emit_variable_declaration(&mut self, decl: &VariableDeclaration<'a>) -> Option<String> {
@@ -1665,6 +1656,7 @@ impl<'a> CppTranslator<'a> {
                 &self.ctx.template_params,
                 false,
                 &self.ctx.class_names,
+                &self.ctx.enums,
             ) == "WID"
         });
         let out = self.emit_typed_variable_declarator(d, &name, kind);
@@ -3153,6 +3145,7 @@ impl<'a> CppTranslator<'a> {
                         &self.ctx.template_params,
                         false,
                         &self.ctx.class_names,
+                        &self.ctx.enums,
                     )
                 } else if let Some(init) = &d.init {
                     self.infer_type_from_init(init).unwrap_or_else(|| "auto".to_string())
@@ -3462,6 +3455,7 @@ impl<'a> CppTranslator<'a> {
                                     &self.ctx.template_params,
                                     false,
                                     &self.ctx.class_names,
+                                    &self.ctx.enums,
                                 )
                             })
                             .unwrap_or_else(|| "JsValue".to_string());
@@ -3878,6 +3872,7 @@ impl<'a> CppTranslator<'a> {
                         &self.ctx.template_params,
                         false,
                         &self.ctx.class_names,
+                        &self.ctx.enums,
                     )
                 } else if let Some(init) = &decl.init {
                     self.infer_type_from_init(init).unwrap_or_else(|| "auto".to_string())
@@ -5131,6 +5126,7 @@ impl<'a> CppTranslator<'a> {
                 &self.ctx.template_params,
                 false,
                 &self.ctx.class_names,
+                &self.ctx.enums,
             )
         } else {
             if name == "main" {
@@ -5572,6 +5568,7 @@ impl<'a> CppTranslator<'a> {
                     &self.ctx.template_params,
                     false,
                     &self.ctx.class_names,
+                    &self.ctx.enums,
                 )
             } else if let Some(ty) = self.ctx.contextual_param_types.get(&p.span.start) {
                 ty.clone()
@@ -5690,6 +5687,7 @@ impl<'a> CppTranslator<'a> {
                 &self.ctx.template_params,
                 false,
                 &self.ctx.class_names,
+                &self.ctx.enums,
             )
         } else {
             "auto".to_string()
@@ -5836,6 +5834,7 @@ impl<'a> CppTranslator<'a> {
             accessors: self.ctx.class_accessors.clone(),
             constructors: self.ctx.class_constructors.clone(),
             functions: self.ctx.fn_signatures.clone(),
+            enums: self.ctx.enums.clone(),
         }
     }
 
@@ -5931,6 +5930,7 @@ impl<'a> CppTranslator<'a> {
                 &self.ctx.template_params,
                 true,
                 &self.ctx.class_names,
+                &self.ctx.enums,
             ));
         }
         p.value.as_ref().and_then(|value| self.infer_type_from_init(value))
@@ -6022,6 +6022,7 @@ impl<'a> CppTranslator<'a> {
                                     &self.ctx.template_params,
                                     false,
                                     &self.ctx.class_names,
+                                    &self.ctx.enums,
                                 )
                             }
                         },
@@ -6090,6 +6091,7 @@ impl<'a> CppTranslator<'a> {
                                 &self.ctx.template_params,
                                 true,
                                 &self.ctx.class_names,
+                                &self.ctx.enums,
                             )
                         }
                     },
@@ -6368,6 +6370,7 @@ impl<'a> CppTranslator<'a> {
                         &self.ctx.template_params,
                         false,
                         &self.ctx.class_names,
+                        &self.ctx.enums,
                     )
                 })
                 .unwrap_or_else(|| "auto".to_string());
@@ -6588,6 +6591,7 @@ impl<'a> CppTranslator<'a> {
                             &self.ctx.template_params,
                             false,
                             &self.ctx.class_names,
+                            &self.ctx.enums,
                         )
                     } else {
                         if m.value.r#async {
@@ -6669,6 +6673,7 @@ impl<'a> CppTranslator<'a> {
                         &self.ctx.template_params,
                         true,
                         &self.ctx.class_names,
+                        &self.ctx.enums,
                     )
                 } else {
                     let key = class_field_key(&p.key).unwrap_or_else(|| name.clone());
@@ -6778,6 +6783,7 @@ impl<'a> CppTranslator<'a> {
                                 &self.ctx.template_params,
                                 false,
                                 &self.ctx.class_names,
+                                &self.ctx.enums,
                             )
                         } else {
                             "auto".to_string()
@@ -6799,6 +6805,7 @@ impl<'a> CppTranslator<'a> {
                                 &self.ctx.template_params,
                                 false,
                                 &self.ctx.class_names,
+                                &self.ctx.enums,
                             )
                         } else {
                             "void".to_string()
@@ -9425,6 +9432,7 @@ impl<'a> CppTranslator<'a> {
                         &self.ctx.template_params,
                         false,
                         &self.ctx.class_names,
+                        &self.ctx.enums,
                     )
                 })
                 .collect();
@@ -10116,6 +10124,14 @@ impl<'a> CppTranslator<'a> {
         let obj = self.emit_expression(&m.object);
         let prop = m.property.name.to_string();
         if let Expression::Identifier(id) = &m.object {
+            if let Some(info) = self.ctx.enums.get(id.name.as_str()) {
+                if let Some(member) = info.member(&prop) {
+                    return match &member.value {
+                        morph_parser::EnumValue::Number(n) => n.to_string(),
+                        morph_parser::EnumValue::String(s) => cpp_string_literal(s),
+                    };
+                }
+            }
             if id.name.as_str() == "Math" && is_math_constant(&prop) {
                 self.ctx.need("JsValue");
                 return format!("morph::js_math::{prop}");
@@ -10533,6 +10549,7 @@ impl<'a> CppTranslator<'a> {
                             &self.ctx.template_params,
                             false,
                             &self.ctx.class_names,
+                            &self.ctx.enums,
                         )
                     })
                     .collect::<Vec<_>>()
@@ -10597,6 +10614,7 @@ impl<'a> CppTranslator<'a> {
                         &self.ctx.template_params,
                         false,
                         &self.ctx.class_names,
+                        &self.ctx.enums,
                     )
                 })
                 .collect();
@@ -10885,6 +10903,7 @@ impl<'a> CppTranslator<'a> {
                 &self.ctx.template_params,
                 false,
                 &self.ctx.class_names,
+                &self.ctx.enums,
             )
         } else {
             "auto".to_string()
@@ -11078,6 +11097,7 @@ impl<'a> CppTranslator<'a> {
                         &self.ctx.template_params,
                         false,
                         &self.ctx.class_names,
+                        &self.ctx.enums,
                     )
                 })
                 .unwrap_or_else(|| "JsValue".to_string());
@@ -11089,6 +11109,7 @@ impl<'a> CppTranslator<'a> {
                 &self.ctx.template_params,
                 false,
                 &self.ctx.class_names,
+                &self.ctx.enums,
             )
         } else {
             "JsValue".to_string()

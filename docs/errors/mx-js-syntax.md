@@ -18,7 +18,6 @@ The current set is:
 - `import.meta` and dynamic `import()`
 - `namespace` blocks
 - decorators
-- TypeScript `enum` declarations
 - regular expression literals (`/ab+c/`)
 - rest parameters outside top-level module functions and class constructors,
   and destructuring rest patterns (`...[a, b]`)
@@ -61,10 +60,16 @@ The current set is:
 - destructured `var` declarations (`var { a } = obj`) and late `var`
   initializers that cannot start as `undefined` (arrow, function, class,
   or `new` expressions)
+- enum forms that cannot inline exactly: mixed number/string members,
+  fractional or computed initializers, `declare enum`, nested enums,
+  string-named or computed member names, C++ keyword members or enum names,
+  duplicate members, reverse mapping (`Color[0]`), computed/dynamic access,
+  unknown members, assignment to a member, and using the enum name as a
+  value
 
 ```
-error : mx-js-syntax : `enum` declaration cannot be translated to C++
-  hint:  Use a plain object const with string/number literals
+error : mx-js-syntax : enum object `Color` used as a value
+  hint:  Access a member (`Color.Red`) or inline the underlying number/string; enums have no runtime object
   Learn more: https://morph.levizr.com/docs/errors/mx-js-syntax
 ```
 
@@ -81,7 +86,9 @@ plain-TS destructuring declarations, destructuring assignment, `for...of`
 declaration and assignment patterns, destructuring at the top of a
 component body, `var` hoisting with `undefined` initialization (including
 block, loop, and component-body declarations), class declarations / `new`, module-scope class expressions
-directly assigned to a `const`/`let`, type-only imports and exports,
+directly assigned to a `const`/`let`, module-scope TypeScript enums
+(numeric and string, including `const enum`; member access inlines to its
+value), type-only imports and exports,
 default and optional parameters, arrow/function consts, data-only
 object-literal consts, statement-level `fetch(...).then(...).catch(...)`
 chains inside async functions, trailing timer arguments on inline arrow
@@ -101,8 +108,11 @@ Each rejected construct needs hidden runtime machinery Morph omits on
 purpose: generators need resumable frames; `with` needs dynamic scope;
 labeled jumps have no C++ equivalent; `import.meta` / dynamic `import()`
 need a module loader; namespaces
-and decorators vanish in translation; enums and regex literals have no
-lowering yet. Rest parameters lower only where call sites are statically
+and decorators vanish in translation; regex literals have no
+lowering yet. Enums are supported only when every member is a value the
+build can evaluate and inline; a runtime enum object would need reverse
+mapping and dynamic lookup, which no C++ type reproduces without changing
+program meaning. Rest parameters lower only where call sites are statically
 known, so forwarding them as values or declaring them in nested callables
 has no C++ equivalent. `.then`/`.catch` outside the supported statement-level
 `fetch` chain needs a general promise-chain runtime, JSON extra arguments
@@ -115,11 +125,8 @@ explicit rewrite. See
 ## Examples that trigger it
 
 ```tsx
-// ❌ TypeScript enum — mx-js-syntax
-export default function App() {
-  enum Color { Red, Green }
-  return <div>{Color.Red}</div>;
-}
+// ❌ Mixed number/string enum — mx-js-syntax
+enum Color { Red = 1, Green = "green" }
 ```
 
 ```tsx
@@ -181,7 +188,7 @@ const load = async () => Promise.resolve(1)
 
 | Instead of | Write |
 |---|---|
-| `enum Color { Red }` | `const Color = { Red: "Red" }` |
+| a mixed number/string enum, computed members, or `Color[0]` | a numeric or string enum whose members are build-time constants; access members as `Color.Red` |
 | `/ab+c/` | plain string checks or a `.cpp` helper |
 | `import * as lib` | `import { token, greet } from "./lib.ts"` |
 | `...args` in an arrow, method, nested function, component, or destructuring pattern | `...args` on a top-level module function or class constructor, or an explicit array parameter |
@@ -205,11 +212,12 @@ const load = async () => Promise.resolve(1)
 | decorators | inline the decorator's effect |
 
 ```tsx
-// ✅ Object const instead of an enum
-const Color = { Red: "red", Green: "green" };
+// ✅ Supported enum: members inline to their values
+enum Color { Red = 1, Green = 2 }
+enum Tone { Warm = "warm", Cool = "cool" }
 
 export default function App() {
-  return <div>{Color.Red}</div>;
+  return <div>{Color.Red} {Tone.Warm}</div>;
 }
 ```
 

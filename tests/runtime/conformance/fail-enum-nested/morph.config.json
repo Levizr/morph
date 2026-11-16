@@ -1,0 +1,11 @@
+{
+  "name": "fail-enum-nested",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-enum-nested"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

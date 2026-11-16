@@ -40,6 +40,11 @@ pub struct IRNode {
     pub h: f32,
     pub transition_duration: f32,
     pub transition_easing: String,
+    /// Enums visible where this node was authored. Reactive expressions
+    /// (text/condition/list/style/attrs) are raw JS translated later by
+    /// codegen, so `Color.Red` must inline there too.
+    #[serde(default)]
+    pub enums: HashMap<String, morph_parser::MxEnum>,
 }
 
 impl Default for IRNode {
@@ -76,6 +81,7 @@ impl Default for IRNode {
             h: 0.0,
             transition_duration: 0.0,
             transition_easing: "ease-in-out".to_string(),
+            enums: HashMap::new(),
         }
     }
 }
@@ -194,6 +200,10 @@ pub struct IREvent {
     /// Rest-parameter constructor shapes visible at the handler site.
     #[serde(default)]
     pub rest_constructors: HashMap<String, usize>,
+    /// Enum metadata visible at the handler site. Handler targets are raw
+    /// JS strings translated in codegen, so `Color.Red` must inline there.
+    #[serde(default)]
+    pub enums: HashMap<String, morph_parser::MxEnum>,
 }
 
 /// A conditional class style effect: when `condition` (a C++ bool expr) is true,

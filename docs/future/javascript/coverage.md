@@ -104,7 +104,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **4D** | `Object`/`Array` statics | 0 | collection runtime | ✅ Shipped: `Object.assign`/`fromEntries`/`hasOwn`, `Array.from`/`of`; mapping callbacks, spread, and unsupported source shapes rejected |
 | **4E** | String/Number/URL/object methods | 0 | runtime helpers | ✅ Shipped: `String`/`Number` helpers, `Object.hasOwnProperty`, `URL`/`URLSearchParams`, and the newer array methods; native-type receivers and unsupported shapes rejected |
 | **5A** | Rest parameters and general spread | 0 | call/expression emitter | ✅ Shipped: rest parameters on top-level helpers/constructors pack one `JsArray`; plain/spread tails and handler refs lower, unsupported positions rejected |
-| **5B** | TypeScript enums | 0 | enum emitter | Numeric and string enums match TypeScript; `const enum` behavior documented |
+| **5B** | TypeScript enums | 0 | enum emitter | ✅ Shipped: numeric and string enum members inline to their JS values; `const enum` lowers the same; unsupported forms rejected |
 | **5C** | `typeof`/`instanceof` | 0 | operator emitter | Runtime type tags and class checks match JS |
 | **5D** | Namespace imports | module-bindings design | module graph | `import * as ns` resolves and compiles |
 | **5E** | Function values in object literals | 0 | closure storage | `{ f: () => 1 }` stores and calls a closure |
@@ -444,7 +444,11 @@ Every Part 5 item is committed. The decisions that previously offered “impleme
 
 ### 5B — TypeScript enums
 
-Implement numeric and string enums. `const enum` behavior is decided during implementation and must not silently change runtime semantics. The codegen already has an enum emitter; the linter gate is the blocker.
+**Shipped:** a module-scope enum declaration emits no C++ type and no runtime object. Every `Color.Red` access inlines to the member's JavaScript value — a number or a string — so arithmetic, comparison, template interpolation, annotations, and JSX text/handler expressions keep JavaScript semantics. Numeric members accept integer constants inside the safe-integer range, unary `+`/`-`/`~`, arithmetic/bitwise/shift operators, and references to earlier numeric members; bare numeric members auto-increment. String members take string literals or references to earlier string members. `const enum` lowers exactly like a regular enum (values inline; no runtime object either way). Numeric enum annotations map to `int64_t` and string enum annotations to `JsString`. Enum imports resolve through `export { ... } from` and `export *` re-export chains as metadata, not C++ symbols, and the lint cache includes the imported enum values.
+
+`morph check` rejects mixed number/string members, fractional or computed initializers, `declare enum`, nested enums, string-named or computed member names, C++ keyword members/enum names, duplicate members, reverse mapping (`Color[0]`), computed/dynamic access, unknown members, assignment to a member, and using the enum name as a value. All rejections report `mx-js-syntax`.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-enums` plus `tests/translate/test_enums.py` cover auto-increment, unary/arithmetic/shift/bitwise initializers, string enums, `const enum`, annotations, cross-file imports, barrel re-exports, and enum access in JSX text/handlers; 9 `fail-enum-*` fixtures and 7 `check-parity.py` cases cover the rejected shapes.
 
 ### 5C — `typeof` / `instanceof`
 

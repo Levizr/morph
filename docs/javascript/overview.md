@@ -78,6 +78,14 @@ This module is provided by `node_modules/morph/index.d.ts` — it ships with eve
 - Classes with constructors, methods, `super()`, `this`, inferred or annotated fields, `static` and `#private` members, constructor parameter properties, getters/setters, and module-scope class expressions in direct `const`/`let` initializers
 - Interfaces and type aliases
 - Type-only imports and exports (`import type`, inline `type`, `export type`)
+- Module-scope TypeScript `enum` declarations (numeric and string), including
+  `const enum` and re-exported enums. Members lower to their JavaScript
+  values at every use site: there is no runtime enum object, reverse
+  mapping (`Color[0]`), dynamic lookup, unknown member, or assignment to a
+  member. Enum annotations map to `int64_t` (numeric) or `JsString`
+  (string), and every member initializer must be a whole number or string
+  constant evaluable at build time (see
+  [coverage](../future/javascript/coverage.md#5b--typescript-enums))
 
 ### Type Annotations
 
@@ -130,6 +138,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - `Date`: `new Date(...)` (epoch milliseconds, ISO text, or local calendar parts), `Date.now()`, `Date.parse(text)`, `getTime`/`valueOf`, `toISOString`, and local/UTC getters. Invalid dates report `NaN` and `toISOString()` throws a catchable `RangeError`; timezone-aware formatting and setters are rejected (see [Runtime Types](./types.md#date))
 - `RegExp`: literals with no flags or `i`, bound to a local and used directly or through an alias; `.test(text)` and `.exec(text)`, with array-like exec results (`m[0]`, `m.index`, `m.input`, `m.length`). Patterns match UTF-16 code units, `.` excludes all JS line terminators, and `\s` covers JS whitespace. Lookbehind, named groups, backreferences, property escapes, other flags, and generic value positions are rejected (see [Runtime Types](./types.md#regexp))
 - `Map`/`Set`: `new Map()`/`new Set()` with an optional array literal, insertion-ordered `get`/`set`/`add`/`has`/`delete`/`clear`/`size`, `keys`/`values`/`entries`, `for...of`, and `forEach`. Keys use SameValueZero (`NaN` matches, objects by identity); aliases share storage. Annotations, parameters, returns, exports, class fields, and generic value positions are rejected (see [Runtime Types](./types.md#map--set))
+- TypeScript enums: `Color.Red` inlines to the member's number or string, so arithmetic, comparison, template interpolation, annotations, imported/re-exported enums, and use inside JSX text/handlers all keep JavaScript semantics. Numeric members auto-increment and may use unary `+`/`-`/`~`, arithmetic, shifts/bitwise operators, and earlier member references; string members take string literals. `const enum` lowers exactly like a regular enum. Rejected forms are listed under [What's Not Supported Yet](#whats-not-supported-yet)
 - `Object.assign`/`fromEntries`/`hasOwn` and `Array.from`/`of`: assign object, array, and `JsValue` sources in order; build objects from `[key, value]` pairs, `Map`s, and `Set`s; test own properties on objects, arrays, and `JsValue`s; copy arrays, strings, array-likes, `Map`s, `Set`s, and `JsValue`s; and build arrays from values. Mapping callbacks and spread on these statics are rejected (see [Runtime Types](./types.md#object--array-statics))
 - `String`/`Number` helpers: `String.at`/`codePointAt`/`concat`, `String.fromCharCode`, `String.raw` tagged templates, `Number.MAX_SAFE_INTEGER`/`MIN_SAFE_INTEGER`/`EPSILON`/`MAX_VALUE`/`MIN_VALUE`/`POSITIVE_INFINITY`/`NEGATIVE_INFINITY`/`NaN`, `Number.isSafeInteger`, `Number.parseInt`/`parseFloat`, and `Object.hasOwnProperty` (see [Runtime Types](./types.md#string--number-extras))
 - `URL`/`URLSearchParams`: parse absolute URLs and relative references, read URL fields (`href`, `protocol`, `host`, `pathname`, `search`, `hash`, `origin`, …), and mutate `url.searchParams` with `append`/`set`/`delete`/`sort`. URL field assignment and unsupported members are rejected (see [Runtime Types](./types.md#url--urlsearchparams))
@@ -171,7 +180,11 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - `RegExp` flags other than `i`, Unicode case folding, `lastIndex`/global
   matching, lookbehind, named groups, backreferences, property escapes,
   `new RegExp(...)`, and `: RegExp` annotations (rejected by `morph check`)
-- TypeScript `enum` declarations
+- Enum forms that cannot inline exactly: mixed number/string members,
+  fractional or computed initializers, `declare enum`, nested enums,
+  string-named or C++-keyword members, reverse mapping (`Color[0]`),
+  computed/dynamic access, unknown members, assignment to a member, and
+  using the enum name as a value (rejected by `morph check`)
 - `import * as ns` namespace imports and `import.meta`
 - Browser globals (`document`, `window`, `localStorage`, …)
 - Class expressions outside a module-scope direct `const`/`let` initializer

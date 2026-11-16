@@ -1,0 +1,13 @@
+export const windowConfig = { title: "fail-enum-nested", width: 800, height: 600 }
+
+// Enums lower to module-scope constants and must be declared at module scope.
+function pick() {
+  enum Color {
+    Red,
+  }
+  return Color.Red
+}
+
+export default function App() {
+  return (<body><text>{pick()}</text></body>)
+}

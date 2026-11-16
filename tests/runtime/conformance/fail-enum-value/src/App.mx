@@ -1,0 +1,12 @@
+export const windowConfig = { title: "fail-enum-value", width: 800, height: 600 }
+
+enum Color {
+  Red,
+}
+
+// An enum name is metadata, not a value; only member access is supported.
+const palette = Color
+
+export default function App() {
+  return (<body><text>{palette.Red}</text></body>)
+}

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::enums::MxEnum;
+
 /// A parsed .mx source file.
 #[derive(Debug, Clone)]
 pub struct MxSource {
@@ -17,6 +19,8 @@ pub struct MxSource {
     pub function_declarations: Vec<InnerFunction>,
     /// Top-level `class C { ... }` declarations (any module kind).
     pub class_declarations: Vec<ClassDecl>,
+    /// Top-level TypeScript enum declarations with evaluated member values.
+    pub enum_declarations: Vec<MxEnum>,
     /// Top-level exported `const`/`let` bindings (non-component,
     /// non-destructured): `{name, declarator source}`.
     pub exported_vars: Vec<ExportedVar>,

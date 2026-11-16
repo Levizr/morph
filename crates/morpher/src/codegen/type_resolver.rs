@@ -1,6 +1,8 @@
 use oxc_ast::ast::*;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use morph_parser::MxEnum;
 
 // Maps from codegen.py
 const CPP_NATIVE_TYPES: &[(&str, &str)] = &[
@@ -101,6 +103,7 @@ pub fn resolve_type<'a>(
     template_params: &HashSet<String>,
     wrap_shared: bool,
     class_names: &HashSet<String>,
+    enums: &HashMap<String, MxEnum>,
 ) -> String {
     let Some(ty) = ty else {
         return context_hint.to_string();
@@ -168,8 +171,14 @@ pub fn resolve_type<'a>(
             raw.to_string()
         }
         TSType::TSArrayType(arr) => {
-            let elem =
-                resolve_type(Some(&arr.element_type), "auto", template_params, true, class_names);
+            let elem = resolve_type(
+                Some(&arr.element_type),
+                "auto",
+                template_params,
+                true,
+                class_names,
+                enums,
+            );
             if elem.starts_with("Js") || !is_plain_cpp_type(&elem) {
                 return "JsArray".to_string();
             }
@@ -200,7 +209,14 @@ pub fn resolve_type<'a>(
                     ta.params
                         .iter()
                         .map(|p| {
-                            resolve_type(Some(p), "auto", template_params, wrap_shared, class_names)
+                            resolve_type(
+                                Some(p),
+                                "auto",
+                                template_params,
+                                wrap_shared,
+                                class_names,
+                                enums,
+                            )
                         })
                         .collect()
                 })
@@ -220,6 +236,9 @@ pub fn resolve_type<'a>(
                 }
                 if let Some(m) = lookup(CONTEXTUAL_TYPES, raw) {
                     return m;
+                }
+                if let Some(info) = enums.get(raw) {
+                    return info.cpp_type().to_string();
                 }
                 if wrap_shared && (class_names.contains(raw) || template_params.contains(raw)) {
                     return format!("std::shared_ptr<{}>", raw);
@@ -264,6 +283,7 @@ pub fn resolve_type<'a>(
                     template_params,
                     true,
                     class_names,
+                    enums,
                 );
                 if check.starts_with("Js") || !is_plain_cpp_type(&check) {
                     return "JsArray".to_string();
@@ -305,6 +325,7 @@ pub fn resolve_type<'a>(
             template_params,
             wrap_shared,
             class_names,
+            enums,
         ),
         _ => {
             // For any other complex type, fallback to auto
@@ -319,9 +340,17 @@ pub fn resolve_type_annotation<'a>(
     template_params: &HashSet<String>,
     wrap_shared: bool,
     class_names: &HashSet<String>,
+    enums: &HashMap<String, MxEnum>,
 ) -> String {
     ann.map(|a| {
-        resolve_type(Some(&a.type_annotation), hint, template_params, wrap_shared, class_names)
+        resolve_type(
+            Some(&a.type_annotation),
+            hint,
+            template_params,
+            wrap_shared,
+            class_names,
+            enums,
+        )
     })
     .unwrap_or_else(|| hint.to_string())
 }

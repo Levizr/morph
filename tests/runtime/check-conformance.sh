@@ -92,6 +92,7 @@ run_pass pass-widening
 run_pass pass-classes
 run_pass pass-rule-warnings
 run_pass pass-lint-config
+run_pass pass-enums
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -222,6 +223,15 @@ run_fail fail-rest-missing-fixed mx-js-syntax
 run_fail fail-rest-value mx-js-syntax
 run_fail fail-rest-jsx mx-js-syntax
 run_fail fail-rest-ctor-missing-fixed mx-js-syntax
+run_fail fail-enum-mixed mx-js-syntax
+run_fail fail-enum-computed mx-js-syntax
+run_fail fail-enum-member mx-js-syntax
+run_fail fail-enum-reverse mx-js-syntax
+run_fail fail-enum-value mx-js-syntax
+run_fail fail-enum-assign mx-js-syntax
+run_fail fail-enum-declare mx-js-syntax
+run_fail fail-enum-nested mx-js-syntax
+run_fail fail-enum-string-bare mx-js-syntax
 run_fail fail-timer-args-short mx-js-syntax
 run_fail fail-promise-race-fetch mx-js-syntax
 run_fail fail-promise-position mx-js-syntax

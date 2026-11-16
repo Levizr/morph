@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-enum-string-bare", width: 800, height: 600 }
+
+// Only numeric members auto-increment; string members need a value.
+enum Tone {
+  Warm = "warm",
+  Cool,
+}
+
+export default function App() {
+  return (<body><text>{Tone.Cool}</text></body>)
+}

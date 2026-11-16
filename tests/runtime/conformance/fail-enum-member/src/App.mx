@@ -1,0 +1,12 @@
+export const windowConfig = { title: "fail-enum-member", width: 800, height: 600 }
+
+enum Color {
+  Red,
+}
+
+// Unknown members fail check instead of emitting a C++ identifier.
+const missing = Color.Blue
+
+export default function App() {
+  return (<body><text>{missing}</text></body>)
+}

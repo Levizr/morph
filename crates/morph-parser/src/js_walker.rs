@@ -5,6 +5,7 @@ use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 
 use super::ast_types::*;
+use super::enums::{evaluate_enum, MxEnum};
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -350,6 +351,9 @@ pub struct MxWalker<'src> {
     pub inner_functions: Vec<InnerFunction>,
     pub function_declarations: Vec<InnerFunction>,
     pub class_declarations: Vec<ClassDecl>,
+    /// Top-level enums with evaluated values. Unsupported enums are left
+    /// for the linter, which reports them with source positions.
+    pub enum_declarations: Vec<MxEnum>,
     pub exported_vars: Vec<ExportedVar>,
     pub named_exports: Vec<(String, String)>,
     pub default_export: Option<String>,
@@ -383,6 +387,7 @@ impl<'src> MxWalker<'src> {
             inner_functions: Vec::new(),
             function_declarations: Vec::new(),
             class_declarations: Vec::new(),
+            enum_declarations: Vec::new(),
             exported_vars: Vec::new(),
             named_exports: Vec::new(),
             default_export: None,
@@ -400,6 +405,15 @@ impl<'src> MxWalker<'src> {
 
     fn span_text(&self, span: Span) -> &'src str {
         span.source_text(self.source)
+    }
+
+    /// Inventory one top-level enum. Evaluation failures are reported by
+    /// the linter (`mx-js-syntax`), so the walker only keeps valid ones.
+    fn push_enum<'a>(&mut self, decl: &TSEnumDeclaration<'a>, exported: bool) {
+        if let Ok(mut info) = evaluate_enum(decl) {
+            info.exported = exported;
+            self.enum_declarations.push(info);
+        }
     }
 
     #[inline]
@@ -2540,6 +2554,7 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                             });
                         }
                     }
+                    Declaration::TSEnumDeclaration(e) => self.push_enum(e, true),
                     _ => {}
                 },
                 Statement::ExportNamedDeclaration(d) => {
@@ -2622,6 +2637,7 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                         });
                     }
                 }
+                Statement::TSEnumDeclaration(e) => self.push_enum(e, false),
                 Statement::FunctionDeclaration(f) => {
                     // A function that returns JSX is a component; otherwise it's a
                     // module-level helper function (e.g. `compute`), transpiled into

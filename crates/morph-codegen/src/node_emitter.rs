@@ -74,6 +74,7 @@ fn translate_handler_target(
     shadowed: &[String],
     rest_functions: &std::collections::HashMap<String, usize>,
     rest_constructors: &std::collections::HashMap<String, usize>,
+    enums: &std::collections::HashMap<String, morph_parser::MxEnum>,
 ) -> Option<String> {
     // Unwrap the arrow and braced block to bare statements first:
     // morpher translates `{ ... }` / `() => ...` into a never-invoked
@@ -98,7 +99,7 @@ fn translate_handler_target(
             .filter(|(k, _)| !shadowed.contains(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
-        classes: rest_class_metadata(rest_functions, rest_constructors),
+        classes: rest_class_metadata(rest_functions, rest_constructors, enums),
         ..Default::default()
     };
     translate_snippet(body, "snippet.ts", options)
@@ -111,6 +112,7 @@ fn translate_handler_target(
 fn rest_class_metadata(
     rest_functions: &std::collections::HashMap<String, usize>,
     rest_constructors: &std::collections::HashMap<String, usize>,
+    enums: &std::collections::HashMap<String, morph_parser::MxEnum>,
 ) -> morpher::ClassMetadata {
     let signature = |fixed: &usize| morpher::CallableSignature { fixed: *fixed, rest: true };
     morpher::ClassMetadata {
@@ -122,6 +124,7 @@ fn rest_class_metadata(
             .iter()
             .map(|(name, fixed)| (name.clone(), signature(fixed)))
             .collect(),
+        enums: enums.clone(),
         ..Default::default()
     }
 }
@@ -135,11 +138,15 @@ fn translate_text_expr<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
     js: &str,
     state_map: &std::collections::HashMap<String, String, S>,
     state_types: &std::collections::HashMap<String, String, T>,
+    enums: &std::collections::HashMap<String, morph_parser::MxEnum>,
 ) -> String {
+    let mut classes = morpher::ClassMetadata::default();
+    classes.enums.clone_from(enums);
     let options = morpher::TranslateOptions {
         indent: 1,
         state_vars: state_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         state_types: state_types.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        classes,
         ..Default::default()
     };
     if let Some(out) = translate_snippet(js, "snippet.ts", options) {
@@ -1197,7 +1204,7 @@ pub fn emit_node_with_state(
     let indent = "    ";
 
     if node.node_type == "__list__" {
-        return emit_list(node, parent_id, indent, state_map, state_types);
+        return emit_list(node, parent_id, indent, state_map, state_types, &node.enums);
     }
     if node.node_type == "__text__" || node.node_type == "__expr__" {
         let escaped = node
@@ -1225,7 +1232,8 @@ pub fn emit_node_with_state(
             lines.push(format!("{pid}->addChild({});", node.node_id));
         }
         if !node.reactive_text.is_empty() {
-            let cpp_expr = translate_text_expr(&node.reactive_text, state_map, state_types);
+            let cpp_expr =
+                translate_text_expr(&node.reactive_text, state_map, state_types, &node.enums);
             let expr = cpp_expr.trim().trim_end_matches(';').to_string();
             let caps = effect_captures(&node.node_id, &[&expr]);
             lines.push(format!(
@@ -1372,6 +1380,7 @@ pub fn emit_node_with_state(
                 &ev.shadowed,
                 &ev.rest_functions,
                 &ev.rest_constructors,
+                &ev.enums,
             )
             .map_or_else(
                 || translate_js(&ev.target, state_map),
@@ -1405,7 +1414,7 @@ pub fn emit_node_with_state(
             Some(&node.style),
         ));
     }
-    lines.push(emit_reactive_effects(node, indent, features, state_map));
+    lines.push(emit_reactive_effects(node, indent, features, state_map, state_types));
     lines.join("\n")
 }
 
@@ -1510,7 +1519,7 @@ fn emit_conditional(
     let bi = format!("{indent}    ");
     lines.push(format!(
         "{bi}if ({}) {{",
-        translate_text_expr(&node.condition_expr, state_map, state_types).trim()
+        translate_text_expr(&node.condition_expr, state_map, state_types, &node.enums).trim()
     ));
     lines.push(format!("{bi}    if (*{else_slot}) {{ {0}->removeChild(*{else_slot}); delete *{else_slot}; *{else_slot}=nullptr; }}", node.node_id));
     if !then_code.is_empty() {
@@ -1545,6 +1554,7 @@ fn emit_list(
     _indent: &str,
     state_map: &std::collections::HashMap<String, String>,
     state_types: &std::collections::HashMap<String, String>,
+    enums: &std::collections::HashMap<String, morph_parser::MxEnum>,
 ) -> String {
     let mut lines = vec![format!(
         "morph::ListContainer* {} = new morph::ListContainer({}, {}, {}, {});",
@@ -1560,7 +1570,7 @@ fn emit_list(
     // Morpher first so array producers like `Object.keys(obj)` lower to
     // the runtime (`JsArray(...sorted_keys())`) instead of passing through
     // as C++-invalid JS. The textual path stays for already-lowered shapes.
-    let array_expr = translate_text_expr(&node.list_expr, state_map, state_types);
+    let array_expr = translate_text_expr(&node.list_expr, state_map, state_types, enums);
     let array_expr = array_expr.trim().trim_end_matches(';').to_string();
     lines.push(format!("{}->arrayFn = []() {{ return {}; }};", node.node_id, array_expr));
     lines.push(format!("{}->itemFactory = __list_factory_{};", node.node_id, node.node_id));
@@ -3326,6 +3336,7 @@ fn emit_reactive_effects(
     indent: &str,
     _features: &std::collections::HashSet<String>,
     state_map: &std::collections::HashMap<String, String>,
+    state_types: &std::collections::HashMap<String, String>,
 ) -> String {
     let mut lines = Vec::new();
     let id = &node.node_id;
@@ -3344,7 +3355,7 @@ fn emit_reactive_effects(
         props.sort_by(|a, b| a.0.cmp(b.0));
         for (css_prop, raw_expr) in props {
             let Some((field_name, val_type)) = css_to_style_field(css_prop) else { continue };
-            let cpp = translate_js(raw_expr, state_map);
+            let cpp = translate_text_expr(raw_expr, state_map, state_types, &node.enums);
             let cpp = cpp.trim().trim_end_matches(';').to_string();
             match val_type {
                 "float" => {
@@ -3405,7 +3416,12 @@ fn emit_reactive_effects(
 
     // ── Propagate font-size to child TextNodes ──
     if node.reactive_style.contains_key("font-size") {
-        let cpp = translate_js(node.reactive_style["font-size"].as_str(), state_map);
+        let cpp = translate_text_expr(
+            node.reactive_style["font-size"].as_str(),
+            state_map,
+            state_types,
+            &node.enums,
+        );
         let cpp = cpp.trim().trim_end_matches(';').to_string();
         for child in &node.children {
             if child.node_type != "__text__" {
@@ -3435,7 +3451,7 @@ fn emit_reactive_effects(
         let mut attrs: Vec<(&String, &String)> = node.reactive_attrs.iter().collect();
         attrs.sort_by(|a, b| a.0.cmp(b.0));
         for (attr_key, raw_expr) in attrs {
-            let cpp = translate_js(raw_expr, state_map);
+            let cpp = translate_text_expr(raw_expr, state_map, state_types, &node.enums);
             let cpp = cpp.trim().trim_end_matches(';').to_string();
             lines.push(open_effect(id, &cpp));
             if attr_key == "src" && node.node_type == "img" {
@@ -3804,7 +3820,9 @@ mod tests {
     fn snippet_translation_collects_runtime_includes() {
         reset_snippet_includes();
         let empty = HashMap::new();
-        let out = translate_text_expr("Date.now() > 0 ? \"yes\" : \"no\"", &empty, &empty);
+        let empty_enums = HashMap::new();
+        let out =
+            translate_text_expr("Date.now() > 0 ? \"yes\" : \"no\"", &empty, &empty, &empty_enums);
         assert!(out.contains("morph::Date::now()"), "{out}");
         let includes = take_snippet_includes();
         assert!(
@@ -3816,6 +3834,7 @@ mod tests {
     #[test]
     fn window_handler_lowers_placeholder_handles() {
         let empty = HashMap::new();
+        let empty_enums = HashMap::new();
         let no_rest: HashMap<String, usize> = HashMap::new();
         let out = translate_handler_target(
             "() => __morph_current_window().navigate(\"/ledger\")",
@@ -3824,6 +3843,7 @@ mod tests {
             &[],
             &no_rest,
             &no_rest,
+            &empty_enums,
         )
         .expect("placeholder handler lowers");
         assert!(
@@ -3838,6 +3858,7 @@ mod tests {
                 &[],
                 &no_rest,
                 &no_rest,
+                &empty_enums,
             )
             .is_some(),
             "plain handlers also lower through morpher now"

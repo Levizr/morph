@@ -1,0 +1,11 @@
+{
+  "name": "fail-enum-assign",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-enum-assign"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}
