@@ -822,6 +822,26 @@ struct JsSyntaxVisitor<'s> {
     /// chain (statement-level `fetch(...).then(...).catch(...)` inside an
     /// async function). Everything else keeps the Part 0 rejection.
     allowed_then_chains: &'s HashSet<u32>,
+    /// Top-level rest-function symbols and their fixed-parameter counts.
+    rest_functions: &'s HashMap<SymbolId, usize>,
+    /// Top-level classes whose constructor has a rest parameter.
+    rest_constructors: &'s HashMap<SymbolId, usize>,
+    /// Rest-parameter spans that belong to supported module helpers or
+    /// constructors. Every other rest declaration stays rejected.
+    allowed_rest_spans: &'s HashSet<u32>,
+    /// Identifier spans where a rest callable is used as a first-class
+    /// value on purpose: `on*` handler refs and `export default f`.
+    allowed_rest_value_spans: &'s HashSet<u32>,
+    /// Identifiers already consumed as a direct callee or `new` target.
+    consumed_rest_refs: HashSet<u32>,
+    /// Depth of JSX expression containers translated as raw render
+    /// expressions (children, conditions, list sources). Those translations
+    /// have no callable metadata, so rest calls there are rejected.
+    raw_jsx_depth: usize,
+    /// Depth inside a JSX `on*` attribute value. Handler capture lowers to
+    /// a snippet that keeps the full callable metadata, so rest calls are
+    /// allowed there.
+    jsx_attr_depth: usize,
 }
 
 /// Collect class expressions that appear directly as a `const`/`let`
@@ -1691,15 +1711,99 @@ fn call_spread_supported(call: &CallExpression<'_>) -> bool {
 }
 
 impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
-    fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
-        if e.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_)))
-            && !call_spread_supported(e)
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        let Some(symbol) = self.reference_symbol(id) else {
+            return;
+        };
+        let rest_fn = self.rest_functions.contains_key(&symbol);
+        let rest_ctor = self.rest_constructors.contains_key(&symbol);
+        if !rest_fn && !rest_ctor {
+            return;
+        }
+        if self.consumed_rest_refs.contains(&id.span.start)
+            || self.allowed_rest_value_spans.contains(&id.span.start)
         {
+            return;
+        }
+        self.out.push((
+            id.span.start,
+            if rest_fn {
+                "rest-parameter function used as a value (`f`)"
+            } else {
+                "class with a rest-parameter constructor used as a value"
+            },
+            "Call it directly; rest arguments cannot be forwarded through a function value",
+        ));
+    }
+
+    fn visit_jsx_attribute(&mut self, attr: &JSXAttribute<'a>) {
+        let name = match &attr.name {
+            JSXAttributeName::Identifier(id) => id.name.as_str(),
+            JSXAttributeName::NamespacedName(_) => "",
+        };
+        let is_event =
+            name.len() > 2 && name.starts_with("on") && name.as_bytes()[2].is_ascii_uppercase();
+        if is_event {
+            self.jsx_attr_depth += 1;
+            oxc_ast_visit::walk::walk_jsx_attribute(self, attr);
+            self.jsx_attr_depth -= 1;
+        } else {
+            oxc_ast_visit::walk::walk_jsx_attribute(self, attr);
+        }
+    }
+
+    fn visit_jsx_expression_container(&mut self, e: &JSXExpressionContainer<'a>) {
+        // Event handler values keep full metadata through `capture_raw`'s
+        // handler path; every other JSX expression is emitted by the raw
+        // renderer, which has no callable metadata.
+        let raw = self.jsx_attr_depth == 0;
+        if raw {
+            self.raw_jsx_depth += 1;
+        }
+        oxc_ast_visit::walk::walk_jsx_expression_container(self, e);
+        if raw {
+            self.raw_jsx_depth -= 1;
+        }
+    }
+
+    fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
+        if self.raw_jsx_depth > 0 {
+            if let Expression::Identifier(id) = unwrap_ts_expr(&e.callee) {
+                let is_rest =
+                    self.rest_symbol(id).is_some_and(|s| self.rest_functions.contains_key(&s));
+                if is_rest {
+                    self.out.push((
+                        e.span.start,
+                        "call to a rest-parameter function inside a JSX expression",
+                        "Call it from a module function or an event handler, then read the result",
+                    ));
+                    self.consumed_rest_refs.insert(id.span.start);
+                }
+            }
+        }
+        // A direct call is the one supported use of a rest callable. Mark
+        // the callee so the bare-reference pass above stays quiet.
+        if let Expression::Identifier(id) = unwrap_ts_expr(&e.callee) {
+            self.consumed_rest_refs.insert(id.span.start);
+        }
+        let has_spread = e.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_)));
+        if has_spread && !call_spread_supported(e) && !self.rest_call_accepts_spread(e) {
             self.out.push((
                 e.span.start,
                 "spread call arguments (`f(...args)`)",
-                "Pass the array itself, or use push/unshift/splice/concat/Math.min/Math.max",
+                "Spread into a rest-parameter function or constructor, or use push/unshift/splice/concat/Math.min/Math.max",
             ));
+        }
+        if let Expression::Identifier(id) = unwrap_ts_expr(&e.callee) {
+            if let Some(fixed) = self.rest_symbol(id).and_then(|s| self.rest_functions.get(&s)) {
+                if e.arguments.len() < *fixed {
+                    self.out.push((
+                        e.span.start,
+                        "call to a rest-parameter function without its fixed arguments",
+                        "Pass every fixed parameter before the values collected by `...rest`",
+                    ));
+                }
+            }
         }
         if let Some(me) = e.callee.as_member_expression() {
             let prop = member_prop_label(me);
@@ -1772,12 +1876,50 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
         oxc_ast_visit::walk::walk_for_in_statement(self, f);
     }
     fn visit_new_expression(&mut self, e: &NewExpression<'a>) {
-        if e.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_))) {
+        if self.raw_jsx_depth > 0 {
+            if let Expression::Identifier(id) = unwrap_ts_expr(&e.callee) {
+                let is_rest =
+                    self.rest_symbol(id).is_some_and(|s| self.rest_constructors.contains_key(&s));
+                if is_rest {
+                    self.out.push((
+                        e.span.start,
+                        "rest-parameter constructor inside a JSX expression",
+                        "Construct it in a module function or an event handler, then read the result",
+                    ));
+                    self.consumed_rest_refs.insert(id.span.start);
+                }
+            }
+        }
+        if let Expression::Identifier(id) = unwrap_ts_expr(&e.callee) {
+            self.consumed_rest_refs.insert(id.span.start);
+        }
+        let has_spread = e.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_)));
+        let rest_ctor = if let Expression::Identifier(id) = unwrap_ts_expr(&e.callee) {
+            self.rest_symbol(id).and_then(|s| self.rest_constructors.get(&s).copied())
+        } else {
+            None
+        };
+        let spread_ok = rest_ctor.is_some_and(|fixed| {
+            e.arguments
+                .iter()
+                .enumerate()
+                .all(|(i, arg)| !matches!(arg, Argument::SpreadElement(_)) || i >= fixed)
+        });
+        if has_spread && !spread_ok {
             self.out.push((
                 e.span.start,
                 "spread constructor arguments (`new C(...args)`)",
-                "Pass each constructor argument explicitly",
+                "Spread into a class constructor with a rest parameter, or pass each argument explicitly",
             ));
+        }
+        if let Some(fixed) = rest_ctor {
+            if e.arguments.len() < fixed {
+                self.out.push((
+                    e.span.start,
+                    "constructor call without its fixed arguments",
+                    "Pass every fixed constructor parameter before the values collected by `...rest`",
+                ));
+            }
         }
         oxc_ast_visit::walk::walk_new_expression(self, e);
     }
@@ -1927,11 +2069,13 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
     fn visit_ts_interface_declaration(&mut self, _d: &TSInterfaceDeclaration<'a>) {}
     fn visit_ts_type_annotation(&mut self, _a: &TSTypeAnnotation<'a>) {}
     fn visit_formal_parameter_rest(&mut self, p: &FormalParameterRest<'a>) {
-        self.out.push((
-            p.span.start,
-            "rest parameter (`...args`)",
-            "Pass an array parameter explicitly instead",
-        ));
+        if !self.allowed_rest_spans.contains(&p.span.start) {
+            self.out.push((
+                p.span.start,
+                "rest parameter (`...args`)",
+                "Rest parameters are supported only as plain identifiers (`...args`) on module-level function declarations and class constructors",
+            ));
+        }
         oxc_ast_visit::walk::walk_formal_parameter_rest(self, p);
     }
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
@@ -1971,6 +2115,30 @@ impl JsSyntaxVisitor<'_> {
             return false;
         };
         self.function_symbols.contains(&symbol_id)
+    }
+
+    /// Resolve a reference to the symbol it binds to.
+    fn reference_symbol(&self, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        let reference_id = id.reference_id.get()?;
+        self.scoping.get_reference(reference_id).symbol_id()
+    }
+
+    fn rest_symbol(&self, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        self.reference_symbol(id)
+    }
+
+    /// True when a spread call targets a known rest-parameter function and
+    /// every spread lands in the rest region (after the fixed parameters).
+    fn rest_call_accepts_spread(&self, call: &CallExpression<'_>) -> bool {
+        let Expression::Identifier(id) = unwrap_ts_expr(&call.callee) else {
+            return false;
+        };
+        let Some(symbol) = self.rest_symbol(id) else { return false };
+        let Some(fixed) = self.rest_functions.get(&symbol) else { return false };
+        call.arguments
+            .iter()
+            .enumerate()
+            .all(|(i, arg)| !matches!(arg, Argument::SpreadElement(_)) || i >= *fixed)
     }
 
     fn check_member_key(&mut self, key: &PropertyKey<'_>) {
@@ -2037,7 +2205,383 @@ impl<'a> Visit<'a> for FunctionSymbolCollector {
     }
 }
 
-fn check_js_syntax(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+/// Rest shapes of functions and constructors imported into one module.
+///
+/// The per-file linter cannot see another module's declarations, so callers
+/// that resolved a [`crate::resolve::ModuleGraph`] seed these by import
+/// binding name. Only rest declarations matter: spreads into ordinary
+/// imported functions stay rejected by the same rule as local calls.
+#[derive(Debug, Default, Clone)]
+pub struct ImportedRestSignatures {
+    pub functions: HashMap<String, usize>,
+    pub constructors: HashMap<String, usize>,
+}
+
+impl ImportedRestSignatures {
+    pub fn is_empty(&self) -> bool {
+        self.functions.is_empty() && self.constructors.is_empty()
+    }
+
+    /// Deterministic digest for the lint cache. Whether a spread call is
+    /// valid depends on the imported declaration, so a cache keyed only by
+    /// the linted file's content would keep stale diagnostics after the
+    /// target module changes.
+    pub fn fingerprint(&self) -> String {
+        let mut parts: Vec<String> =
+            self.functions.iter().map(|(name, fixed)| format!("f:{name}={fixed}")).collect();
+        parts.extend(self.constructors.iter().map(|(name, fixed)| format!("c:{name}={fixed}")));
+        parts.sort();
+        parts.join(";")
+    }
+}
+
+/// Resolve the rest shapes of every function/class imported by `module`.
+/// Re-export chains are followed to the declaring module; unresolved
+/// imports and non-rest declarations are simply absent.
+pub fn imported_rest_signatures(
+    graph: &crate::resolve::ModuleGraph,
+    module: &std::path::Path,
+) -> ImportedRestSignatures {
+    let module = std::fs::canonicalize(module).unwrap_or_else(|_| module.to_path_buf());
+    let Some(resolved) = graph.get(&module) else {
+        return ImportedRestSignatures::default();
+    };
+    let mut out = ImportedRestSignatures::default();
+    for imp in &resolved.source.imports {
+        if !imp.kind.is_module_source() {
+            continue;
+        }
+        let MxImportKind::Component { path, default, specifiers, .. } = &imp.kind else {
+            continue;
+        };
+        let Some((_, target)) = resolved.module_imports.iter().find(|(p, _)| p == path) else {
+            continue;
+        };
+        let mut record = |local: &str, imported: &str| match rest_export(
+            graph,
+            target,
+            imported,
+            &mut HashSet::new(),
+        ) {
+            Some(RestExport::Function(fixed)) => {
+                out.functions.insert(local.to_string(), fixed);
+            }
+            Some(RestExport::Constructor(fixed)) => {
+                out.constructors.insert(local.to_string(), fixed);
+            }
+            None => {}
+        };
+        if let Some(local) = default {
+            record(local, "default");
+        }
+        for (local, imported) in specifiers {
+            record(local, imported);
+        }
+    }
+    out
+}
+
+enum RestExport {
+    Function(usize),
+    Constructor(usize),
+}
+
+/// Rest shape of `name` as exported from `module`, following local export
+/// aliases, re-export lists, and `export *` chains.
+fn rest_export(
+    graph: &crate::resolve::ModuleGraph,
+    module: &std::path::Path,
+    name: &str,
+    seen: &mut HashSet<(std::path::PathBuf, String)>,
+) -> Option<RestExport> {
+    if !seen.insert((module.to_path_buf(), name.to_string())) {
+        return None;
+    }
+    let resolved = graph.get(module)?;
+    let source = &resolved.source;
+    if name == "default" {
+        let local = source.default_export.as_deref()?;
+        return declared_rest_export(source, local);
+    }
+    let local = source
+        .named_exports
+        .iter()
+        .find(|(_, exported)| exported == name)
+        .map_or(name, |(local, _)| local.as_str());
+    if let Some(sig) = declared_rest_export(source, local) {
+        return Some(sig);
+    }
+    for re in &source.re_exports {
+        if let Some((original, _)) = re.names.iter().find(|(_, exported)| exported == name) {
+            let target = resolved.module_imports.iter().find(|(p, _)| p == &re.path);
+            return target.and_then(|(_, t)| rest_export(graph, t, original, seen));
+        }
+    }
+    for re in &source.re_exports {
+        if !re.star {
+            continue;
+        }
+        let Some(target) = resolved.module_imports.iter().find(|(p, _)| p == &re.path) else {
+            continue;
+        };
+        if let Some(sig) = rest_export(graph, &target.1, name, seen) {
+            return Some(sig);
+        }
+    }
+    None
+}
+
+fn declared_rest_export(source: &MxSource, name: &str) -> Option<RestExport> {
+    if let Some(fd) = source.function_declarations.iter().find(|f| f.name == name) {
+        if let Some(fixed) = function_rest_fixed(&fd.source) {
+            return Some(RestExport::Function(fixed));
+        }
+    }
+    if let Some(cd) = source.class_declarations.iter().find(|c| c.name == name) {
+        if let Some(fixed) = class_constructor_rest_fixed(&cd.source) {
+            return Some(RestExport::Constructor(fixed));
+        }
+    }
+    None
+}
+
+fn function_rest_fixed(source: &str) -> Option<usize> {
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path("f.ts").unwrap().with_typescript(true);
+    let ret = Parser::new(&allocator, source, source_type).parse();
+    if ret.panicked || !ret.diagnostics.is_empty() {
+        return None;
+    }
+    ret.program.body.iter().find_map(|stmt| match stmt {
+        Statement::FunctionDeclaration(f) if f.params.rest.is_some() => Some(f.params.items.len()),
+        Statement::ExportDeclaration(e) => match &e.declaration {
+            Declaration::FunctionDeclaration(f) if f.params.rest.is_some() => {
+                Some(f.params.items.len())
+            }
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn class_constructor_rest_fixed(source: &str) -> Option<usize> {
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path("c.ts").unwrap().with_typescript(true);
+    let ret = Parser::new(&allocator, source, source_type).parse();
+    if ret.panicked || !ret.diagnostics.is_empty() {
+        return None;
+    }
+    let class = ret.program.body.iter().find_map(|stmt| match stmt {
+        Statement::ClassDeclaration(class) => Some(class.as_ref()),
+        Statement::ExportDeclaration(e) => match &e.declaration {
+            Declaration::ClassDeclaration(class) => Some(class.as_ref()),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    class.body.body.iter().find_map(|el| match el {
+        ClassElement::MethodDefinition(m)
+            if m.kind == MethodDefinitionKind::Constructor && m.value.params.rest.is_some() =>
+        {
+            Some(m.value.params.items.len())
+        }
+        _ => None,
+    })
+}
+
+/// Top-level rest declarations that Part 5A can lower. Rest parameters
+/// elsewhere (arrows, methods, function expressions, nested functions,
+/// components) have no C++ lowering and stay rejected.
+struct RestCallableScan {
+    functions: HashMap<SymbolId, usize>,
+    constructors: HashMap<SymbolId, usize>,
+    allowed_spans: HashSet<u32>,
+}
+
+impl RestCallableScan {
+    fn scan(program: &Program<'_>, imported: &ImportedRestSignatures) -> Self {
+        let mut out = Self {
+            functions: HashMap::new(),
+            constructors: HashMap::new(),
+            allowed_spans: HashSet::new(),
+        };
+        out.seed_imports(program, imported);
+        for stmt in &program.body {
+            match stmt {
+                Statement::FunctionDeclaration(f) => out.function(f),
+                Statement::ClassDeclaration(c) => out.class(c),
+                Statement::ExportDeclaration(e) => match &e.declaration {
+                    Declaration::FunctionDeclaration(f) => out.function(f),
+                    Declaration::ClassDeclaration(c) => out.class(c),
+                    _ => {}
+                },
+                Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) => out.function(f),
+                    ExportDefaultDeclarationKind::ClassDeclaration(c) => out.class(c),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Bind rest signatures from other modules to this file's import
+    /// symbols. Keying by symbol (not name) keeps local shadowing correct.
+    fn seed_imports(&mut self, program: &Program<'_>, imported: &ImportedRestSignatures) {
+        if imported.is_empty() {
+            return;
+        }
+        for stmt in &program.body {
+            let Statement::ImportDeclaration(decl) = stmt else {
+                continue;
+            };
+            if decl.import_kind == ImportOrExportKind::Type {
+                continue;
+            }
+            let Some(specifiers) = &decl.specifiers else {
+                continue;
+            };
+            for spec in specifiers {
+                let local = match spec {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                        if s.import_kind == ImportOrExportKind::Type {
+                            continue;
+                        }
+                        &s.local
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => &s.local,
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => continue,
+                };
+                let Some(symbol) = local.symbol_id.get() else {
+                    continue;
+                };
+                let name = local.name.as_str();
+                if let Some(fixed) = imported.functions.get(name) {
+                    self.functions.insert(symbol, *fixed);
+                }
+                if let Some(fixed) = imported.constructors.get(name) {
+                    self.constructors.insert(symbol, *fixed);
+                }
+            }
+        }
+    }
+
+    fn function(&mut self, f: &Function<'_>) {
+        let (Some(id), Some(rest)) = (&f.id, &f.params.rest) else {
+            return;
+        };
+        if function_contains_jsx(f) || !rest_binds_plain_identifier(rest) {
+            return;
+        }
+        if let Some(symbol) = id.symbol_id.get() {
+            self.functions.insert(symbol, f.params.items.len());
+            self.allowed_spans.insert(rest.span.start);
+        }
+    }
+
+    fn class(&mut self, c: &Class<'_>) {
+        let Some(id) = &c.id else {
+            return;
+        };
+        let Some(params) = c.body.body.iter().find_map(|el| match el {
+            ClassElement::MethodDefinition(m)
+                if m.kind == MethodDefinitionKind::Constructor && m.value.params.rest.is_some() =>
+            {
+                Some(&m.value.params)
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        if let Some(symbol) = id.symbol_id.get() {
+            self.constructors.insert(symbol, params.items.len());
+            if let Some(rest) = &params.rest {
+                if rest_binds_plain_identifier(rest) {
+                    self.allowed_spans.insert(rest.span.start);
+                }
+            }
+        }
+    }
+}
+
+/// Codegen lowers a rest parameter to one `JsArray` bound to its source
+/// name. Destructuring rest patterns have no such binding, so they stay
+/// rejected instead of emitting references to unbound locals.
+const fn rest_binds_plain_identifier(rest: &FormalParameterRest<'_>) -> bool {
+    matches!(rest.rest.argument, BindingPattern::BindingIdentifier(_))
+}
+
+/// True when a function declares JSX anywhere in its body. Such functions
+/// are components, not module helpers, and do not accept rest parameters.
+fn function_contains_jsx(f: &Function<'_>) -> bool {
+    struct Finder {
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Finder {
+        fn visit_jsx_element(&mut self, _e: &JSXElement<'a>) {
+            self.found = true;
+        }
+        fn visit_jsx_fragment(&mut self, _f: &JSXFragment<'a>) {
+            self.found = true;
+        }
+    }
+    let mut finder = Finder { found: false };
+    if let Some(body) = &f.body {
+        for stmt in &body.statements {
+            finder.visit_statement(stmt);
+        }
+    }
+    finder.found
+}
+
+/// Identifier spans where a rest callable may appear as a first-class
+/// value: `on*` JSX handler refs (codegen synthesizes a direct call with
+/// the event argument, which rest packing understands) and export
+/// positions, which move the symbol but never evaluate it.
+#[derive(Default)]
+struct AllowedRestValueSpans {
+    spans: HashSet<u32>,
+}
+
+impl<'a> Visit<'a> for AllowedRestValueSpans {
+    fn visit_jsx_attribute(&mut self, attr: &JSXAttribute<'a>) {
+        if let JSXAttributeName::Identifier(name) = &attr.name {
+            let n = name.name.as_str();
+            let is_event =
+                n.len() > 2 && n.starts_with("on") && n.as_bytes()[2].is_ascii_uppercase();
+            if is_event {
+                if let Some(JSXAttributeValue::ExpressionContainer(container)) = &attr.value {
+                    if let Some(Expression::Identifier(id)) = container.expression.as_expression() {
+                        self.spans.insert(id.span.start);
+                    }
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_jsx_attribute(self, attr);
+    }
+
+    fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
+        if let Some(Expression::Identifier(id)) = decl.declaration.as_expression() {
+            self.spans.insert(id.span.start);
+        }
+        oxc_ast_visit::walk::walk_export_default_declaration(self, decl);
+    }
+
+    fn visit_export_specifier(&mut self, spec: &ExportSpecifier<'a>) {
+        if let ModuleExportName::IdentifierReference(id) = &spec.local {
+            self.spans.insert(id.span.start);
+        }
+        oxc_ast_visit::walk::walk_export_specifier(self, spec);
+    }
+}
+
+fn check_js_syntax(
+    program: &Program,
+    file_path: &str,
+    offsets: &[usize],
+    imported: &ImportedRestSignatures,
+) -> Vec<LintError> {
     let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
     let mut functions = FunctionSymbolCollector { out: HashSet::new() };
     functions.visit_program(program);
@@ -2046,12 +2590,22 @@ fn check_js_syntax(program: &Program, file_path: &str, offsets: &[usize]) -> Vec
     let mut allowed_chains =
         AllowedThenChains { starts: HashSet::new(), function_async: Vec::new() };
     allowed_chains.visit_program(program);
+    let mut allowed_values = AllowedRestValueSpans::default();
+    allowed_values.visit_program(program);
+    let rest_calls = RestCallableScan::scan(program, imported);
     let mut st = JsSyntaxVisitor {
         out: Vec::new(),
         function_symbols: &functions.out,
         scoping: semantic.scoping(),
         class_expression_starts: &allowed_classes.starts,
         allowed_then_chains: &allowed_chains.starts,
+        rest_functions: &rest_calls.functions,
+        rest_constructors: &rest_calls.constructors,
+        allowed_rest_spans: &rest_calls.allowed_spans,
+        allowed_rest_value_spans: &allowed_values.spans,
+        consumed_rest_refs: HashSet::new(),
+        raw_jsx_depth: 0,
+        jsx_attr_depth: 0,
     };
     st.visit_program(program);
     st.out
@@ -8069,6 +8623,17 @@ fn offset_to_line_col_fast(offsets: &[usize], offset: u32) -> (usize, usize) {
 
 /// Check a .mx file for parse + semantic errors (with caching support via caller)
 pub fn check(source: &str, file_path: &str) -> Vec<LintError> {
+    check_with_imports(source, file_path, &ImportedRestSignatures::default())
+}
+
+/// [`check`] with rest signatures resolved from other modules. Callers
+/// holding a module graph pass them so spread calls into imported rest
+/// functions/constructors are validated instead of rejected as unknown.
+pub fn check_with_imports(
+    source: &str,
+    file_path: &str,
+    imported_rest: &ImportedRestSignatures,
+) -> Vec<LintError> {
     let offsets = build_line_offsets(source);
     let allocator = Allocator::default();
     let source_type = SourceType::from_path("file.tsx").unwrap();
@@ -8117,7 +8682,7 @@ pub fn check(source: &str, file_path: &str) -> Vec<LintError> {
         // Unemittable operators (`typeof`, `delete`, `>>>`, ...).
         errors.extend(check_js_operators(&ret.program, file_path, &offsets));
         // Unhandleable syntax (generators, `with`, call spread, ...).
-        errors.extend(check_js_syntax(&ret.program, file_path, &offsets));
+        errors.extend(check_js_syntax(&ret.program, file_path, &offsets, imported_rest));
         // `Date` construction/static subset gates.
         errors.extend(check_date_usage(&ret.program, file_path, &offsets));
         // Date values in generic JS value positions (conversions,
@@ -13122,7 +13687,7 @@ mod tests {
     fn runtime_only_syntax_rejections_error() {
         let cases = [
             ("enum Color { Red }", "`enum` declaration"),
-            ("function f(...xs: number[]) { return xs }", "rest parameter"),
+            ("const f = (...xs: number[]) => xs", "rest parameter"),
         ];
         for (stmt, what) in cases {
             let content = format!(

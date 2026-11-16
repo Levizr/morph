@@ -1,0 +1,17 @@
+export const windowConfig = { title: "fail-rest-pattern", width: 800, height: 600 }
+
+// Rest parameters must bind a plain identifier; a pattern has no single
+// JsArray binding for codegen to reference.
+function pair(...[a, b]: number[]) {
+  return a + b
+}
+
+function run() {
+  console.log(pair(1, 2))
+}
+
+run()
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}

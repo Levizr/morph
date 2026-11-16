@@ -116,6 +116,11 @@ impl IRBuilder {
             &InstanceFrame::root(PathBuf::from(&source.filename)),
         )
         .unwrap_or_default();
+        for fd in &source.function_declarations {
+            if let Some(sig) = callable_signature(&fd.source) {
+                classes.functions.insert(fd.name.clone(), sig);
+            }
+        }
         let mut all_state: Vec<HashMap<String, String>> = Vec::new();
         for sv in source
             .state_vars
@@ -1708,6 +1713,18 @@ impl IRBuilder {
         // this pass; collect it before imports so imported classes can use
         // the module's own classes for type inference.
         frame.classes = Self::collect_module_classes(module, frame)?;
+        // Rest-parameter shapes travel with the same ambient metadata as
+        // classes: every direct call in this module's snippets needs them,
+        // including calls with no spread at all.
+        for fd in module
+            .function_declarations
+            .iter()
+            .chain(module.components.iter().flat_map(|c| c.inner_functions.iter()))
+        {
+            if let Some(sig) = callable_signature(&fd.source) {
+                frame.classes.functions.insert(fd.name.clone(), sig);
+            }
+        }
         // Own re-export aliases (`export { x } from`, `export *`).
         Self::seed_re_exports(module, module_path, graph, &ns, ctx)?;
         // Named imports of directly-imported modules expose their bindings.
@@ -1886,6 +1903,13 @@ impl IRBuilder {
                 Self::seed_imported_var_type(target, original, local, frame);
             }
             Self::register_import(module_path, local, &target_ns, original, &qualified, ctx);
+            if kind == "function" {
+                if let Some(fd) = target.function_declarations.iter().find(|f| f.name == original) {
+                    if let Some(sig) = callable_signature(&fd.source) {
+                        frame.classes.functions.insert(local.to_string(), sig);
+                    }
+                }
+            }
             return Ok(());
         }
         if target.exported_vars.iter().any(|v| v.name == original) {
@@ -1911,6 +1935,9 @@ impl IRBuilder {
                 &qualified,
                 ctx,
             );
+            if let Some(sig) = Self::signature_for_export(graph, &ultimate_ns, &ultimate_name) {
+                frame.classes.functions.insert(local.to_string(), sig);
+            }
             return Ok(());
         }
         anyhow::bail!(
@@ -1982,6 +2009,13 @@ impl IRBuilder {
         if kind == "class" {
             Self::seed_imported_class(target, local, &decl, frame)?;
         }
+        if kind == "function" {
+            if let Some(fd) = target.function_declarations.iter().find(|f| f.name == decl) {
+                if let Some(sig) = callable_signature(&fd.source) {
+                    frame.classes.functions.insert(local.to_string(), sig);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2031,6 +2065,24 @@ impl IRBuilder {
                 return Ok(None);
             }
         }
+    }
+
+    /// Signature of a function exported from the module owning `ns`.
+    /// Re-export chains resolve to the ultimate binding before this call.
+    fn signature_for_export(
+        graph: &morph_parser::ModuleGraph,
+        ns: &str,
+        name: &str,
+    ) -> Option<morpher::CallableSignature> {
+        for path in graph.all_paths() {
+            if ns_of(graph, path).ok().as_deref() != Some(ns) {
+                continue;
+            }
+            let module = graph.modules.get(path)?;
+            let fd = module.source.function_declarations.iter().find(|f| f.name == name)?;
+            return callable_signature(&fd.source);
+        }
+        None
     }
 
     /// The local binding `exported` resolves to when the module defines it
@@ -3427,6 +3479,8 @@ impl IRBuilder {
                         action: "call".into(),
                         target: capture_raw(&body, frame),
                         shadowed: vec!["e".into()],
+                        rest_functions: rest_function_shapes(&frame.classes),
+                        rest_constructors: rest_constructor_shapes(&frame.classes),
                     });
                 }
                 for (k, v) in props {
@@ -3469,6 +3523,8 @@ impl IRBuilder {
                                 action: "call".into(),
                                 target: src,
                                 shadowed,
+                                rest_functions: rest_function_shapes(&frame.classes),
+                                rest_constructors: rest_constructor_shapes(&frame.classes),
                             });
                             continue;
                         }
@@ -4289,6 +4345,27 @@ fn capture_event_handler(raw: &str, frame: &InstanceFrame) -> (String, Vec<Strin
         format!("(e) => {{ {prelude} {captured}; }}")
     };
     (target, shadowed.into_iter().collect())
+}
+
+/// Rest-parameter shapes visible at a handler site. Event handlers are
+/// translated by codegen from stored source text, so each event carries
+/// the callable metadata its snippet translation needs.
+fn rest_function_shapes(classes: &morpher::ClassMetadata) -> HashMap<String, usize> {
+    classes
+        .functions
+        .iter()
+        .filter(|(_, sig)| sig.rest)
+        .map(|(name, sig)| (name.clone(), sig.fixed))
+        .collect()
+}
+
+fn rest_constructor_shapes(classes: &morpher::ClassMetadata) -> HashMap<String, usize> {
+    classes
+        .constructors
+        .iter()
+        .filter(|(_, sig)| sig.rest)
+        .map(|(name, sig)| (name.clone(), sig.fixed))
+        .collect()
 }
 
 /// Prepare a raw JSX-captured expression for emit-time translation.
@@ -5468,6 +5545,28 @@ fn callable_arity(src: &str) -> Option<usize> {
         .map(str::trim_start)
         .unwrap_or(src);
     parse_callable_source(src).ok().map(|(params, _, _)| params.len())
+}
+
+/// Rest-parameter shape of a function declaration source.
+///
+/// Only the fixed-parameter count and the presence of a trailing rest
+/// element matter: codegen always lowers a rest to one `JsArray`.
+fn callable_signature(src: &str) -> Option<morpher::CallableSignature> {
+    let src = src.trim();
+    let src = src
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(char::is_whitespace) || rest.starts_with('('))
+        .map(str::trim_start)
+        .unwrap_or(src);
+    let (params_src, _, _) = parse_callable_parts(src).ok()?;
+    let params = params_src.trim();
+    if params.is_empty() {
+        return Some(morpher::CallableSignature::default());
+    }
+    let parts = split_top_level_commas(params);
+    let rest = parts.last().is_some_and(|part| part.trim_start().starts_with("..."));
+    let fixed = parts.len().saturating_sub(usize::from(rest));
+    Some(morpher::CallableSignature { fixed, rest })
 }
 
 fn parse_callable_source(src: &str) -> anyhow::Result<(Vec<String>, String, bool)> {

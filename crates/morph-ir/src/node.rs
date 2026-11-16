@@ -173,7 +173,7 @@ pub struct IRMediaStyle {
     pub style: IRStyle,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IREvent {
     pub trigger: String,
     pub action: String,
@@ -184,6 +184,16 @@ pub struct IREvent {
     /// the outer signal accessor.
     #[serde(default)]
     pub shadowed: Vec<String>,
+    /// Rest-parameter function shapes visible where this handler was
+    /// written, keyed by the local callee name. Event handlers are
+    /// translated textually at emit time, so they need their own copy of
+    /// the callable metadata that module/component snippets get from the
+    /// instance frame.
+    #[serde(default)]
+    pub rest_functions: HashMap<String, usize>,
+    /// Rest-parameter constructor shapes visible at the handler site.
+    #[serde(default)]
+    pub rest_constructors: HashMap<String, usize>,
 }
 
 /// A conditional class style effect: when `condition` (a C++ bool expr) is true,

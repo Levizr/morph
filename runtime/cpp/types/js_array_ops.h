@@ -60,6 +60,63 @@ inline void js_array_extend(JsArray& target, const T& source)
     }
 }
 
+/// One packed argument: plain values stay single elements while
+/// `js_spread(x)` flattens `x` like JS spread syntax.
+struct JsSpread
+{
+    JsArray items;
+};
+
+template <typename T>
+inline JsSpread js_spread(T&& source)
+{
+    return JsSpread{js_array_view(std::forward<T>(source))};
+}
+
+/// Initializer-list element for `js_array_pack`. Braced-init-list elements
+/// are evaluated left to right (C++11 [dcl.init.list]), keeping JS argument
+/// evaluation order for rest tails; function-argument order is unspecified.
+struct JsPackArg
+{
+    JsValue value;
+    JsArray spread;
+    bool is_spread = false;
+
+    JsPackArg(JsValue item) : value(std::move(item)) {}
+    JsPackArg(JsSpread items)
+        : spread(std::move(items.items)), is_spread(true)
+    {
+    }
+};
+
+inline void js_pack_append(JsArray& target, const JsPackArg& arg)
+{
+    if (arg.is_spread)
+    {
+        for (const auto& item : *arg.spread.elements)
+        {
+            target.elements->push_back(item);
+        }
+    }
+    else
+    {
+        target.elements->push_back(arg.value);
+    }
+}
+
+/// Build a `JsArray` from plain values and spreads without an immediately
+/// invoked lambda. Rest-argument packing runs at namespace scope for
+/// module-level calls, where lambdas cannot use a capture-default.
+inline JsArray js_array_pack(std::initializer_list<JsPackArg> args)
+{
+    JsArray out;
+    for (const auto& arg : args)
+    {
+        js_pack_append(out, arg);
+    }
+    return out;
+}
+
 // ── Callback results ──────────────────────────────────────────────────
 
 template <typename T>

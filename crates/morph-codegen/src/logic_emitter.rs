@@ -281,9 +281,18 @@ pub(crate) fn infer_state_type(init: &str) -> Option<String> {
 /// Translate a JS expression to C++ with morpher against the ambient map,
 /// falling back to the textual substitution when morpher cannot parse it.
 fn translate_expr(js: &str, maps: &AmbientMaps) -> String {
+    translate_expr_with_classes(js, maps, &morpher::ClassMetadata::default())
+}
+
+fn translate_expr_with_classes(
+    js: &str,
+    maps: &AmbientMaps,
+    classes: &morpher::ClassMetadata,
+) -> String {
     let mut options = morpher::TranslateOptions::default();
     options.state_vars.clone_from(&maps.vars);
     options.state_types.clone_from(&maps.types);
+    options.classes.clone_from(classes);
     if let Some(out) = translate_snippet(js, "snippet.ts", options) {
         let body = out.body.trim().trim_end_matches(';').trim().to_string();
         if !body.is_empty() {
@@ -296,8 +305,34 @@ fn translate_expr(js: &str, maps: &AmbientMaps) -> String {
     translate_js(js, &maps.vars).trim().trim_end_matches(';').to_string()
 }
 
+/// Callable metadata for a handler snippet. Handler translation runs after
+/// the IR builder, so rest shapes travel on the event itself.
+fn rest_class_metadata(
+    rest_functions: &HashMap<String, usize>,
+    rest_constructors: &HashMap<String, usize>,
+) -> morpher::ClassMetadata {
+    let signature = |fixed: &usize| morpher::CallableSignature { fixed: *fixed, rest: true };
+    morpher::ClassMetadata {
+        functions: rest_functions
+            .iter()
+            .map(|(name, fixed)| (name.clone(), signature(fixed)))
+            .collect(),
+        constructors: rest_constructors
+            .iter()
+            .map(|(name, fixed)| (name.clone(), signature(fixed)))
+            .collect(),
+        ..Default::default()
+    }
+}
+
 /// Translate an event handler target to a `void(JsObject)` lambda body.
-fn translate_handler(target: &str, maps: &AmbientMaps, shadowed: &[String]) -> String {
+fn translate_handler(
+    target: &str,
+    maps: &AmbientMaps,
+    shadowed: &[String],
+    rest_functions: &HashMap<String, usize>,
+    rest_constructors: &HashMap<String, usize>,
+) -> String {
     let trimmed = target.trim_start();
     if trimmed.starts_with("[&]") || trimmed.starts_with("[]") {
         return target.to_string();
@@ -325,7 +360,11 @@ fn translate_handler(target: &str, maps: &AmbientMaps, shadowed: &[String]) -> S
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
     };
-    let cpp = translate_expr(&body, &local_maps);
+    let cpp = translate_expr_with_classes(
+        &body,
+        &local_maps,
+        &rest_class_metadata(rest_functions, rest_constructors),
+    );
     // Same capture rule as the build emitter (see node_emitter.rs): a handler
     // inside a list-item factory that references `__it` / `__index` must
     // capture the persistent per-row binding or it won't compile.
@@ -398,7 +437,13 @@ fn emit_node_events(
         }
         match event.action.as_str() {
             "call" => {
-                let rhs = translate_handler(&event.target, maps, &event.shadowed);
+                let rhs = translate_handler(
+                    &event.target,
+                    maps,
+                    &event.shadowed,
+                    &event.rest_functions,
+                    &event.rest_constructors,
+                );
                 lines.push(format!("{indent}if (auto* n = nodes.get(\"{}\")) {{", node.node_id));
                 lines.push(format!("{indent}    n->{member} = {rhs};"));
                 lines.push(format!("{indent}}}"));
@@ -1943,6 +1988,7 @@ mod tests {
                 action: "call".to_string(),
                 target: "() => pressClear()".to_string(),
                 shadowed: vec![],
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1970,6 +2016,7 @@ mod tests {
                 target: "() => setBodyWidth(bodyWidth > 60 ? bodyWidth - 20 : bodyWidth)"
                     .to_string(),
                 shadowed: vec![],
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -2001,6 +2048,7 @@ mod tests {
                 action: "call".to_string(),
                 target: "(e) => setUser(e.value)".to_string(),
                 shadowed: vec!["e".into()],
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -2029,6 +2077,7 @@ mod tests {
                 action: "call".to_string(),
                 target: "(e) => { const { x } = e; console.log(x); }".to_string(),
                 shadowed: vec!["e".into(), "x".into()],
+                ..Default::default()
             }],
             ..Default::default()
         };

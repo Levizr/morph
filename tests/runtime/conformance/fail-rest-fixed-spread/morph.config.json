@@ -1,0 +1,11 @@
+{
+  "name": "fail-rest-fixed-spread",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-rest-fixed-spread"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

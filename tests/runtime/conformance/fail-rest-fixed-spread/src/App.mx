@@ -1,0 +1,16 @@
+export const windowConfig = { title: "fail-rest-fixed-spread", width: 800, height: 600 }
+
+function label(prefix: string, ...parts: string[]) {
+  return prefix + parts.join("")
+}
+
+function run() {
+  const args = ["-"]
+  console.log(label(...args, "a"))
+}
+
+run()
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}

@@ -974,6 +974,7 @@ mod tests {
                 action: "call".to_string(),
                 target: target.to_string(),
                 shadowed: vec![],
+                ..Default::default()
             });
             let mut fs = FeatureSet::new();
             fs.scan(std::slice::from_ref(&win));
@@ -1004,6 +1005,7 @@ mod tests {
                 action: "call".to_string(),
                 target: target.to_string(),
                 shadowed: vec![],
+                ..Default::default()
             });
             let mut fs = FeatureSet::new();
             fs.scan(std::slice::from_ref(&win));

@@ -47,6 +47,18 @@ This module is provided by `node_modules/morph/index.d.ts` — it ships with eve
   resolving the current window on every use (see
   [Window handles](../api/windows.md#late-assigned-handles))
 - `function` declarations and expressions
+- Rest parameters on top-level module functions and class constructors
+  (`function f(...args)`, `constructor(base, ...items)`), with fixed
+  parameters allowed before the rest element. Rest parameters must bind a plain
+  identifier (`...args`, not a destructuring pattern) and are rejected in
+  arrows, methods, nested functions, and components.
+- Call/constructor spread on rest callables: `f(...args)` and
+  `new C(...args)` pass plain values and spreads after every fixed
+  argument and pack the whole tail into one `JsArray` in source order.
+  A rest callable may be called directly, used as an `on*` handler ref,
+  or invoked inside a handler arrow; it cannot be forwarded as a value.
+  Fixed-position spreads (`f(...a, b)`) and spread into fixed-arity
+  functions/constructors are rejected.
 - Arrow functions (`() => {}`)
 - Arrow/function expressions assigned to consts (inside components and at
   module scope)
@@ -89,7 +101,7 @@ Inside a component body, statements written between the declarations (branches, 
 
 ### Expressions
 
-Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), unary (`!`, `-`, `++`, `--`), ternary (`? :`), template literals, array/object literals (including object spread `{ ...base }` and computed keys `{ [key]: value }`), `new`, member access, function calls, optional chaining / nullish coalescing, and logical assignments `&&=`, `||=`, `??=`. Object literals hold data values only — keep functions as separate consts (`{ handler: save }` is [mx-js-syntax](../errors/mx-js-syntax.md)).
+Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), unary (`!`, `-`, `++`, `--`), ternary (`? :`), template literals, array/object literals (including object spread `{ ...base }` and computed keys `{ [key]: value }`), `new`, member access, function calls, rest-argument spread tails (`f(1, ...xs)` on rest callables), optional chaining / nullish coalescing, and logical assignments `&&=`, `||=`, `??=`. Object literals hold data values only — keep functions as separate consts (`{ handler: save }` is [mx-js-syntax](../errors/mx-js-syntax.md)).
 
 ### JS Runtime Semantics
 
@@ -110,6 +122,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   `JsLateValue`, and static/private members and accessors keep JS access
   rules
 - Array `push`/`pop`/index access, plus `map`, `filter`, `forEach`, `reduce`, `reduceRight`, `find`, `findIndex`, `findLast`, `findLastIndex`, `some`, `every`, `sort`, `toSorted`, `toReversed`, `toSpliced`, `with`, `copyWithin`, `splice`, `shift`, `unshift`, `fill`, `flat`, `flatMap` on arrays and `JsArray` (callbacks receive `(item)`, `(item, index)`, or `(item, index, array)`)
+- Rest parameters lower to one `JsArray`; every call site packs the entire tail (plain values and spreads, including an empty tail) left to right. Fixed parameters before the rest keep their normal argument slots, and a constructor's fixed parameters stay in scope in its body.
 - Object `has`/`keys`/index access
 - String methods on both `JsString` and native `std::string`: `trim`, `toUpperCase`, `toLowerCase`, `indexOf`, `substring`, `slice`, `replace`, `charAt`, `at`, `codePointAt`, `concat`, plus `split`, `startsWith`, `endsWith`, `includes`, `repeat`, `padStart`, `padEnd`; `String.fromCharCode` and `String.raw` tagged templates are supported on the builtin. Natives lower to `morph::str::*` helpers, chains nest (see [Native C++ Types](./native-types.md#js-methods-on-natives))
 - Number `.toString()` on native `int`/`double` (lowers to `morph::str::to_string`)
@@ -130,8 +143,15 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 
 ## What's Not Supported Yet
 
-- Top-level rest parameters (`...args`) and general call/constructor spread
-  (`f(...args)`, `new C(...args)`). Spread arguments are supported on
+- Call/constructor spread outside rest callables: fixed-arity functions and
+  constructors still reject `f(...args)` / `new C(...args)`, as do
+  fixed-position spreads (`f(...a, b)`) and calls missing fixed arguments.
+  Rest parameters in arrows, methods, nested functions, and components are
+  rejected, as are destructuring rest patterns (`...[a, b]`). Calls to rest
+  callables inside raw JSX render expressions
+  (text, conditions, list sources, non-event attributes) are rejected
+  because that path has no callable metadata; `on*` handlers are fully
+  supported. Spread arguments remain supported on
   `push`/`unshift`/`splice`/`concat` and `Math.min`/`Math.max`.
 - `Promise.reject` and Promise statics outside the supported eager shapes:
   `Promise.resolve(value)` (including `return Promise.resolve(value)` in

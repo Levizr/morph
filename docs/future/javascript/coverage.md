@@ -103,7 +103,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **4C** | `Map`/`Set` | 0 | collection runtime | ✅ Shipped: insertion order, SameValueZero keys, `get`/`set`/`add`/`has`/`delete`/`clear`/`size`, `keys`/`values`/`entries`, `for...of`, `forEach`; generic positions rejected |
 | **4D** | `Object`/`Array` statics | 0 | collection runtime | ✅ Shipped: `Object.assign`/`fromEntries`/`hasOwn`, `Array.from`/`of`; mapping callbacks, spread, and unsupported source shapes rejected |
 | **4E** | String/Number/URL/object methods | 0 | runtime helpers | ✅ Shipped: `String`/`Number` helpers, `Object.hasOwnProperty`, `URL`/`URLSearchParams`, and the newer array methods; native-type receivers and unsupported shapes rejected |
-| **5A** | Rest parameters and general spread | 0 | call/expression emitter | `f(...args)` and `new C(...args)` lower correctly |
+| **5A** | Rest parameters and general spread | 0 | call/expression emitter | ✅ Shipped: rest parameters on top-level helpers/constructors pack one `JsArray`; plain/spread tails and handler refs lower, unsupported positions rejected |
 | **5B** | TypeScript enums | 0 | enum emitter | Numeric and string enums match TypeScript; `const enum` behavior documented |
 | **5C** | `typeof`/`instanceof` | 0 | operator emitter | Runtime type tags and class checks match JS |
 | **5D** | Namespace imports | module-bindings design | module graph | `import * as ns` resolves and compiles |
@@ -436,7 +436,11 @@ Every Part 5 item is committed. The decisions that previously offered “impleme
 
 ### 5A — Rest parameters and general spread
 
-`function f(...args)`, `f(...args)`, and `new C(...args)`. Array spread and variadic array helpers already work; this part covers the general call/constructor cases. Rest destructuring stays supported.
+**Shipped:** a rest parameter lowers to one trailing `JsArray` on top-level module function declarations and class constructors. Fixed parameters may precede the rest element; the constructor body can read both fixed and rest parameters by their source names. Calls and `new` expressions pack the entire tail after the fixed arguments into one `JsArray` via `morph::js_array_pack`, including an empty tail, plain values, spreads, and mixed sequences. The tail is built from a braced initializer list so plain and spread elements evaluate left to right; fixed arguments keep their normal evaluation. Imported rest signatures are resolved through the module graph for both `morph build` and `morph check`, and the lint cache fingerprint includes them so a changed target module cannot leave stale diagnostics. Rest callables are callable directly, through `on*` JSX handler refs, and inside handler arrows. Event handlers carry their own rest-shape metadata because codegen translates stored handler text after the IR pass.
+
+`morph check` rejects rest parameters in arrows, methods, nested functions, function expressions, and components; destructuring rest patterns (`...[a, b]`); fixed-position spreads (`f(...a, b)`); spread into fixed-arity functions or constructors; calls missing fixed arguments; a rest callable used as a first-class value (assignment, argument, return, class value, or JSX spread prop); and rest calls inside raw JSX render expressions (text, conditions, list sources, non-event attributes). All rejections report `mx-js-syntax`.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-rest-spread` plus `tests/translate/test_rest_spread.py` cover zero/plain/spread/mixed tails, fixed+rest parameters, rest-only constructors, fixed constructor parameters in the body, left-to-right tail evaluation, and handler refs/arrows; 9 `fail-rest-*` fixtures and 15 `check-parity.py` cases cover the rejected shapes.
 
 ### 5B — TypeScript enums
 

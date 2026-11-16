@@ -72,6 +72,8 @@ fn translate_handler_target(
     state_map: &std::collections::HashMap<String, String>,
     state_types: &std::collections::HashMap<String, String>,
     shadowed: &[String],
+    rest_functions: &std::collections::HashMap<String, usize>,
+    rest_constructors: &std::collections::HashMap<String, usize>,
 ) -> Option<String> {
     // Unwrap the arrow and braced block to bare statements first:
     // morpher translates `{ ... }` / `() => ...` into a never-invoked
@@ -96,11 +98,32 @@ fn translate_handler_target(
             .filter(|(k, _)| !shadowed.contains(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        classes: rest_class_metadata(rest_functions, rest_constructors),
         ..Default::default()
     };
     translate_snippet(body, "snippet.ts", options)
         .map(|out| out.body.trim().to_string())
         .filter(|b| !b.is_empty())
+}
+
+/// Callable metadata for a handler snippet. Handler translation runs after
+/// the IR builder, so rest shapes travel on the event itself.
+fn rest_class_metadata(
+    rest_functions: &std::collections::HashMap<String, usize>,
+    rest_constructors: &std::collections::HashMap<String, usize>,
+) -> morpher::ClassMetadata {
+    let signature = |fixed: &usize| morpher::CallableSignature { fixed: *fixed, rest: true };
+    morpher::ClassMetadata {
+        functions: rest_functions
+            .iter()
+            .map(|(name, fixed)| (name.clone(), signature(fixed)))
+            .collect(),
+        constructors: rest_constructors
+            .iter()
+            .map(|(name, fixed)| (name.clone(), signature(fixed)))
+            .collect(),
+        ..Default::default()
+    }
 }
 
 /// JSX text/expr effects: morpher first so JS builtins (String/Number/
@@ -1342,11 +1365,18 @@ pub fn emit_node_with_state(
         } else {
             // Window constructs and callback arguments both need morpher;
             // the textual path below cannot lower either.
-            let cpp = translate_handler_target(&ev.target, state_map, state_types, &ev.shadowed)
-                .map_or_else(
-                    || translate_js(&ev.target, state_map),
-                    |body| normalize_value_access(&body),
-                );
+            let cpp = translate_handler_target(
+                &ev.target,
+                state_map,
+                state_types,
+                &ev.shadowed,
+                &ev.rest_functions,
+                &ev.rest_constructors,
+            )
+            .map_or_else(
+                || translate_js(&ev.target, state_map),
+                |body| normalize_value_access(&body),
+            );
             // Inside a list-item factory `__it` / `__index` alias the
             // persistent per-row binding (`JsValue& __it = __b.item`), so a
             // handler that references them must capture them — same rule as
@@ -3786,11 +3816,14 @@ mod tests {
     #[test]
     fn window_handler_lowers_placeholder_handles() {
         let empty = HashMap::new();
+        let no_rest: HashMap<String, usize> = HashMap::new();
         let out = translate_handler_target(
             "() => __morph_current_window().navigate(\"/ledger\")",
             &empty,
             &empty,
             &[],
+            &no_rest,
+            &no_rest,
         )
         .expect("placeholder handler lowers");
         assert!(
@@ -3798,7 +3831,15 @@ mod tests {
             "{out}"
         );
         assert!(
-            translate_handler_target("() => setCount(count + 1)", &empty, &empty, &[]).is_some(),
+            translate_handler_target(
+                "() => setCount(count + 1)",
+                &empty,
+                &empty,
+                &[],
+                &no_rest,
+                &no_rest,
+            )
+            .is_some(),
             "plain handlers also lower through morpher now"
         );
     }

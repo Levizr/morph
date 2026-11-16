@@ -1,0 +1,13 @@
+export const windowConfig = { title: "fail-rest-method", width: 800, height: 600 }
+
+// Class and object methods do not carry call-site rest metadata.
+class Box {
+  count = 0
+  add(...xs: number[]) {
+    this.count = xs.length
+  }
+}
+
+export default function App() {
+  return (<body><text>x</text></body>)
+}

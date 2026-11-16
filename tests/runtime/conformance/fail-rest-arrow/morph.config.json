@@ -1,0 +1,11 @@
+{
+  "name": "fail-rest-arrow",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-rest-arrow"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

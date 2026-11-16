@@ -23,6 +23,13 @@ pub struct ClassMetadata {
     pub names: HashSet<String>,
     pub field_types: HashMap<String, HashMap<String, String>>,
     pub accessors: HashMap<String, HashMap<String, AccessorFlags>>,
+    /// Constructor shapes for classes visible in this translation unit.
+    /// Call sites use them to pack rest arguments into one `JsArray`.
+    pub constructors: HashMap<String, CallableSignature>,
+    /// Visible user functions keyed by their local name. Rest-parameter
+    /// declarations need call-site packing even when the call has no spread,
+    /// so every direct call must know the callee's shape.
+    pub functions: HashMap<String, CallableSignature>,
 }
 
 impl ClassMetadata {
@@ -37,10 +44,40 @@ impl ClassMetadata {
         if let Some(accessors) = other.accessors.get(from) {
             self.accessors.insert(to.to_string(), accessors.clone());
         }
+        if let Some(ctor) = other.constructors.get(from) {
+            self.constructors.insert(to.to_string(), ctor.clone());
+        }
+        if let Some(sig) = other.functions.get(from) {
+            self.functions.insert(to.to_string(), sig.clone());
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.names.is_empty() && self.field_types.is_empty() && self.accessors.is_empty()
+        self.names.is_empty()
+            && self.field_types.is_empty()
+            && self.accessors.is_empty()
+            && self.constructors.is_empty()
+            && self.functions.is_empty()
+    }
+}
+
+/// Shape of a user-declared function or constructor at a call site.
+///
+/// Only the information argument packing needs is recorded: the number of
+/// fixed parameters and whether a rest parameter follows them. Rest
+/// parameters always lower to one `JsArray`; fixed parameters keep their
+/// normal C++ emission and defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallableSignature {
+    /// Number of parameters before `...rest`.
+    pub fixed: usize,
+    /// True when the declaration ends in a rest parameter.
+    pub rest: bool,
+}
+
+impl CallableSignature {
+    pub fn rest(fixed: usize) -> Self {
+        Self { fixed, rest: true }
     }
 }
 

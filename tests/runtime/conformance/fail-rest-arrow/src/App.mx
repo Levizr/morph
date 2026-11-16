@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-rest-arrow", width: 800, height: 600 }
+
+// Rest parameters are supported on top-level module helpers and class
+// constructors only. Arrow functions keep the rejection.
+const collect = (...xs: number[]) => xs.length
+
+export default function App() {
+  return (<body><text>{collect(1, 2)}</text></body>)
+}

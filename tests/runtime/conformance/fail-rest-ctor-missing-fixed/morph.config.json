@@ -1,0 +1,11 @@
+{
+  "name": "fail-rest-ctor-missing-fixed",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-rest-ctor-missing-fixed"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

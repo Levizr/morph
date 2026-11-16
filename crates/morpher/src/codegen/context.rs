@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 
 use super::type_resolver::headers_for;
+use crate::CallableSignature;
 
 pub const INDENT: &str = "    ";
 
@@ -69,6 +70,10 @@ pub struct Ctx {
     pub class_field_types: HashMap<String, HashMap<String, String>>,
     /// Accessor properties per class: property -> getter/setter presence.
     pub class_accessors: HashMap<String, HashMap<String, AccessorFlags>>,
+    /// Constructor shapes per class (rest parameter packing at `new` sites).
+    pub class_constructors: HashMap<String, CallableSignature>,
+    /// Visible user function shapes (rest parameter packing at call sites).
+    pub fn_signatures: HashMap<String, CallableSignature>,
     pub var_types: HashMap<String, String>,
     /// C++ types for unannotated parameters at positions where the call
     /// site fixes the type (`.then((response) => ...)`). Keyed by the
@@ -121,6 +126,8 @@ impl Default for Ctx {
             interface_props: HashMap::new(),
             class_field_types: HashMap::new(),
             class_accessors: HashMap::new(),
+            class_constructors: HashMap::new(),
+            fn_signatures: HashMap::new(),
             var_types: HashMap::new(),
             contextual_param_types: HashMap::new(),
             shared_ptr_vars: HashSet::new(),
@@ -164,6 +171,8 @@ impl Ctx {
             interface_props: self.interface_props.clone(),
             class_field_types: self.class_field_types.clone(),
             class_accessors: self.class_accessors.clone(),
+            class_constructors: self.class_constructors.clone(),
+            fn_signatures: self.fn_signatures.clone(),
             var_types: self.var_types.clone(),
             contextual_param_types: self.contextual_param_types.clone(),
             shared_ptr_vars: self.shared_ptr_vars.clone(),

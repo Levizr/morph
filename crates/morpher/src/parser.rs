@@ -36,6 +36,12 @@ fn apply_ambient_state(translator: &mut CppTranslator, options: &TranslateOption
             .or_default()
             .extend(accessors.iter().map(|(k, v)| (k.clone(), *v)));
     }
+    for (name, ctor) in &options.classes.constructors {
+        translator.ctx.class_constructors.insert(name.clone(), ctor.clone());
+    }
+    for (name, sig) in &options.classes.functions {
+        translator.ctx.fn_signatures.insert(name.clone(), sig.clone());
+    }
 }
 
 /// Collect field types and accessor metadata for classes declared in

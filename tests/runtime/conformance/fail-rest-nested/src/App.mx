@@ -1,0 +1,13 @@
+export const windowConfig = { title: "fail-rest-nested", width: 800, height: 600 }
+
+// Nested function declarations are not module helpers.
+function outer() {
+  function inner(...xs: number[]) {
+    return xs.length
+  }
+  return inner(1)
+}
+
+export default function App() {
+  return (<body><text>{outer()}</text></body>)
+}

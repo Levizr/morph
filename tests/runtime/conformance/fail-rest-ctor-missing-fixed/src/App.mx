@@ -1,0 +1,13 @@
+export const windowConfig = { title: "fail-rest-ctor-missing-fixed", width: 800, height: 600 }
+
+class Bag {
+  total = 0
+  constructor(base: number, ...items: number[]) {
+    this.total = base + items.length
+  }
+}
+
+export default function App() {
+  const bag = new Bag()
+  return (<body><text>{bag.total}</text></body>)
+}

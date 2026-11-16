@@ -1,0 +1,11 @@
+{
+  "name": "fail-rest-missing-fixed",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-rest-missing-fixed"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

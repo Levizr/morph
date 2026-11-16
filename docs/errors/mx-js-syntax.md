@@ -20,9 +20,12 @@ The current set is:
 - decorators
 - TypeScript `enum` declarations
 - regular expression literals (`/ab+c/`)
-- rest parameters (`...args`)
-- general call/constructor spread (`f(...args)`, `new C(...args)`; the
-  variadic array helpers `push`/`unshift`/`splice`/`concat` and
+- rest parameters outside top-level module functions and class constructors,
+  and destructuring rest patterns (`...[a, b]`)
+- fixed-position spreads (`f(...a, b)`), spread into fixed-arity
+  functions/constructors, calls missing fixed arguments, a rest callable
+  forwarded as a value, and rest calls inside raw JSX render expressions
+  (the variadic array helpers `push`/`unshift`/`splice`/`concat` and
   `Math.min`/`Math.max` are supported)
 - `import * as ns` namespace imports
 - C++ keywords used as binding names or class member names (`double`,
@@ -70,6 +73,10 @@ nullish coalescing `??`, `for...in` over objects and arrays / `for...of`, `new.t
 in constructors and functions, `switch` on
 strings, numbers, and mixed case values (JavaScript `===` semantics with
 fallthrough), array spread, object spread and computed keys, getters and setters,
+rest parameters on top-level module functions and class constructors,
+plain and spread tails on direct calls to those callables (`f(1, ...xs)`,
+including an empty tail), rest callables as `on*` handler refs or inside a
+handler arrow,
 plain-TS destructuring declarations, destructuring assignment, `for...of`
 declaration and assignment patterns, destructuring at the top of a
 component body, `var` hoisting with `undefined` initialization (including
@@ -95,7 +102,9 @@ purpose: generators need resumable frames; `with` needs dynamic scope;
 labeled jumps have no C++ equivalent; `import.meta` / dynamic `import()`
 need a module loader; namespaces
 and decorators vanish in translation; enums and regex literals have no
-lowering yet. `.then`/`.catch` outside the supported statement-level
+lowering yet. Rest parameters lower only where call sites are statically
+known, so forwarding them as values or declaring them in nested callables
+has no C++ equivalent. `.then`/`.catch` outside the supported statement-level
 `fetch` chain needs a general promise-chain runtime, JSON extra arguments
 would be silently dropped, and timer arguments need an inline arrow
 callback whose parameters can receive them. Supporting any of them
@@ -128,6 +137,14 @@ import * as lib from "./lib.ts";
 
 export default function App() {
   return <div>{lib.token}</div>;
+}
+```
+
+```tsx
+// ❌ Rest parameter outside a module helper — mx-js-syntax
+export default function App() {
+  const collect = (...items: number[]) => items.length;
+  return <div>{collect(1, 2)}</div>;
 }
 ```
 
@@ -167,8 +184,9 @@ const load = async () => Promise.resolve(1)
 | `enum Color { Red }` | `const Color = { Red: "Red" }` |
 | `/ab+c/` | plain string checks or a `.cpp` helper |
 | `import * as lib` | `import { token, greet } from "./lib.ts"` |
-| `...args` | an explicit array parameter |
-| `f(...args)` / `new C(...args)` | pass each argument explicitly, or use `push`/`unshift`/`splice`/`concat` and `Math.min`/`Math.max` for variadic arrays |
+| `...args` in an arrow, method, nested function, component, or destructuring pattern | `...args` on a top-level module function or class constructor, or an explicit array parameter |
+| `f(...args)` into a fixed-arity function, or `f(...a, b)` with a spread before a fixed argument | a direct call to a rest-parameter function with spreads after every fixed argument, or pass each argument explicitly |
+| a rest callable forwarded as a value (`const fn = f`, `return f`) | call it directly, use it as an `on*` handler ref, or call it inside a handler arrow |
 | `const C = class { … }` | a module-scope direct `const`/`let` initializer (supported), or a class declaration |
 | `{ handler: fn }` | keep `fn` as its own const and call it directly |
 | `for (const [k] in object)` | `for (const k in object) { … }` — bind the key plainly; destructure the value inside the body |

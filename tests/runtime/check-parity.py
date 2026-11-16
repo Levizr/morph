@@ -114,7 +114,17 @@ EXPECTED_REJECTIONS = {
     "regexp_lookbehind": {"mx-js-syntax"},
     "regexp_member": {"mx-js-member"},
     "regexp_new": {"mx-js-member"},
-    "rest_param_helper": {"mx-js-syntax"},
+    "rest_param_arrow": {"mx-js-syntax"},
+    "rest_param_ctor_fixed_spread": {"mx-js-syntax"},
+    "rest_param_ctor_missing": {"mx-js-syntax"},
+    "rest_param_fixed_spread": {"mx-js-syntax"},
+    "rest_param_jsx": {"mx-js-syntax"},
+    "rest_param_method": {"mx-js-syntax"},
+    "rest_param_missing_fixed": {"mx-js-syntax"},
+    "rest_param_nested": {"mx-js-syntax"},
+    "rest_param_pattern": {"mx-js-syntax"},
+    "rest_param_nonrest_spread": {"mx-js-syntax"},
+    "rest_param_value": {"mx-js-syntax"},
     "some_every": {"mx-js-method"},
     "typeof_op": {"mx-js-op"},
 }
@@ -730,8 +740,174 @@ case(
     "rest_param_helper",
     """
     function sum(...xs: number[]) { let t = 0; for (const x of xs) { t = t + x } return t }
+    function run() { console.log("sum", sum(), sum(1, 2), sum(...[3, 4])) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_fixed",
+    """
+    function label(prefix: string, ...parts: string[]) { return prefix + parts.join("") }
+    function run() { console.log(label("-"), label("-", "a", ...[ "b" ], "c")) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_component",
+    """
+    function sum(...xs: number[]) { return xs.length }
+    class Bag {
+      total: number = 0
+      constructor(base: number, ...items: number[]) { this.total = base + items.length }
+    }
+    export default function App() {
+      const total = sum(1, 2)
+      const bag = new Bag(10, ...[1, 2])
+      return (<body><text>{total + bag.total}</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_event",
+    """
+    function logAll(...args: any[]) { console.log(args.length) }
+    function sum(...xs: number[]) { return xs.length }
+    export default function App() {
+      return (<body>
+        <button onClick={logAll}>log</button>
+        <button onClick={() => console.log(sum(1, 2))}>sum</button>
+      </body>)
+    }
+    """,
+)
+case(
+    "rest_param_arrow",
+    """
+    const collect = (...xs: number[]) => xs.length
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_method",
+    """
+    class Box {
+      count = 0
+      add(...xs: number[]) { this.count = xs.length }
+    }
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_nested",
+    """
+    function outer() {
+      function inner(...xs: number[]) { return xs.length }
+      return inner(1)
+    }
+    export default function App() {
+      return (<body><text>{outer()}</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_pattern",
+    """
+    function pair(...[a, b]: number[]) { return a + b }
+    function run() { console.log(pair(1, 2)) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_fixed_spread",
+    """
+    function label(prefix: string, ...parts: string[]) { return prefix + parts.join("") }
+    function run() { const args = ["-"]; console.log(label(...args, "a")) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_missing_fixed",
+    """
+    function label(prefix: string, ...parts: string[]) { return prefix + parts.join("") }
+    function run() { console.log(label()) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_value",
+    """
+    function sum(...xs: number[]) { return xs.length }
+    function run() { const fn = sum; console.log(fn(1, 2)) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_jsx",
+    """
+    function sum(...xs: number[]) { return xs.length }
     export default function App() {
       return (<body><text>{sum(1, 2)}</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_ctor_missing",
+    """
+    class Bag {
+      total: number = 0
+      constructor(base: number, ...items: number[]) { this.total = base + items.length }
+    }
+    function run() { const bag = new Bag(); console.log(bag.total) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_ctor_fixed_spread",
+    """
+    class Bag {
+      total: number = 0
+      constructor(base: number) { this.total = base }
+    }
+    function run() { const args = [1]; const bag = new Bag(...args); console.log(bag.total) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "rest_param_nonrest_spread",
+    """
+    function add(a: number, b: number) { return a + b }
+    function run() { const args = [1, 2]; console.log(add(...args)) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
     }
     """,
 )

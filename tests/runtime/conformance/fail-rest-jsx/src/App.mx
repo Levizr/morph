@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-rest-jsx", width: 800, height: 600 }
+
+function sum(...xs: number[]) {
+  return xs.length
+}
+
+export default function App() {
+  // Raw JSX render expressions have no callable metadata, so rest calls
+  // there stay rejected; event handlers are supported.
+  return (<body><text>{sum(1, 2)}</text></body>)
+}

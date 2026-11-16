@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-rest-value", width: 800, height: 600 }
+
+function sum(...xs: number[]) {
+  return xs.length
+}
+
+export default function App() {
+  const fn = sum
+  return (<body><text>{fn(1, 2)}</text></body>)
+}

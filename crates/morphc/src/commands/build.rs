@@ -126,7 +126,11 @@ pub(crate) fn run(
                 Ok(content) => content,
                 Err(e) => anyhow::bail!("reading {}: {e}", mod_path.display()),
             };
-            let mut errors = morph_parser::linter::check(&content, &mod_path.display().to_string());
+            let mut errors = morph_parser::linter::check_with_imports(
+                &content,
+                &mod_path.display().to_string(),
+                &morph_parser::linter::imported_rest_signatures(&graph, mod_path),
+            );
             crate::lint_config::apply(&mut errors, &config.lint);
             for err in errors {
                 if err.severity == "error" {

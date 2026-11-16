@@ -259,6 +259,17 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
     // fetched at build time and may not exist statically).
     // Declared up here: the follow-up below reports missing files into it.
     let mut all_errors: Vec<LintError> = Vec::new();
+    // Resolve the module graph before per-file linting: imported rest
+    // signatures decide whether spread calls into another module lower.
+    let check_entry = resolve_check_entry(&cwd, path, entry.as_deref());
+    let mut resolved_graph: Option<morph_parser::ModuleGraph> = None;
+    let mut graph_error: Option<anyhow::Error> = None;
+    if let Some(entry_path) = &check_entry {
+        match morph_parser::resolve_graph(entry_path, &cwd) {
+            Ok(graph) => resolved_graph = Some(graph),
+            Err(e) => graph_error = Some(e),
+        }
+    }
     {
         let snapshot = mx_files.clone();
         for f in &snapshot {
@@ -299,7 +310,15 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
 
     for f in &mx_files {
         let content = std::fs::read_to_string(f)?;
-        let hash = morph_cache::sha256_bytes(format!("{cache_namespace}:{content}").as_bytes());
+        // Imported rest shapes change which spread calls are valid, so
+        // they are part of the cache key alongside the file content.
+        let imported_rest = resolved_graph
+            .as_ref()
+            .map(|graph| morph_parser::linter::imported_rest_signatures(graph, f))
+            .unwrap_or_default();
+        let hash = morph_cache::sha256_bytes(
+            format!("{cache_namespace}:{content}:{}", imported_rest.fingerprint()).as_bytes(),
+        );
         let key = f.display().to_string();
         contents.insert(key.clone(), content.clone());
 
@@ -314,7 +333,7 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
                 let errs = if is_css {
                     morph_parser::css_lint::check_css_file(&content, &key)
                 } else {
-                    morph_parser::linter::check(&content, &key)
+                    morph_parser::linter::check_with_imports(&content, &key, &imported_rest)
                 };
                 cache.insert(key.clone(), (hash.clone(), errs.clone()));
                 cache_dirty = true;
@@ -324,7 +343,7 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
             let errs = if is_css {
                 morph_parser::css_lint::check_css_file(&content, &key)
             } else {
-                morph_parser::linter::check(&content, &key)
+                morph_parser::linter::check_with_imports(&content, &key, &imported_rest)
             };
             cache.insert(key.clone(), (hash.clone(), errs.clone()));
             cache_dirty = true;
@@ -346,42 +365,33 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
     // ── Cross-file component validation over the resolved module graph ──
     // Single-file lints accept imported names without prop checks; the graph
     // pass resolves them to declarations so prop mismatches surface here.
-    let mut resolved_graph: Option<morph_parser::ModuleGraph> = None;
-    let mut graph_error: Option<anyhow::Error> = None;
-    let check_entry = resolve_check_entry(&cwd, path, entry.as_deref());
-    if let Some(entry_path) = &check_entry {
-        match morph_parser::resolve_graph(entry_path, &cwd) {
-            Ok(graph) => {
-                // Only the entry module renders as a window; component files
-                // must not carry `windowConfig`, so drop that hint for them.
-                // Anything outside the graph (routes, route-only components)
-                // mounts inside the entry window too: keep the hint for the
-                // entry alone.
-                all_errors.retain(|e| {
-                    if e.code != "mx-window-missing" {
-                        return true;
-                    }
-                    let canon = std::fs::canonicalize(&e.file_path)
-                        .unwrap_or_else(|_| PathBuf::from(&e.file_path));
-                    canon == graph.entry
-                });
-                let mut graph_errors = morph_parser::linter::lint_graph(&graph);
-                crate::lint_config::apply(&mut graph_errors, &lint_config);
-                for err in graph_errors {
-                    let duplicate = all_errors.iter().any(|e| {
-                        e.code == err.code
-                            && e.file_path == err.file_path
-                            && e.line == err.line
-                            && e.col == err.col
-                            && e.message == err.message
-                    });
-                    if !duplicate {
-                        all_errors.push(err);
-                    }
-                }
-                resolved_graph = Some(graph);
+    if let Some(graph) = resolved_graph.as_ref() {
+        // Only the entry module renders as a window; component files
+        // must not carry `windowConfig`, so drop that hint for them.
+        // Anything outside the graph (routes, route-only components)
+        // mounts inside the entry window too: keep the hint for the
+        // entry alone.
+        all_errors.retain(|e| {
+            if e.code != "mx-window-missing" {
+                return true;
             }
-            Err(e) => graph_error = Some(e),
+            let canon =
+                std::fs::canonicalize(&e.file_path).unwrap_or_else(|_| PathBuf::from(&e.file_path));
+            canon == graph.entry
+        });
+        let mut graph_errors = morph_parser::linter::lint_graph(graph);
+        crate::lint_config::apply(&mut graph_errors, &lint_config);
+        for err in graph_errors {
+            let duplicate = all_errors.iter().any(|e| {
+                e.code == err.code
+                    && e.file_path == err.file_path
+                    && e.line == err.line
+                    && e.col == err.col
+                    && e.message == err.message
+            });
+            if !duplicate {
+                all_errors.push(err);
+            }
         }
     }
 

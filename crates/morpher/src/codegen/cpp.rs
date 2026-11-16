@@ -1355,6 +1355,11 @@ impl<'a> CppTranslator<'a> {
         let mut fn_decls: Vec<(String, String)> = Vec::new(); // (name, signature)
         for stmt in &program.body {
             if let Statement::FunctionDeclaration(f) = stmt {
+                if let Some(id) = &f.id {
+                    self.ctx
+                        .fn_signatures
+                        .insert(id.name.to_string(), Self::formal_signature(&f.params));
+                }
                 if let Some(decl) = self.fn_decl_sig(f) {
                     fn_decls.push(decl);
                 }
@@ -5532,6 +5537,12 @@ impl<'a> CppTranslator<'a> {
         self.format_params_impl(params, true)
     }
 
+    /// Record only what call-site rest packing needs. Fixed parameters keep
+    /// their C++ emission; the rest parameter always becomes one `JsArray`.
+    fn formal_signature(params: &FormalParameters<'a>) -> crate::CallableSignature {
+        crate::CallableSignature { fixed: params.items.len(), rest: params.rest.is_some() }
+    }
+
     fn format_params_no_defaults(&mut self, params: &FormalParameters<'a>) -> String {
         self.format_params_impl(params, false)
     }
@@ -5823,6 +5834,8 @@ impl<'a> CppTranslator<'a> {
             names: self.ctx.class_names.clone(),
             field_types: self.ctx.class_field_types.clone(),
             accessors: self.ctx.class_accessors.clone(),
+            constructors: self.ctx.class_constructors.clone(),
+            functions: self.ctx.fn_signatures.clone(),
         }
     }
 
@@ -5844,6 +5857,11 @@ impl<'a> CppTranslator<'a> {
                     }
                 }
                 ClassElement::MethodDefinition(m) => {
+                    if m.kind == MethodDefinitionKind::Constructor {
+                        self.ctx
+                            .class_constructors
+                            .insert(name.to_string(), Self::formal_signature(&m.value.params));
+                    }
                     if matches!(m.kind, MethodDefinitionKind::Get | MethodDefinitionKind::Set) {
                         let Some(key) = class_field_key(&m.key) else { continue };
                         let flags = accessors.entry(key).or_default();
@@ -6359,7 +6377,7 @@ impl<'a> CppTranslator<'a> {
             if param_type_str == "std::string_view" {
                 self.ctx.needed.insert("<string_view>".to_string());
             }
-            let mut decl = format!("{} p_{}", param_type_str, name);
+            let mut decl = format!("{} {}", param_type_str, name);
             if let Some(init) = &p.initializer {
                 decl.push_str(&format!(" = {}", self.emit_expression(init)));
             } else if p.optional {
@@ -6369,7 +6387,11 @@ impl<'a> CppTranslator<'a> {
         }
         if let Some(rest) = &params.rest {
             let (name, _) = self.binding_to_identifier(&rest.rest.argument);
-            parts.push(format!("auto p_{}", name));
+            // The rest parameter keeps its source name so the body can use
+            // the array directly (call sites pass one packed `JsArray`).
+            self.ctx.need("JsArray");
+            self.ctx.var_types.insert(name.clone(), "JsArray".to_string());
+            parts.push(format!("JsArray {}", name));
         }
         parts.join(", ")
     }
@@ -6423,7 +6445,7 @@ impl<'a> CppTranslator<'a> {
                     let mut init_entries: Vec<String> = Vec::new();
                     let mut initialized_fields: HashSet<String> = HashSet::new();
                     // Parameter properties initialize before the body, like
-                    // the `this.x = p_x` form they desugar to.
+                    // the `this.x = x` form they desugar to.
                     for p in &m.value.params.items {
                         if p.accessibility.is_none() && !p.readonly {
                             continue;
@@ -6432,7 +6454,7 @@ impl<'a> CppTranslator<'a> {
                         if field.starts_with("/*") || !initialized_fields.insert(field.clone()) {
                             continue;
                         }
-                        init_entries.push(format!("{field}(std::move(p_{field}))"));
+                        init_entries.push(format!("{field}(std::move({field}))"));
                     }
                     let mut remaining: Vec<&Statement<'a>> = Vec::new();
                     let mut super_seen = false;
@@ -6463,7 +6485,7 @@ impl<'a> CppTranslator<'a> {
                                                     if let Expression::Identifier(id) = e {
                                                         if param_names.contains(id.name.as_str()) {
                                                             return format!(
-                                                                "std::move(p_{})",
+                                                                "std::move({})",
                                                                 id.name
                                                             );
                                                         }
@@ -6495,7 +6517,7 @@ impl<'a> CppTranslator<'a> {
                                                     &assign.right
                                                 {
                                                     if param_names.contains(id.name.as_str()) {
-                                                        format!("p_{}", id.name)
+                                                        id.name.to_string()
                                                     } else {
                                                         self.emit_expression(&assign.right)
                                                     }
@@ -9152,22 +9174,21 @@ impl<'a> CppTranslator<'a> {
     fn emit_array_spread_args(&mut self, args: &[Argument<'a>]) -> String {
         self.ctx.need("JsArray");
         self.ctx.need("JsValue");
-        let mut lines = vec!["[&]() {".to_string(), "    JsArray __args{};".to_string()];
-        for arg in args {
-            match arg {
+        let items: Vec<String> = args
+            .iter()
+            .map(|arg| match arg {
                 Argument::SpreadElement(spread) => {
                     let source = self.emit_expression(&spread.argument);
-                    lines.push(format!("    morph::js_array_extend(__args, {source});"));
+                    format!("morph::js_spread({source})")
                 }
-                _ => {
-                    let value = self.emit_argument(arg);
-                    lines.push(format!("    __args.push(morph::js_value_from({value}));"));
-                }
-            }
-        }
-        lines.push("    return __args;".to_string());
-        lines.push("}()".to_string());
-        lines.join("\n")
+                _ => format!("morph::js_value_from({})", self.emit_argument(arg)),
+            })
+            .collect();
+        // A helper call instead of an IIFE: module-level rest packing runs
+        // at namespace scope, where a capture-default lambda is invalid.
+        // Braces make the tail a braced-init-list, which C++ evaluates left
+        // to right, preserving JS argument order inside the rest region.
+        format!("morph::js_array_pack({{{}}})", items.join(", "))
     }
 
     fn emit_array_argument(&mut self, arg: &Argument<'a>) -> Option<String> {
@@ -9411,6 +9432,17 @@ impl<'a> CppTranslator<'a> {
         } else {
             String::new()
         };
+        // Direct calls to a rest-parameter function always need call-site
+        // packing: the C++ signature takes one trailing `JsArray`, while JS
+        // callers pass any number of values. Fixed arguments stay separate
+        // and only the tail is collected, preserving evaluation order.
+        if let Expression::Identifier(id) = &call.callee
+            && let Some(sig) = self.ctx.fn_signatures.get(id.name.as_str()).cloned()
+            && sig.rest
+            && let Some(args) = self.emit_rest_arguments(&call.arguments, &sig)
+        {
+            return format!("{}{}({})", callee_str, type_args_str, args.join(", "));
+        }
         // `Promise.resolve(value)` is an already-fulfilled promise. The
         // runtime helper keeps an existing Result intact and wraps plain
         // values; pending fetch results are rejected by `morph check`.
@@ -9770,6 +9802,36 @@ impl<'a> CppTranslator<'a> {
             }
         }
         format!("{}{}({})", callee_str, type_args_str, args.join(", "))
+    }
+
+    /// Render arguments for a rest-parameter call: fixed parameters stay
+    /// ordinary arguments and the tail (plain values and spreads) becomes
+    /// one fresh `JsArray`. `None` when a spread lands in a fixed position
+    /// (the linter rejects that shape before codegen).
+    fn emit_rest_arguments(
+        &mut self,
+        args: &[Argument<'a>],
+        sig: &crate::CallableSignature,
+    ) -> Option<Vec<String>> {
+        let fixed = sig.fixed;
+        if args.len() < fixed {
+            return None;
+        }
+        let mut out = Vec::with_capacity(fixed + 1);
+        for arg in &args[..fixed] {
+            if matches!(arg, Argument::SpreadElement(_)) {
+                return None;
+            }
+            out.push(self.emit_moved_argument(arg, true));
+        }
+        let tail = &args[fixed..];
+        if tail.is_empty() {
+            self.ctx.need("JsArray");
+            out.push("JsArray{}".to_string());
+        } else {
+            out.push(self.emit_array_spread_args(tail));
+        }
+        Some(out)
     }
 
     fn emit_argument(&mut self, arg: &Argument<'a>) -> String {
@@ -10363,7 +10425,14 @@ impl<'a> CppTranslator<'a> {
 
     fn emit_new(&mut self, n: &NewExpression<'a>) -> String {
         let callee = self.emit_expression(&n.callee);
-        let args: Vec<String> = n.arguments.iter().map(|a| self.emit_argument(a)).collect();
+        let mut args: Vec<String> = n.arguments.iter().map(|a| self.emit_argument(a)).collect();
+        if let Expression::Identifier(id) = &n.callee
+            && let Some(sig) = self.ctx.class_constructors.get(id.name.as_str()).cloned()
+            && sig.rest
+            && let Some(packed) = self.emit_rest_arguments(&n.arguments, &sig)
+        {
+            args = packed;
+        }
         // `new Window(routeId, config?)` — Window handles lower to WID
         // ints; the route string resolves at codegen (manifest). Requires
         // a route argument (a zero-arg user class named Window keeps
@@ -11968,7 +12037,7 @@ mod tests {
         assert!(out.contains("static inline JsNumber total = 0;"), "{out}");
         assert!(out.contains("JsString name;"), "{out}");
         assert!(out.contains("JsNumber step;"), "{out}");
-        assert!(out.contains("JsNumber p_step = 1"), "{out}");
+        assert!(out.contains("JsNumber step = 1"), "{out}");
         assert!(out.contains("std::string __private_Counter_secret = \"s\";"), "{out}");
         assert!(out.contains("return this->__private_Counter_secret;"), "{out}");
     }

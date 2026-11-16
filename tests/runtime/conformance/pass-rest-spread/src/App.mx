@@ -1,0 +1,73 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-rest-spread", width: 800, height: 600 }
+
+// Part 5A: rest parameters lower to one JsArray; call sites pack the whole
+// tail (plain values and spreads) in source order.
+// An empty `JsArray` (slice keeps the runtime array type) so `push` and
+// `join` keep JS array semantics at module scope.
+const order = [0].slice(1)
+
+function sum(...nums: number[]) {
+  return nums.reduce((a, b) => a + b, 0)
+}
+
+function label(prefix: string, ...parts: string[]) {
+  return prefix + parts.join('')
+}
+
+function mark(value: number) {
+  order.push(value)
+  return value
+}
+
+function observe(...values: number[]) {
+  return values.join(',') + '|' + order.join(',')
+}
+
+class Bag {
+  total: number = 0
+  constructor(base: number, ...items: number[]) {
+    // Fixed rest-constructor parameters stay in scope in the body.
+    this.total = base + items.length
+  }
+}
+
+class Tally {
+  count = 0
+  constructor(...items: number[]) {
+    this.count = items.length
+  }
+}
+
+function logAll(...args: any[]) {
+  console.log("rest-handler-ref", args.length)
+}
+
+function run() {
+  console.log("rest-zero", sum())
+  console.log("rest-plain", sum(1, 2, 3))
+  console.log("rest-spread", sum(...[4, 5]))
+  console.log("rest-mixed", sum(1, ...[2, 3], 4, ...[5]))
+  console.log("rest-fixed", label('-'), label('-', 'a', 'b'))
+  console.log("ctor-zero", new Bag(10).total)
+  console.log("ctor-fixed", new Bag(10, 1, 2, 3).total)
+  console.log("ctor-spread", new Bag(20, ...[7, 8]).total)
+  console.log("ctor-rest-only", new Tally(...[1, 2, 3]).count)
+  console.log("rest-order", observe(mark(1), mark(2), ...[mark(3)]))
+}
+
+run()
+
+export default function App() {
+  const [n, setN] = morphState(0)
+  const add = () => setN(n + 1)
+  return (
+    <body>
+      <button onClick={add}>add</button>
+      <button onClick={logAll}>log</button>
+      <button onClick={() => console.log("rest-handler-arrow", sum(6, 7))}>sum</button>
+      <text>{n}</text>
+    </body>
+  )
+}

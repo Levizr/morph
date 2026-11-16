@@ -213,6 +213,15 @@ run_fail fail-number-static-value mx-js-syntax
 run_fail fail-hasown-receiver mx-js-method
 run_fail fail-array-extras-receiver mx-js-method
 run_fail fail-array-extras-arity mx-js-syntax
+run_fail fail-rest-arrow mx-js-syntax
+run_fail fail-rest-method mx-js-syntax
+run_fail fail-rest-nested mx-js-syntax
+run_fail fail-rest-pattern mx-js-syntax
+run_fail fail-rest-fixed-spread mx-js-syntax
+run_fail fail-rest-missing-fixed mx-js-syntax
+run_fail fail-rest-value mx-js-syntax
+run_fail fail-rest-jsx mx-js-syntax
+run_fail fail-rest-ctor-missing-fixed mx-js-syntax
 run_fail fail-timer-args-short mx-js-syntax
 run_fail fail-promise-race-fetch mx-js-syntax
 run_fail fail-promise-position mx-js-syntax
