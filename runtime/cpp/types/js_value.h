@@ -1,6 +1,10 @@
 #pragma once
 #include <variant>
 #include <string>
+#include <string_view>
+#include <functional>
+#include <type_traits>
+#include <cstddef>
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
@@ -1221,29 +1225,233 @@ inline bool operator>=(const JsValue& a, const JsNumber& b) { return a.is_number
 // Define MORPH_NO_FORMAT before including js_types.h to opt-out of the
 // <format> parse cost (~1.5s per TU) in hot-reload critical paths.
 
-// ── Helper: instanceof (JS semantics: prototype chain check) ──
-// Simplified: checks if RHS constructor's prototype is in LHS's prototype chain.
-// For morph's JsValue, we approximate by checking variant type or class identity.
-inline bool js_instanceof(const JsValue& obj, const JsValue& ctor) {
-    if (!ctor.is_function()) return false;
-    // For morph's native classes wrapped in JsValue, the function carries the type info
-    // This is a simplified implementation - real JS instanceof checks prototype chain
-    if (obj.is_object()) {
-        // Could check obj's constructor property vs ctor
-        return true; // placeholder
+// ── Helper: typeof ──
+// Every supported C++ representation of a JavaScript value maps to the
+// same tag JavaScript's `typeof` reports. Classes and other foreign types
+// are objects; callables are functions; `char` is a one-character string.
+namespace morph
+{
+namespace type_detail
+{
+template <typename T>
+struct is_std_function : std::false_type {};
+template <typename R, typename... Args>
+struct is_std_function<std::function<R(Args...)>> : std::true_type {};
+
+template <typename T>
+struct is_std_vector : std::false_type {};
+template <typename T, typename Alloc>
+struct is_std_vector<std::vector<T, Alloc>> : std::true_type {};
+
+template <typename T, typename = void>
+struct has_call_operator : std::false_type {};
+template <typename T>
+struct has_call_operator<T, std::void_t<decltype(&T::operator())>> : std::true_type {};
+
+template <typename T>
+inline constexpr bool is_character_v =
+    std::is_same_v<std::remove_cv_t<T>, char> ||
+    std::is_same_v<std::remove_cv_t<T>, wchar_t> ||
+    std::is_same_v<std::remove_cv_t<T>, char16_t> ||
+    std::is_same_v<std::remove_cv_t<T>, char32_t>;
+
+template <typename T>
+inline constexpr bool is_string_v =
+    is_character_v<T> ||
+    (std::is_pointer_v<T> && is_character_v<std::remove_pointer_t<T>>) ||
+    (std::is_array_v<T> && is_character_v<std::remove_extent_t<T>>);
+} // namespace type_detail
+
+inline std::string js_typeof(const JsValue& value) { return value.typeof_(); }
+inline std::string js_typeof(JsUndefined) { return "undefined"; }
+inline std::string js_typeof(JsNull) { return "object"; }
+inline std::string js_typeof(const JsBoolean&) { return "boolean"; }
+inline std::string js_typeof(bool) { return "boolean"; }
+inline std::string js_typeof(const JsNumber&) { return "number"; }
+inline std::string js_typeof(const JsString&) { return "string"; }
+inline std::string js_typeof(const JsArray&) { return "object"; }
+inline std::string js_typeof(const JsObject&) { return "object"; }
+inline std::string js_typeof(JsFunction) { return "function"; }
+inline std::string js_typeof(const JsConstructor&) { return "function"; }
+inline std::string js_typeof(const std::string&) { return "string"; }
+inline std::string js_typeof(std::string_view) { return "string"; }
+inline std::string js_typeof(const char*) { return "string"; }
+inline std::string js_typeof(std::nullptr_t) { return "object"; }
+
+template <typename T>
+inline std::string js_typeof(const T&)
+{
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (type_detail::is_string_v<U>)
+    {
+        return "string";
     }
-    if (obj.is_array() && ctor.is_function()) {
-        // Check if ctor is Array constructor
-        return true; // placeholder
+    else if constexpr (std::is_same_v<U, bool>)
+    {
+        return "boolean";
     }
-    return false;
+    else if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U>)
+    {
+        return "number";
+    }
+    else if constexpr (
+        std::is_function_v<U> || std::is_member_function_pointer_v<U> ||
+        (std::is_pointer_v<U> && std::is_function_v<std::remove_pointer_t<U>>) ||
+        type_detail::is_std_function<U>::value ||
+        type_detail::has_call_operator<U>::value)
+    {
+        return "function";
+    }
+    else
+    {
+        return "object";
+    }
+}
+} // namespace morph
+
+// ── Helper: instanceof ──
+// `instanceof` is split into two paths because Morph classes carry no RTTI:
+//
+// * builtin constructors (`Array`, `Date`, ...) compare against the C++
+//   representation or a runtime tag;
+// * user classes call a virtual token method emitted on every class, which
+//   checks the class's identity token and delegates to its base class.
+//
+// Every class-instance path is RTTI-free (`-fno-rtti` is mandatory).
+namespace morph
+{
+enum class JsBuiltinTag
+{
+    Object,
+    Array,
+    Function,
+    String,
+    Number,
+    Boolean,
+    Date,
+    RegExp,
+    Map,
+    Set,
+    URL,
+    URLSearchParams
+};
+
+inline bool js_instanceof_builtin(const JsValue& value, JsBuiltinTag tag)
+{
+    switch (tag)
+    {
+    case JsBuiltinTag::Object:
+        return value.is_object() || value.is_array() || value.is_function() ||
+               value.is_constructor();
+    case JsBuiltinTag::Array:
+        return value.is_array();
+    case JsBuiltinTag::Function:
+        return value.is_function() || value.is_constructor();
+    default:
+        // `Date`, `Map`, ... and boxed primitives are distinct native
+        // types when they exist; a `JsValue` never holds one.
+        return false;
+    }
 }
 
-namespace morph {
-    inline bool js_instanceof(const JsValue& obj, const JsValue& ctor) {
-        return ::js_instanceof(obj, ctor);
+inline bool js_instanceof_builtin(const JsUndefined&, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(const JsNull&, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(const JsBoolean&, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(const JsNumber&, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(const JsString&, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(std::nullptr_t, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(const std::string&, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(std::string_view, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(const char*, JsBuiltinTag) { return false; }
+inline bool js_instanceof_builtin(const JsArray&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Array || tag == JsBuiltinTag::Object;
+}
+inline bool js_instanceof_builtin(const JsObject&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Object;
+}
+inline bool js_instanceof_builtin(JsFunction, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Function || tag == JsBuiltinTag::Object;
+}
+inline bool js_instanceof_builtin(const JsConstructor&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Function || tag == JsBuiltinTag::Object;
+}
+
+template <typename T>
+inline bool js_instanceof_builtin(const T&, JsBuiltinTag tag)
+{
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (std::is_arithmetic_v<U> || std::is_enum_v<U>)
+    {
+        return false;
+    }
+    else if constexpr (
+        std::is_function_v<U> || std::is_member_function_pointer_v<U> ||
+        (std::is_pointer_v<U> && std::is_function_v<std::remove_pointer_t<U>>) ||
+        type_detail::is_std_function<U>::value ||
+        type_detail::has_call_operator<U>::value)
+    {
+        return tag == JsBuiltinTag::Function || tag == JsBuiltinTag::Object;
+    }
+    else if constexpr (type_detail::is_std_vector<U>::value)
+    {
+        return tag == JsBuiltinTag::Array || tag == JsBuiltinTag::Object;
+    }
+    else
+    {
+        // Class instances and other native objects are objects.
+        return tag == JsBuiltinTag::Object;
     }
 }
+
+namespace class_detail
+{
+template <typename T, typename = void>
+struct has_instanceof_impl : std::false_type {};
+template <typename T>
+struct has_instanceof_impl<
+    T,
+    std::void_t<decltype(std::declval<const T&>().__morph_instanceof_impl(
+        static_cast<const void*>(nullptr)))>> : std::true_type {};
+} // namespace class_detail
+
+template <typename T>
+inline bool js_instanceof_class(const T& value, const void* token)
+{
+    using U = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (class_detail::has_instanceof_impl<U>::value)
+    {
+        return value.__morph_instanceof_impl(token);
+    }
+    else
+    {
+        (void)value;
+        (void)token;
+        return false;
+    }
+}
+
+template <typename T>
+inline bool js_instanceof_class(const std::shared_ptr<T>& value, const void* token)
+{
+    return value ? js_instanceof_class(*value, token) : false;
+}
+
+template <typename T>
+inline bool js_instanceof_class(const std::unique_ptr<T>& value, const void* token)
+{
+    return value ? js_instanceof_class(*value, token) : false;
+}
+
+template <typename T>
+inline bool js_instanceof_class(const T* value, const void* token)
+{
+    return value ? js_instanceof_class(*value, token) : false;
+}
+} // namespace morph
 
 // ── Helper: "in" operator (JS semantics: property existence in object) ──
 inline bool js_has_property(const JsValue& obj, const JsValue& key) {

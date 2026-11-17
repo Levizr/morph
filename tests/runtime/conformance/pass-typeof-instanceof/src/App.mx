@@ -1,0 +1,108 @@
+import { morphState, useWindow } from 'morph'
+import { Dog, Animal } from './classes.ts'
+import { Creature } from './barrel.ts'
+
+export const windowConfig = { title: "pass-typeof-instanceof", width: 800, height: 600 }
+
+class Local {
+  label = "local"
+
+  selfType(): string {
+    return typeof this
+  }
+
+  static ctorType(): string {
+    return typeof this
+  }
+}
+
+class Base {
+  kind = "base"
+}
+
+class Derived extends Base {
+  extra = 1
+}
+
+// `typeof` on a polymorphic carrier uses the runtime tag; the branch body
+// still preserves JavaScript control flow.
+function classify(value: number | string): string {
+  if (typeof value === "string") {
+    return "string"
+  }
+  if (typeof value === "number") {
+    return "number"
+  }
+  return "other"
+}
+
+function windowType(w: Window): string {
+  return typeof w
+}
+
+let calls = 0
+
+function bump(): number {
+  calls += 1
+  return calls
+}
+
+function run() {
+  const num = 42
+  const text = "hello"
+  const flag = true
+  const arr = [1, 2, 3]
+  const obj = { a: 1 }
+  const fn = () => 1
+  const local = new Local()
+  const derived = new Derived()
+  const animal = new Dog()
+  const creature = new Creature()
+
+  console.log("typeof-lits", typeof 1, typeof "s", typeof true, typeof undefined, typeof null)
+  console.log("typeof-vars", typeof num, typeof text, typeof flag, typeof arr, typeof obj, typeof fn)
+  console.log("typeof-ctors", typeof Array, typeof Map, typeof Object, typeof Local)
+  console.log("typeof-instances", typeof local, typeof derived, typeof animal, typeof creature)
+  console.log("typeof-special", typeof NaN, typeof Infinity, local.selfType(), Local.ctorType())
+
+  console.log("instanceof-builtins", arr instanceof Array, arr instanceof Object, obj instanceof Object, fn instanceof Function)
+  console.log("instanceof-misses", obj instanceof Array, num instanceof Object, text instanceof String)
+  console.log("instanceof-classes", local instanceof Local, derived instanceof Derived, derived instanceof Base, animal instanceof Dog)
+  console.log("instanceof-imports", animal instanceof Animal, creature instanceof Dog, creature instanceof Animal)
+  console.log("instanceof-misses-classes", derived instanceof Local, animal instanceof Local)
+
+  console.log("narrow-typeof", classify("x"), classify(1), classify(true))
+  if (typeof text === "string") {
+    console.log("narrow-true", "string")
+  }
+  if (typeof num === "string") {
+    console.log("narrow-wrong")
+  } else {
+    console.log("narrow-false", "number")
+  }
+  if (animal instanceof Dog) {
+    console.log("narrow-instanceof", animal.speak())
+  }
+
+  console.log("typeof-effect", typeof bump(), calls)
+}
+
+run()
+
+export default function App() {
+  const [n, setN] = morphState(0)
+  const win = useWindow()
+  const add = () => setN(n + 1)
+  return (
+    <body>
+      <button onClick={add}>add</button>
+      <button onClick={() => console.log("handler-typeof", typeof n, windowType(useWindow()), typeof setN)}>
+        log
+      </button>
+      <button onClick={() => console.log("handler-instanceof", n instanceof Number, windowType(useWindow()))}>
+        check
+      </button>
+      <text>{n} {typeof n} {typeof Local}</text>
+    </body>
+  )
+}

@@ -266,17 +266,21 @@ def test_typeof_has_space(tmp_path: Path):
 
 def test_instanceof_lowered(tmp_path: Path):
     """BUG-10 `x instanceof Foo` emitted verbatim; `instanceof` is not C++."""
-    # Just verify the operator is lowered to helper call (don't require full compile
-    # since constructor handling is a separate issue)
     cpp = translate_source(
-        "function f(x: any, ctor: any): boolean { return x instanceof ctor; }\n",
+        "class Base { kind = 'base'; }\n"
+        "class Item extends Base { value = 1; }\n"
+        "const item = new Item();\n"
+        "console.log(item instanceof Base, item instanceof Item);\n",
         tmp_path,
         "op_instanceof",
     )
-    # Should use the helper, not raw `instanceof`
-    assert "morph::js_instanceof" in cpp, f"js_instanceof helper not used:\n{cpp}"
-    # Should NOT have raw `instanceof` operator in the body
+    # Should use the class-identity helper, not raw `instanceof`.
+    assert "morph::js_instanceof_class" in cpp, f"js_instanceof helper not used:\n{cpp}"
+    assert "morph::js_constructor_token<Base>()" in cpp, f"class token missing:\n{cpp}"
+    # Should NOT have raw `instanceof` operator in the body.
     assert " instanceof " not in cpp, f"raw instanceof operator leaked:\n{cpp}"
+    ok, err = compiles(cpp, tmp_path, "op_instanceof")
+    assert ok, f"generated C++ does not compile:\n{err}\n{cpp}"
 
 
 def test_in_operator_lowered(tmp_path: Path):

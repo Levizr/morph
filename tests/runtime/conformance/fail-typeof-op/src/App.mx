@@ -1,7 +1,19 @@
 export const windowConfig = { title: "fail-typeof-op", width: 800, height: 600 }
 
+// `typeof` needs a runtime value. Interfaces and enums have no value
+// representation in Morph, so the checker must reject these operands.
+interface Shape {
+  x: number
+}
+
+enum Kind {
+  A,
+  B,
+}
+
 export default function App() {
-  const v = typeof 1;
+  const shape = typeof Shape
+  const kind = typeof Kind
   return (
     <body>
       <div>ok</div>

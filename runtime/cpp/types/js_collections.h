@@ -326,4 +326,13 @@ public:
 private:
     std::shared_ptr<std::vector<JsValue>> m_values;
 };
+inline bool js_instanceof_builtin(const Map&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Object || tag == JsBuiltinTag::Map;
+}
+
+inline bool js_instanceof_builtin(const Set&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Object || tag == JsBuiltinTag::Set;
+}
 } // namespace morph

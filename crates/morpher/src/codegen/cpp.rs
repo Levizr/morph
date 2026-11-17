@@ -3303,6 +3303,10 @@ impl<'a> CppTranslator<'a> {
             Expression::AwaitExpression(a) if Self::is_sync_response_body_call(&a.argument) => {
                 self.infer_type_from_init(&a.argument)
             }
+            // `typeof` always yields the tag string.
+            Expression::UnaryExpression(u) if u.operator.as_str() == "typeof" => {
+                Some("std::string".to_string())
+            }
             Expression::StringLiteral(_) => Some("std::string".to_string()),
             Expression::TemplateLiteral(_) => Some("std::string".to_string()),
             Expression::RegExpLiteral(_) => Some("morph::RegExp".to_string()),
@@ -6153,7 +6157,7 @@ impl<'a> CppTranslator<'a> {
             let expr = &heritage.expression;
             if let Expression::Identifier(id) = expr {
                 if self.ctx.class_names.contains(id.name.as_str()) {
-                    bases.push(format!("public {}", id.name));
+                    bases.push(format!("public {}", self.class_cpp_name(id.name.as_str())));
                 } else {
                     unknown_bases.push(id.name.to_string());
                 }
@@ -6164,7 +6168,7 @@ impl<'a> CppTranslator<'a> {
         for imp in &class.implements {
             let base = ts_type_name_to_string(&imp.expression);
             if self.ctx.class_names.contains(base.as_str()) {
-                bases.push(format!("public {}", base));
+                bases.push(format!("public {}", self.class_cpp_name(base.as_str())));
             } else {
                 unknown_bases.push(base);
             }
@@ -6341,6 +6345,39 @@ impl<'a> CppTranslator<'a> {
                 }
             }
         }
+        // RTTI-free class identity for `instanceof`. Every emitted class
+        // answers for its own token and delegates to its base class, so a
+        // derived instance matches both the derived and base names.
+        let token_base = class.heritage.as_ref().and_then(|heritage| {
+            if let Expression::Identifier(id) = &heritage.expression
+                && self.ctx.class_names.contains(id.name.as_str())
+            {
+                return Some(id.name.to_string());
+            }
+            None
+        });
+        self.ctx.need("JsConstructor");
+        lines.push(format!("{}public:", INDENT));
+        lines.push(format!("{}virtual ~{}() = default;", INDENT, name));
+        lines.push(format!(
+            "{}virtual bool __morph_instanceof_impl(const void* __morph_token) const {{",
+            INDENT
+        ));
+        let base_check = token_base
+            .map(|base| {
+                format!(
+                    " || {}::__morph_instanceof_impl(__morph_token)",
+                    self.class_cpp_name(&base)
+                )
+            })
+            .unwrap_or_default();
+        lines.push(format!(
+            "{}    return __morph_token == morph::js_constructor_token<{}>(){};",
+            INDENT,
+            self.class_cpp_name(&name),
+            base_check
+        ));
+        lines.push(format!("{}}}", INDENT));
         lines.push("};".to_string());
         self.ctx.class_name = old_class;
         self.ctx.super_class_name = old_super;
@@ -6900,6 +6937,9 @@ impl<'a> CppTranslator<'a> {
                 )
             }
             Expression::UnaryExpression(u) => {
+                if u.operator.as_str() == "typeof" {
+                    return self.emit_typeof(&u.argument);
+                }
                 if u.operator.as_str() == "!" {
                     let argument_class = self.operand_class_of(&u.argument);
                     let argument = self.emit_expression(&u.argument);
@@ -8047,6 +8087,243 @@ impl<'a> CppTranslator<'a> {
         }
     }
 
+    /// JavaScript `typeof` tags for statically-typed C++ values. `None`
+    /// means the runtime `JsValue` carried by the expression decides.
+    fn typeof_tag_for_cpp_type(&self, cpp_type: &str) -> Option<&'static str> {
+        let mut ty = cpp_type.trim();
+        if let Some(rest) = ty.strip_prefix("const ") {
+            ty = rest.trim();
+        }
+        if let Some(rest) = ty.strip_suffix('&') {
+            ty = rest.trim();
+        }
+        if ty.starts_with("std::shared_ptr<") || ty.starts_with("std::unique_ptr<") {
+            return Some("object");
+        }
+        if ty.starts_with("std::vector<") || ty.starts_with("std::array<") {
+            return Some("object");
+        }
+        if ty.starts_with("std::function<") {
+            return Some("function");
+        }
+        if ty.contains("(*)") {
+            return Some("function");
+        }
+        match ty {
+            "void" | "JsUndefined" => Some("undefined"),
+            "JsNull" => Some("object"),
+            "bool" | "JsBoolean" => Some("boolean"),
+            "JsNumber" | "int" | "int8_t" | "int16_t" | "int32_t" | "int64_t" | "uint8_t"
+            | "uint16_t" | "uint32_t" | "uint64_t" | "size_t" | "float" | "double" => {
+                Some("number")
+            }
+            "char" | "JsString" | "std::string" | "std::string_view" => Some("string"),
+            "JsArray"
+            | "JsObject"
+            | "morph::Task"
+            | "WID"
+            | "JsWindowHandle"
+            | "morph::Date"
+            | "morph::RegExp"
+            | "morph::Map"
+            | "morph::Set"
+            | "morph::URL"
+            | "morph::URLSearchParams" => Some("object"),
+            "JsFunction" | "JsConstructor" => Some("function"),
+            _ if self.ctx.class_names.contains(ty) => Some("object"),
+            _ if self.ctx.interface_props.contains_key(ty) => Some("object"),
+            _ => None,
+        }
+    }
+
+    /// Statically known `typeof` result for an identifier. Classes and
+    /// builtin constructors are functions even though they have no C++
+    /// value representation in Morph; `console` is an object.
+    fn typeof_static_identifier(&self, name: &str) -> Option<&'static str> {
+        // Local/imported classes are constructors even though snippets map
+        // their names through `state_vars`, so check identity first.
+        if self.ctx.class_names.contains(name) {
+            return Some("function");
+        }
+        if let Some(mapped) = self.ctx.state_vars.get(name) {
+            // State setters are callable; state getters keep their runtime
+            // value so `typeof` reflects the actual stored value.
+            if mapped.ends_with(".set") {
+                return Some("function");
+            }
+            return None;
+        }
+        if self.ctx.enums.contains_key(name) {
+            // Enums inline to their member values; the enum object itself
+            // does not exist. The linter rejects this operand.
+            return None;
+        }
+        if let Some(ty) = self.ctx.var_types.get(name) {
+            return self.typeof_tag_for_cpp_type(ty);
+        }
+        if self.ctx.fn_signatures.contains_key(name)
+            || self.ctx.fn_return_types.contains_key(name)
+            || self.ctx.async_fns.contains(name)
+        {
+            return Some("function");
+        }
+        match name {
+            "undefined" => Some("undefined"),
+            "NaN" | "Infinity" => Some("number"),
+            "console" => Some("object"),
+            "Object" | "Array" | "Function" | "String" | "Number" | "Boolean" | "Date"
+            | "RegExp" | "Map" | "Set" | "URL" | "URLSearchParams" | "Promise" | "Error"
+            | "fetch" | "setTimeout" | "setInterval" | "clearTimeout" | "clearInterval"
+            | "parseInt" | "parseFloat" => Some("function"),
+            _ => None,
+        }
+    }
+
+    /// Statically known `typeof` result for side-effect-free leaves.
+    /// Compound expressions fall back to the runtime so evaluation order
+    /// and side effects are preserved.
+    fn static_typeof(&self, expr: &Expression<'a>) -> Option<&'static str> {
+        match expr {
+            Expression::StringLiteral(_) => Some("string"),
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() => Some("string"),
+            Expression::NumericLiteral(_) => Some("number"),
+            Expression::BigIntLiteral(_) => Some("bigint"),
+            Expression::BooleanLiteral(_) => Some("boolean"),
+            Expression::NullLiteral(_) => Some("object"),
+            Expression::RegExpLiteral(_) => Some("object"),
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
+                Some("function")
+            }
+            Expression::ThisExpression(_) if self.ctx.fn_expr_depth == 0 => {
+                Some(if self.ctx.in_static_method { "function" } else { "object" })
+            }
+            Expression::Identifier(id) => self.typeof_static_identifier(id.name.as_str()),
+            Expression::UnaryExpression(u) => match u.operator.as_str() {
+                "!" => Some("boolean"),
+                "typeof" => Some("string"),
+                "+" | "-" | "~" => Some("number"),
+                "void" => Some("undefined"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn emit_typeof(&mut self, argument: &Expression<'a>) -> String {
+        let argument = unwrap_syntax_expr(argument);
+        if let Some(tag) = self.static_typeof(argument) {
+            return cpp_string_literal(tag);
+        }
+        // A `typeof` operand that is not representable as a C++ value is a
+        // checker error; keep the fallback loud instead of dropping the
+        // operand silently.
+        let emitted = self.emit_expression(argument);
+        self.ctx.need("JsValue");
+        format!("morph::js_typeof({})", emitted)
+    }
+
+    /// True when a bare builtin name is the runtime global rather than a
+    /// user binding with the same name.
+    fn builtin_name_unshadowed(&self, name: &str) -> bool {
+        !self.ctx.class_names.contains(name)
+            && !self.ctx.var_types.contains_key(name)
+            && !self.ctx.fn_signatures.contains_key(name)
+            && !self.ctx.fn_return_types.contains_key(name)
+            && !self.ctx.enums.contains_key(name)
+            && !self.ctx.template_params.contains(name)
+    }
+
+    fn builtin_instanceof_tag(name: &str) -> Option<&'static str> {
+        match name {
+            "Object" => Some("Object"),
+            "Array" => Some("Array"),
+            "Function" => Some("Function"),
+            "String" => Some("String"),
+            "Number" => Some("Number"),
+            "Boolean" => Some("Boolean"),
+            "Date" => Some("Date"),
+            "RegExp" => Some("RegExp"),
+            "Map" => Some("Map"),
+            "Set" => Some("Set"),
+            "URL" => Some("URL"),
+            "URLSearchParams" => Some("URLSearchParams"),
+            _ => None,
+        }
+    }
+
+    /// `instanceof` left-hand sides that are not C++ values: class and
+    /// builtin constructors (functions in JS) and `this` in a static
+    /// method. Returns the JavaScript result directly.
+    fn instanceof_non_value_lhs(&self, left: &Expression<'a>, right_name: &str) -> Option<bool> {
+        let left = unwrap_syntax_expr(left);
+        let is_constructor = match left {
+            Expression::Identifier(id) => {
+                let name = id.name.as_str();
+                if self.ctx.class_names.contains(name) {
+                    true
+                } else {
+                    Self::builtin_instanceof_tag(name).is_some()
+                        && self.builtin_name_unshadowed(name)
+                }
+            }
+            Expression::ThisExpression(_) => {
+                self.ctx.in_static_method && self.ctx.fn_expr_depth == 0
+            }
+            _ => false,
+        };
+        if is_constructor {
+            return Some(matches!(right_name, "Object" | "Function"));
+        }
+        if let Expression::Identifier(id) = left
+            && id.name.as_str() == "console"
+            && self.builtin_name_unshadowed("console")
+        {
+            return Some(right_name == "Object");
+        }
+        None
+    }
+
+    fn emit_instanceof(&mut self, b: &BinaryExpression<'a>) -> String {
+        let right = unwrap_syntax_expr(&b.right);
+        let Expression::Identifier(id) = right else {
+            // The linter rejects non-identifier constructors. Evaluate both
+            // sides (JS order) and fail the compile loudly.
+            let left = self.emit_expression(&b.left);
+            let _ = self.emit_expression(right);
+            self.ctx.need("JsValue");
+            return format!(
+                "morph::js_instanceof_class({}, static_cast<const void*>(nullptr))",
+                left
+            );
+        };
+        let right_name = id.name.as_str();
+
+        if let Some(result) = self.instanceof_non_value_lhs(&b.left, right_name) {
+            return result.to_string();
+        }
+        if self.window_handle_expr(&b.left).is_some() {
+            // Window handles are JS objects, not primitives.
+            return (right_name == "Object").to_string();
+        }
+
+        let left = self.emit_expression(&b.left);
+        if let Some(tag) = Self::builtin_instanceof_tag(right_name)
+            && self.builtin_name_unshadowed(right_name)
+        {
+            self.ctx.need("JsValue");
+            return format!("morph::js_instanceof_builtin({}, morph::JsBuiltinTag::{})", left, tag);
+        }
+        // User class (local or imported). Class identity is RTTI-free: the
+        // virtual token method walks the actual base chain.
+        self.ctx.need("JsValue");
+        self.ctx.need("JsConstructor");
+        format!(
+            "morph::js_instanceof_class({}, morph::js_constructor_token<{}>())",
+            left,
+            self.class_cpp_name(right_name)
+        )
+    }
+
     fn emit_binary(&mut self, b: &BinaryExpression<'a>) -> String {
         let op = b.operator.as_str();
 
@@ -8060,10 +8337,7 @@ impl<'a> CppTranslator<'a> {
 
         // Handle special operators that don't want conversion
         if op == "instanceof" {
-            let left = self.emit_expression(&b.left);
-            let right = self.emit_expression(&b.right);
-            self.ctx.need("JsValue");
-            return format!("morph::js_instanceof({}, {})", left, right);
+            return self.emit_instanceof(b);
         }
         if op == "in" {
             let left = self.emit_expression(&b.left);
@@ -12451,5 +12725,74 @@ mod tests {
         assert!(!out.contains("morph::Date"), "{out}");
         assert!(out.contains("morph::js_new<Date>(\"Date\")"), "{out}");
         assert!(out.contains("d->value"), "{out}");
+    }
+
+    #[test]
+    fn typeof_classifies_static_leaves_and_preserves_effects() {
+        let out = translate_stmts(
+            "class Local {\n\
+               label = \"local\"\n\
+               selfType(): string { return typeof this }\n\
+               static ctorType(): string { return typeof this }\n\
+             }\n\
+             function bump(): number { return 1 }\n\
+             function run() {\n\
+               const n = 1\n\
+               const s = \"a\"\n\
+               const f = () => 1\n\
+               console.log(typeof n, typeof s, typeof f, typeof undefined, typeof null)\n\
+               console.log(typeof Local, typeof Array, typeof bump(), typeof this)\n\
+             }",
+        );
+        assert!(
+            out.contains("\"number\", \"string\", morph::js_typeof(f), \"undefined\", \"object\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"function\", \"function\", morph::js_typeof(bump()), \"object\""),
+            "{out}"
+        );
+        // `typeof this` is static in both method positions: an instance is
+        // an object, a static receiver is the constructor function.
+        assert!(out.contains("return \"object\";"), "{out}");
+        assert!(out.contains("return \"function\";"), "{out}");
+    }
+
+    #[test]
+    fn instanceof_uses_class_tokens_and_builtin_tags() {
+        let out = translate_stmts(
+            "class Base { kind = \"base\" }\n\
+             class Derived extends Base { extra = 1 }\n\
+             const d = new Derived()\n\
+             console.log(d instanceof Derived, d instanceof Base)\n\
+             console.log(d instanceof Array, d instanceof Object, d instanceof Date)",
+        );
+        assert!(out.contains("virtual ~Derived() = default;"), "{out}");
+        assert!(
+            out.contains(
+                "return __morph_token == morph::js_constructor_token<Derived>() || Base::__morph_instanceof_impl(__morph_token);"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("morph::js_instanceof_class(d, morph::js_constructor_token<Derived>())"),
+            "{out}"
+        );
+        assert!(
+            out.contains("morph::js_instanceof_class(d, morph::js_constructor_token<Base>())"),
+            "{out}"
+        );
+        assert!(
+            out.contains("morph::js_instanceof_builtin(d, morph::JsBuiltinTag::Array)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("morph::js_instanceof_builtin(d, morph::JsBuiltinTag::Object)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("morph::js_instanceof_builtin(d, morph::JsBuiltinTag::Date)"),
+            "{out}"
+        );
     }
 }

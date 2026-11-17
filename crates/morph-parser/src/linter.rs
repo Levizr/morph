@@ -47,6 +47,15 @@ const NATIVE_GLOBALS: &[&str] = &[
     "Date",
     "URL",
     "URLSearchParams",
+    "Object",
+    "Array",
+    "Function",
+    "String",
+    "Number",
+    "Boolean",
+    "RegExp",
+    "Map",
+    "Set",
 ];
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
@@ -517,6 +526,45 @@ impl<'a> Visit<'a> for JsMemberVisitor {
 }
 
 fn check_js_members(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+    // Bare builtin roots that are direct `typeof` operands or `instanceof`
+    // right-hand sides are owned by `check_js_operators` (which knows the
+    // supported set) instead of the generic unsupported-member rule.
+    struct OperatorBareVisitor {
+        spans: HashSet<u32>,
+    }
+    impl<'a> Visit<'a> for OperatorBareVisitor {
+        fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
+            if e.operator == UnaryOperator::Typeof {
+                if let Some(id) = direct_identifier(&e.argument) {
+                    self.spans.insert(id.span.start);
+                }
+            }
+            oxc_ast_visit::walk::walk_unary_expression(self, e);
+        }
+        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+            if e.operator == BinaryOperator::Instanceof {
+                if let Some(id) = direct_identifier(&e.right) {
+                    self.spans.insert(id.span.start);
+                }
+            }
+            oxc_ast_visit::walk::walk_binary_expression(self, e);
+        }
+    }
+    fn direct_identifier<'a, 'b>(expr: &'b Expression<'a>) -> Option<&'b IdentifierReference<'a>> {
+        match expr {
+            Expression::Identifier(id) => Some(id),
+            Expression::ParenthesizedExpression(p) => direct_identifier(&p.expression),
+            Expression::TSAsExpression(a) => direct_identifier(&a.expression),
+            Expression::TSSatisfiesExpression(s) => direct_identifier(&s.expression),
+            Expression::TSNonNullExpression(n) => direct_identifier(&n.expression),
+            Expression::TSTypeAssertion(t) => direct_identifier(&t.expression),
+            Expression::TSInstantiationExpression(i) => direct_identifier(&i.expression),
+            _ => None,
+        }
+    }
+    let mut operator_bare = OperatorBareVisitor { spans: HashSet::new() };
+    operator_bare.visit_program(program);
+
     let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
     let scoping = semantic.scoping();
     let mut unresolved = HashSet::new();
@@ -594,6 +642,9 @@ fn check_js_members(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
             {
                 continue;
             }
+            if operator_bare.spans.contains(&span.start) {
+                continue;
+            }
             if skip.intrinsics.contains(&span.start) {
                 continue;
             }
@@ -624,79 +675,242 @@ fn check_js_members(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
     out
 }
 
-/// `mx-js-op`: operators the C++ translator cannot emit. Each one below
-/// was verified to produce uncompilable C++ (comment stubs like `/* >>> */`
-/// or verbatim `typeof`/`delete`). `in` lowers to `js_has_property` and
-/// stays allowed; `instanceof` has no valid right-hand side today (builtin
-/// ctors don't exist, user classes aren't `JsValue`s) so it is denied too.
-/// `**`/`**=` and the logical assignments lower through runtime helpers.
-fn check_js_operators(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
-    struct Visitor<'a> {
-        // (span start, operator text, hint)
-        out: Vec<(u32, &'a str, &'static str)>,
+/// `mx-js-op`: operators the C++ translator cannot emit. `>>>`/`>>>=` and
+/// `void`/`delete` have no C++ counterpart. `typeof` and `instanceof` are
+/// lowered (runtime tags/class tokens), but operands that cannot be
+/// represented — type-only bindings, enums, namespaces, unsupported
+/// constructors, non-identifier right-hand sides — are rejected here.
+/// `in` lowers to `js_has_property` and stays allowed. `**`/`**=` and the
+/// logical assignments lower through runtime helpers.
+/// Builtin constructors that `instanceof` can compare against.
+const INSTANCEOF_BUILTINS: &[&str] = &[
+    "Object",
+    "Array",
+    "Function",
+    "String",
+    "Number",
+    "Boolean",
+    "Date",
+    "RegExp",
+    "Map",
+    "Set",
+    "URL",
+    "URLSearchParams",
+];
+
+/// Globals whose `typeof` tag is statically known and representable.
+const TYPEOF_SUPPORTED_GLOBALS: &[&str] = &[
+    "undefined",
+    "NaN",
+    "Infinity",
+    "console",
+    "Object",
+    "Array",
+    "Function",
+    "String",
+    "Number",
+    "Boolean",
+    "Date",
+    "RegExp",
+    "Map",
+    "Set",
+    "URL",
+    "URLSearchParams",
+    "Promise",
+    "Error",
+    "fetch",
+    "setTimeout",
+    "setInterval",
+    "clearTimeout",
+    "clearInterval",
+    "parseInt",
+    "parseFloat",
+];
+
+fn check_js_operators(
+    program: &Program,
+    file_path: &str,
+    offsets: &[usize],
+    imported_classes: &HashSet<String>,
+) -> Vec<LintError> {
+    fn strip<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
+        match expr {
+            Expression::ParenthesizedExpression(p) => strip(&p.expression),
+            Expression::TSAsExpression(a) => strip(&a.expression),
+            Expression::TSSatisfiesExpression(s) => strip(&s.expression),
+            Expression::TSNonNullExpression(n) => strip(&n.expression),
+            Expression::TSTypeAssertion(t) => strip(&t.expression),
+            Expression::TSInstantiationExpression(i) => strip(&i.expression),
+            _ => expr,
+        }
     }
-    impl<'a> Visit<'a> for Visitor<'a> {
-        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
-            let denied = match e.operator {
-                BinaryOperator::ShiftRightZeroFill => {
-                    Some((">>>", "Use `>>` for non-negative values, or a `.cpp` helper"))
+    fn symbol_of(scoping: &Scoping, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        id.reference_id.get().and_then(|reference| scoping.get_reference(reference).symbol_id())
+    }
+
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+
+    struct Visitor<'s> {
+        scoping: &'s Scoping,
+        imported_classes: &'s HashSet<String>,
+        // (span start, message, hint)
+        out: Vec<(u32, String, String)>,
+    }
+    impl<'a> Visitor<'_> {
+        fn push(&mut self, start: u32, message: impl Into<String>, hint: impl Into<String>) {
+            self.out.push((start, message.into(), hint.into()));
+        }
+
+        fn check_instanceof_rhs(&mut self, id: &IdentifierReference<'a>, start: u32) {
+            let name = id.name.as_str();
+            let Some(symbol) = symbol_of(self.scoping, id) else {
+                if !INSTANCEOF_BUILTINS.contains(&name) {
+                    self.push(
+                        start,
+                        format!("`instanceof {name}` has no runtime counterpart"),
+                        "Right-hand side must be a class name or one of: Object, Array, Function, String, Number, Boolean, Date, RegExp, Map, Set, URL, URLSearchParams",
+                    );
                 }
-                BinaryOperator::Instanceof => Some((
-                    "instanceof",
-                    "Morph has no runtime type hierarchy — compare against a discriminant field instead",
-                )),
-                _ => None,
+                return;
             };
-            if let Some((op, hint)) = denied {
-                self.out.push((e.span.start, op, hint));
+            let flags = self.scoping.symbol_flags(symbol);
+            if flags.is_class() && !flags.contains(SymbolFlags::TypeImport) {
+                return;
+            }
+            if flags.contains(SymbolFlags::Import) && self.imported_classes.contains(name) {
+                return;
+            }
+            let what = if flags.contains(SymbolFlags::Interface) {
+                "an interface"
+            } else if flags.intersects(SymbolFlags::RegularEnum | SymbolFlags::ConstEnum) {
+                "an enum"
+            } else if flags.contains(SymbolFlags::TypeAlias) {
+                "a type alias"
+            } else if flags.intersects(SymbolFlags::TypeImport | SymbolFlags::TypeParameter) {
+                "a type-only binding"
+            } else if flags.intersects(SymbolFlags::NamespaceModule | SymbolFlags::ValueModule) {
+                "a namespace"
+            } else {
+                "a value binding"
+            };
+            self.push(
+                start,
+                format!("`instanceof {name}` is not supported: `{name}` is {what}"),
+                "Use a class declared or imported in this module, or a supported builtin constructor",
+            );
+        }
+
+        fn check_typeof_operand(&mut self, operand: &Expression<'a>, start: u32) {
+            let operand = strip(operand);
+            let Expression::Identifier(id) = operand else {
+                return;
+            };
+            let name = id.name.as_str();
+            if let Some(symbol) = symbol_of(self.scoping, id) {
+                let flags = self.scoping.symbol_flags(symbol);
+                if flags.intersects(
+                    SymbolFlags::Interface | SymbolFlags::TypeAlias | SymbolFlags::TypeParameter,
+                ) || flags.intersects(SymbolFlags::RegularEnum | SymbolFlags::ConstEnum)
+                {
+                    self.push(
+                        start,
+                        format!("`typeof {name}` cannot be emitted: `{name}` is a type, not a value"),
+                        "Enums inline to their member values and interfaces/types have no runtime object",
+                    );
+                } else if flags.contains(SymbolFlags::TypeImport) {
+                    self.push(
+                        start,
+                        format!(
+                            "`typeof {name}` cannot be emitted: `{name}` is a type-only import"
+                        ),
+                        "Import the value normally, or remove the `type` modifier",
+                    );
+                } else if flags.intersects(SymbolFlags::NamespaceModule | SymbolFlags::ValueModule)
+                    && !flags.intersects(SymbolFlags::Class | SymbolFlags::Function)
+                {
+                    self.push(
+                        start,
+                        format!("`typeof {name}` cannot be emitted: `{name}` is a namespace"),
+                        "Reference a concrete exported value instead",
+                    );
+                }
+                return;
+            }
+            if TYPEOF_SUPPORTED_GLOBALS.contains(&name) {
+                return;
+            }
+            if UNSUPPORTED_JS_ROOTS.contains(&name) {
+                self.push(
+                    start,
+                    format!("`typeof {name}` is not supported: `{name}` has no native counterpart"),
+                    "Use variables, classes, functions, or the supported runtime globals",
+                );
+            }
+        }
+    }
+    impl<'a> Visit<'a> for Visitor<'_> {
+        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+            if e.operator == BinaryOperator::ShiftRightZeroFill {
+                self.push(
+                    e.span.start,
+                    "Operator `>>>` cannot be emitted to C++",
+                    "Use `>>` for non-negative values, or a `.cpp` helper",
+                );
+            }
+            if e.operator == BinaryOperator::Instanceof {
+                let right = strip(&e.right);
+                match right {
+                    Expression::Identifier(id) => self.check_instanceof_rhs(id, e.span.start),
+                    _ => self.push(
+                        e.span.start,
+                        "`instanceof` requires a class identifier on the right-hand side",
+                        "Use `value instanceof SomeClass` or a supported builtin constructor",
+                    ),
+                }
             }
             oxc_ast_visit::walk::walk_binary_expression(self, e);
         }
         fn visit_assignment_expression(&mut self, e: &AssignmentExpression<'a>) {
-            let denied = match e.operator {
-                AssignmentOperator::ShiftRightZeroFill => Some((
-                    ">>>=",
+            if e.operator == AssignmentOperator::ShiftRightZeroFill {
+                self.push(
+                    e.span.start,
+                    "Operator `>>>=` cannot be emitted to C++",
                     "Unsigned shift-assign has no counterpart — use `>>=` for non-negative values",
-                )),
-                _ => None,
-            };
-            if let Some((op, hint)) = denied {
-                self.out.push((e.span.start, op, hint));
+                );
             }
             oxc_ast_visit::walk::walk_assignment_expression(self, e);
         }
         fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
-            let denied = match e.operator {
-                UnaryOperator::Typeof => Some((
-                    "typeof",
-                    "Morph is statically typed — branch on the declared type instead",
-                )),
-                UnaryOperator::Void => {
-                    Some(("void", "Drop `void` — the bare expression evaluates the same"))
-                }
-                UnaryOperator::Delete => {
-                    Some(("delete", "Assign `undefined` instead of deleting the property"))
-                }
-                _ => None,
-            };
-            if let Some((op, hint)) = denied {
-                self.out.push((e.span.start, op, hint));
+            match e.operator {
+                UnaryOperator::Typeof => self.check_typeof_operand(&e.argument, e.span.start),
+                UnaryOperator::Void => self.push(
+                    e.span.start,
+                    "Operator `void` cannot be emitted to C++",
+                    "Drop `void` — the bare expression evaluates the same",
+                ),
+                UnaryOperator::Delete => self.push(
+                    e.span.start,
+                    "Operator `delete` cannot be emitted to C++",
+                    "Assign `undefined` instead of deleting the property",
+                ),
+                _ => {}
             }
             oxc_ast_visit::walk::walk_unary_expression(self, e);
         }
     }
-    let mut visitor = Visitor { out: Vec::new() };
+    let mut visitor = Visitor { scoping, imported_classes, out: Vec::new() };
     visitor.visit_program(program);
     visitor
         .out
         .iter()
-        .map(|(start, op, hint)| {
+        .map(|(start, message, hint)| {
             let (line, col) = offset_to_line_col_fast(offsets, *start);
             LintError {
                 severity: "error".into(),
                 code: "mx-js-op".into(),
-                message: format!("Operator `{op}` cannot be emitted to C++"),
-                suggestion: Some((*hint).into()),
+                message: message.clone(),
+                suggestion: Some(hint.clone()),
                 file_path: file_path.into(),
                 line,
                 col,
@@ -2332,6 +2546,62 @@ pub fn enum_exports_fingerprint(enums: &HashMap<String, MxEnum>) -> String {
             }
         }
         out.push(';');
+    }
+    out
+}
+
+/// Class exports visible to one module by their local import names.
+/// `instanceof` needs this because imported bindings carry only a symbol
+/// flag, not the target module's declaration kind.
+#[derive(Debug, Clone, Default)]
+pub struct ImportedClassExports {
+    pub classes: HashSet<String>,
+}
+
+impl ImportedClassExports {
+    pub fn is_empty(&self) -> bool {
+        self.classes.is_empty()
+    }
+
+    /// Deterministic digest for the lint cache: whether an imported name is
+    /// a class changes whether `instanceof` is accepted.
+    pub fn fingerprint(&self) -> String {
+        let mut names: Vec<&str> = self.classes.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.join(",")
+    }
+}
+
+/// Resolve the class exports of every module imported by `module`.
+pub fn imported_class_exports(
+    graph: &crate::resolve::ModuleGraph,
+    module: &std::path::Path,
+) -> ImportedClassExports {
+    let module = std::fs::canonicalize(module).unwrap_or_else(|_| module.to_path_buf());
+    let Some(resolved) = graph.get(&module) else {
+        return ImportedClassExports::default();
+    };
+    let mut out = ImportedClassExports::default();
+    for imp in &resolved.source.imports {
+        if !imp.kind.is_module_source() {
+            continue;
+        }
+        let MxImportKind::Component { path, default, specifiers, .. } = &imp.kind else {
+            continue;
+        };
+        let Some((_, target)) = resolved.module_imports.iter().find(|(p, _)| p == path) else {
+            continue;
+        };
+        if let Some(local) = default {
+            if crate::resolve_class_export(graph, target, "default") {
+                out.classes.insert(local.clone());
+            }
+        }
+        for (local, imported) in specifiers {
+            if crate::resolve_class_export(graph, target, imported) {
+                out.classes.insert(local.clone());
+            }
+        }
     }
     out
 }
@@ -6043,34 +6313,36 @@ fn check_regexp_usage(
         }
 
         fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
-            let left_exec = self.is_exec_result(&e.left);
-            let right_exec = self.is_exec_result(&e.right);
-            if left_exec || right_exec {
-                let null_check = e.operator.is_equality()
-                    && ((left_exec && null_literal(&e.right))
-                        || (right_exec && null_literal(&e.left)));
-                if !null_check {
+            if e.operator != BinaryOperator::Instanceof {
+                let left_exec = self.is_exec_result(&e.left);
+                let right_exec = self.is_exec_result(&e.right);
+                if left_exec || right_exec {
+                    let null_check = e.operator.is_equality()
+                        && ((left_exec && null_literal(&e.right))
+                            || (right_exec && null_literal(&e.left)));
+                    if !null_check {
+                        self.gate(
+                            e.span.start,
+                            format!(
+                                "Operator `{}` cannot be applied to RegExp exec results",
+                                e.operator.as_str()
+                            ),
+                            "Read `[0]`, `.index`, or `.input`, or compare against `null`",
+                            "mx-js-op",
+                        );
+                    }
+                }
+                if self.is_regex(&e.left) || self.is_regex(&e.right) {
                     self.gate(
                         e.span.start,
                         format!(
-                            "Operator `{}` cannot be applied to RegExp exec results",
+                            "Operator `{}` cannot be applied to RegExp values",
                             e.operator.as_str()
                         ),
-                        "Read `[0]`, `.index`, or `.input`, or compare against `null`",
+                        "Call `.test(...)` or `.exec(...)` instead",
                         "mx-js-op",
                     );
                 }
-            }
-            if self.is_regex(&e.left) || self.is_regex(&e.right) {
-                self.gate(
-                    e.span.start,
-                    format!(
-                        "Operator `{}` cannot be applied to RegExp values",
-                        e.operator.as_str()
-                    ),
-                    "Call `.test(...)` or `.exec(...)` instead",
-                    "mx-js-op",
-                );
             }
             oxc_ast_visit::walk::walk_binary_expression(self, e);
         }
@@ -6107,6 +6379,10 @@ fn check_regexp_usage(
         }
 
         fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
+            if e.operator == UnaryOperator::Typeof {
+                oxc_ast_visit::walk::walk_unary_expression(self, e);
+                return;
+            }
             let exec = self.is_exec_result(&e.argument);
             let regex = self.is_regex(&e.argument);
             if regex {
@@ -7110,7 +7386,9 @@ fn check_collection_usage(
         }
 
         fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
-            self.gate_value(&e.argument, "in unary expressions");
+            if e.operator != UnaryOperator::Typeof {
+                self.gate_value(&e.argument, "in unary expressions");
+            }
             oxc_ast_visit::walk::walk_unary_expression(self, e);
         }
 
@@ -7142,8 +7420,10 @@ fn check_collection_usage(
         }
 
         fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
-            self.gate_value(&e.left, "in operators");
-            self.gate_value(&e.right, "in operators");
+            if e.operator != BinaryOperator::Instanceof {
+                self.gate_value(&e.left, "in operators");
+                self.gate_value(&e.right, "in operators");
+            }
             oxc_ast_visit::walk::walk_binary_expression(self, e);
         }
 
@@ -8924,17 +9204,25 @@ pub fn check_with_imports(
     file_path: &str,
     imported_rest: &ImportedRestSignatures,
 ) -> Vec<LintError> {
-    check_with_imports_and_enums(source, file_path, imported_rest, &HashMap::new())
+    check_with_imports_and_enums(
+        source,
+        file_path,
+        imported_rest,
+        &HashMap::new(),
+        &ImportedClassExports::default(),
+    )
 }
 
-/// [`check_with_imports`] plus enum exports visible through the module
-/// graph. Imported enum values are needed to validate member access and to
-/// inline enum constants at build time.
+/// [`check_with_imports`] plus enum and class exports visible through the
+/// module graph. Imported enum values are needed to validate member access
+/// and to inline enum constants at build time; imported classes decide
+/// whether an `instanceof` right-hand side is representable.
 pub fn check_with_imports_and_enums(
     source: &str,
     file_path: &str,
     imported_rest: &ImportedRestSignatures,
     imported_enums: &HashMap<String, MxEnum>,
+    imported_classes: &ImportedClassExports,
 ) -> Vec<LintError> {
     let offsets = build_line_offsets(source);
     let allocator = Allocator::default();
@@ -8981,8 +9269,14 @@ pub fn check_with_imports_and_enums(
         errors.extend(check_js_members(&ret.program, file_path, &offsets));
         // Browser-only globals, detected from scope references.
         errors.extend(check_js_globals(&ret.program, file_path, &offsets));
-        // Unemittable operators (`typeof`, `delete`, `>>>`, ...).
-        errors.extend(check_js_operators(&ret.program, file_path, &offsets));
+        // Unemittable operators (`delete`, `>>>`, unsupported `typeof`/
+        // `instanceof` shapes).
+        errors.extend(check_js_operators(
+            &ret.program,
+            file_path,
+            &offsets,
+            &imported_classes.classes,
+        ));
         // Unhandleable syntax (generators, `with`, call spread, ...).
         errors.extend(check_js_syntax(&ret.program, file_path, &offsets, imported_rest));
         // TypeScript enums: supported declarations inline to member values.
@@ -13919,15 +14213,13 @@ mod tests {
     fn unemittable_operators_error_with_fixes() {
         let cases = [
             ("a >>> 1", ">>>", "non-negative"),
-            ("typeof a", "typeof", "statically typed"),
             ("void a", "void", "Drop `void`"),
             ("delete a.x", "delete", "undefined"),
-            ("a instanceof B", "instanceof", "discriminant"),
             ("n >>>= 1", ">>>=", "non-negative"),
         ];
         for (expr, op, hint) in cases {
             let content = format!(
-                "import {{ morphState }} from 'morph'\nconst a = 1; let n = 1; const B = 1; const v = {expr};\nexport default function App() {{ return (<div>{{v}}</div>) }}\n"
+                "import {{ morphState }} from 'morph'\nconst a = 1; let n = 1; const v = {expr};\nexport default function App() {{ return (<div>{{v}}</div>) }}\n"
             );
             let errs = check(&content, "App.mx");
             let err = errs
@@ -13938,6 +14230,27 @@ mod tests {
             assert!(err.message.contains(&format!("Operator `{op}`")), "{err:?}");
             assert!(err.suggestion.as_deref().unwrap().contains(hint), "{err:?}");
         }
+    }
+
+    #[test]
+    fn unsupported_instanceof_operands_error() {
+        // `B` is a value binding; `C` is a class and must be accepted, so
+        // both live in one source to prove the distinction.
+        let content = "import { morphState } from 'morph'\nclass C {}\nconst a = 1; const B = 1; const v = a instanceof B; const ok = a instanceof C;\nexport default function App() { return (<div>{v}{ok}</div>) }\n";
+        let errs = check(content, "App.mx");
+        let ops: Vec<_> = errs.iter().filter(|e| e.code == "mx-js-op").collect();
+        assert_eq!(ops.len(), 1, "{errs:?}");
+        assert!(ops[0].message.contains("`instanceof B`"), "{ops:?}");
+        assert!(ops[0].message.contains("value binding"), "{ops:?}");
+        assert!(!ops[0].message.contains("`instanceof C`"), "{ops:?}");
+    }
+
+    #[test]
+    fn typeof_value_operands_stay_quiet() {
+        let content = "import { morphState } from 'morph'\nconst a = 1; const s = typeof a; const t = typeof Array;\nexport default function App() { return (<div>{s}{t}</div>) }\n";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-op"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-js-member"), "{errs:?}");
     }
 
     #[test]

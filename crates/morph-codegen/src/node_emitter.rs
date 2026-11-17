@@ -139,9 +139,11 @@ fn translate_text_expr<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
     state_map: &std::collections::HashMap<String, String, S>,
     state_types: &std::collections::HashMap<String, String, T>,
     enums: &std::collections::HashMap<String, morph_parser::MxEnum>,
+    classes_names: &std::collections::HashSet<String>,
 ) -> String {
     let mut classes = morpher::ClassMetadata::default();
     classes.enums.clone_from(enums);
+    classes.names.clone_from(classes_names);
     let options = morpher::TranslateOptions {
         indent: 1,
         state_vars: state_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -1204,7 +1206,15 @@ pub fn emit_node_with_state(
     let indent = "    ";
 
     if node.node_type == "__list__" {
-        return emit_list(node, parent_id, indent, state_map, state_types, &node.enums);
+        return emit_list(
+            node,
+            parent_id,
+            indent,
+            state_map,
+            state_types,
+            &node.enums,
+            &node.classes,
+        );
     }
     if node.node_type == "__text__" || node.node_type == "__expr__" {
         let escaped = node
@@ -1232,8 +1242,13 @@ pub fn emit_node_with_state(
             lines.push(format!("{pid}->addChild({});", node.node_id));
         }
         if !node.reactive_text.is_empty() {
-            let cpp_expr =
-                translate_text_expr(&node.reactive_text, state_map, state_types, &node.enums);
+            let cpp_expr = translate_text_expr(
+                &node.reactive_text,
+                state_map,
+                state_types,
+                &node.enums,
+                &node.classes,
+            );
             let expr = cpp_expr.trim().trim_end_matches(';').to_string();
             let caps = effect_captures(&node.node_id, &[&expr]);
             lines.push(format!(
@@ -1519,7 +1534,14 @@ fn emit_conditional(
     let bi = format!("{indent}    ");
     lines.push(format!(
         "{bi}if ({}) {{",
-        translate_text_expr(&node.condition_expr, state_map, state_types, &node.enums).trim()
+        translate_text_expr(
+            &node.condition_expr,
+            state_map,
+            state_types,
+            &node.enums,
+            &node.classes
+        )
+        .trim()
     ));
     lines.push(format!("{bi}    if (*{else_slot}) {{ {0}->removeChild(*{else_slot}); delete *{else_slot}; *{else_slot}=nullptr; }}", node.node_id));
     if !then_code.is_empty() {
@@ -1555,6 +1577,7 @@ fn emit_list(
     state_map: &std::collections::HashMap<String, String>,
     state_types: &std::collections::HashMap<String, String>,
     enums: &std::collections::HashMap<String, morph_parser::MxEnum>,
+    classes: &std::collections::HashSet<String>,
 ) -> String {
     let mut lines = vec![format!(
         "morph::ListContainer* {} = new morph::ListContainer({}, {}, {}, {});",
@@ -1570,7 +1593,7 @@ fn emit_list(
     // Morpher first so array producers like `Object.keys(obj)` lower to
     // the runtime (`JsArray(...sorted_keys())`) instead of passing through
     // as C++-invalid JS. The textual path stays for already-lowered shapes.
-    let array_expr = translate_text_expr(&node.list_expr, state_map, state_types, enums);
+    let array_expr = translate_text_expr(&node.list_expr, state_map, state_types, enums, classes);
     let array_expr = array_expr.trim().trim_end_matches(';').to_string();
     lines.push(format!("{}->arrayFn = []() {{ return {}; }};", node.node_id, array_expr));
     lines.push(format!("{}->itemFactory = __list_factory_{};", node.node_id, node.node_id));
@@ -3355,7 +3378,8 @@ fn emit_reactive_effects(
         props.sort_by(|a, b| a.0.cmp(b.0));
         for (css_prop, raw_expr) in props {
             let Some((field_name, val_type)) = css_to_style_field(css_prop) else { continue };
-            let cpp = translate_text_expr(raw_expr, state_map, state_types, &node.enums);
+            let cpp =
+                translate_text_expr(raw_expr, state_map, state_types, &node.enums, &node.classes);
             let cpp = cpp.trim().trim_end_matches(';').to_string();
             match val_type {
                 "float" => {
@@ -3421,6 +3445,7 @@ fn emit_reactive_effects(
             state_map,
             state_types,
             &node.enums,
+            &node.classes,
         );
         let cpp = cpp.trim().trim_end_matches(';').to_string();
         for child in &node.children {
@@ -3451,7 +3476,8 @@ fn emit_reactive_effects(
         let mut attrs: Vec<(&String, &String)> = node.reactive_attrs.iter().collect();
         attrs.sort_by(|a, b| a.0.cmp(b.0));
         for (attr_key, raw_expr) in attrs {
-            let cpp = translate_text_expr(raw_expr, state_map, state_types, &node.enums);
+            let cpp =
+                translate_text_expr(raw_expr, state_map, state_types, &node.enums, &node.classes);
             let cpp = cpp.trim().trim_end_matches(';').to_string();
             lines.push(open_effect(id, &cpp));
             if attr_key == "src" && node.node_type == "img" {
@@ -3821,8 +3847,14 @@ mod tests {
         reset_snippet_includes();
         let empty = HashMap::new();
         let empty_enums = HashMap::new();
-        let out =
-            translate_text_expr("Date.now() > 0 ? \"yes\" : \"no\"", &empty, &empty, &empty_enums);
+        let empty_classes = std::collections::HashSet::new();
+        let out = translate_text_expr(
+            "Date.now() > 0 ? \"yes\" : \"no\"",
+            &empty,
+            &empty,
+            &empty_enums,
+            &empty_classes,
+        );
         assert!(out.contains("morph::Date::now()"), "{out}");
         let includes = take_snippet_includes();
         assert!(

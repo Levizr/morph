@@ -149,6 +149,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - Per-iteration `let`/`const` bindings in `for`, `for...of`, and `for...in`. A closure created during the loop keeps that iteration's value (`for (let i = 0; i < 3; i++) { fns[i] = () => i }` records `0`, `1`, `2`), and closures sharing one iteration's scalar binding see each other's mutations. `continue` preserves the same per-iteration copy semantics. Class and container values keep their existing carriers.
 - Array `for...in` enumerates own index keys as strings (`for (const i in [10, 20])` yields `"0"`, `"1"`); object `for...in` keeps enumerating object keys.
 - `new.target` inside a constructor resolves to the most-derived constructor (so a base constructor sees the subclass target), including parameter defaults, initializer lists, and arrows lexically nested in the constructor. Field initializers, methods, function expressions, and plain functions see `undefined`; class identifiers compare as constructor values.
+- `typeof` and `instanceof`: `typeof` yields the JavaScript tag for literals, numbers, strings, booleans, `undefined`, `null`, arrays, objects, functions, classes and builtin constructors (`"function"`), class instances and window handles (`"object"`), and dynamic values through the runtime tag helper. `instanceof` checks builtin constructors (`Object`, `Array`, `Function`, `String`, `Number`, `Boolean`, `Date`, `RegExp`, `Map`, `Set`, `URL`, `URLSearchParams`) and declared or imported classes, including inheritance and barrel re-exports. Both lower in expressions, JSX text, conditions, and event handlers; type-only operands, unsupported constructors, and non-identifier right-hand sides are rejected by `morph check`.
 
 ## What's Not Supported Yet
 
@@ -173,7 +174,10 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - `.then`/`.catch` forms outside the supported statement-level
   `fetch(...).then(...).catch(...)` chain in an async function (rejected by
   `morph check`)
-- `typeof`/`instanceof`
+- `typeof` operands with no runtime value (interfaces, type aliases,
+  type-only imports, namespaces, enums) and `instanceof` right-hand sides
+  that are not a declared/imported class or a supported builtin constructor
+  (rejected by `morph check`)
 - `Date` timezone-aware formatting (`toString`, `toLocaleString`), setters,
   `getTimezoneOffset`, non-ISO parsing, and statics other than
   `Date.now`/`Date.parse` (rejected by `morph check`)

@@ -320,11 +320,16 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
             .as_ref()
             .map(|graph| morph_parser::linter::imported_enum_exports(graph, f))
             .unwrap_or_default();
+        let imported_classes = resolved_graph
+            .as_ref()
+            .map(|graph| morph_parser::linter::imported_class_exports(graph, f))
+            .unwrap_or_default();
         let hash = morph_cache::sha256_bytes(
             format!(
-                "{cache_namespace}:{content}:{}:{}",
+                "{cache_namespace}:{content}:{}:{}:{}",
                 imported_rest.fingerprint(),
-                morph_parser::linter::enum_exports_fingerprint(&imported_enums)
+                morph_parser::linter::enum_exports_fingerprint(&imported_enums),
+                imported_classes.fingerprint()
             )
             .as_bytes(),
         );
@@ -347,6 +352,7 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
                         &key,
                         &imported_rest,
                         &imported_enums,
+                        &imported_classes,
                     )
                 };
                 cache.insert(key.clone(), (hash.clone(), errs.clone()));
@@ -362,6 +368,7 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
                     &key,
                     &imported_rest,
                     &imported_enums,
+                    &imported_classes,
                 )
             };
             cache.insert(key.clone(), (hash.clone(), errs.clone()));

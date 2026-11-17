@@ -105,7 +105,6 @@ EXPECTED_REJECTIONS = {
     "find_non_jsx": {"mx-js-method"},
     "for_in_pattern_body": {"mx-js-syntax"},
     "forEach_body": {"mx-js-method"},
-    "instanceof_op": {"mx-js-member", "mx-js-op"},
     "map_non_jsx": {"mx-js-method"},
     "namespace_import": {"mx-js-syntax"},
     "object_method": {"mx-js-method"},
@@ -131,7 +130,6 @@ EXPECTED_REJECTIONS = {
     "rest_param_nonrest_spread": {"mx-js-syntax"},
     "rest_param_value": {"mx-js-syntax"},
     "some_every": {"mx-js-method"},
-    "typeof_op": {"mx-js-op"},
 }
 
 

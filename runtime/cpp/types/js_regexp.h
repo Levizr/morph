@@ -222,4 +222,8 @@ private:
     std::wregex m_regex;
     bool m_valid;
 };
+inline bool js_instanceof_builtin(const RegExp&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Object || tag == JsBuiltinTag::RegExp;
+}
 } // namespace morph

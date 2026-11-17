@@ -93,6 +93,7 @@ run_pass pass-classes
 run_pass pass-rule-warnings
 run_pass pass-lint-config
 run_pass pass-enums
+run_pass pass-typeof-instanceof
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member

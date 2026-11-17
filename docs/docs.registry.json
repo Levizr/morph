@@ -544,7 +544,7 @@
         "file": "javascript/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, TypeScript enums, destructured parameters, class fields, and late-assigned values.",
+        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, TypeScript enums, runtime `typeof` tags and RTTI-free `instanceof` class checks, destructured parameters, class fields, and late-assigned values.",
         "keywords": [
           "morph javascript to c++",
           "morph typescript compile",
@@ -552,6 +552,10 @@
           "morph rest parameters",
           "morph spread arguments",
           "morph rest spread",
+          "morph typeof",
+          "morph instanceof",
+          "morph runtime type tags",
+          "morph class identity",
           "morph no interpreter",
           "morph js runtime",
           "morph translator coverage",
@@ -605,7 +609,7 @@
           "morph string enum",
           "morph numeric enum"
         ],
-        "lastUpdated": "2026-11-16",
+        "lastUpdated": "2026-11-17",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -2105,14 +2109,15 @@
         "file": "errors/mx-js-op",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-js-op: rewriting typeof instanceof delete unsigned-shift and void operators that have no C++ lowering.",
+        "description": "Fix mx-js-op: unsupported delete/unsigned-shift/void operators and typeof/instanceof operands that have no runtime counterpart.",
         "keywords": [
           "mx-js-op",
-          "morph typeof instanceof",
+          "morph typeof",
+          "morph instanceof",
           "morph operator not supported",
           "morph unsigned shift"
         ],
-        "lastUpdated": "2026-10-31",
+        "lastUpdated": "2026-11-17",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -2668,7 +2673,7 @@
         "file": "future/javascript/coverage",
         "status": "development",
         "author": "PIYUSH",
-        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, and rest/spread subsets with their value-position gates, standard library, language surface, platform services, JSX, and docs truth-up.",
+        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, and runtime `typeof`/`instanceof` subsets with their value-position gates, standard library, language surface, platform services, JSX, and docs truth-up.",
         "keywords": [
           "morph typescript coverage",
           "morph javascript translator",
@@ -2690,6 +2695,10 @@
           "morph rest parameters",
           "morph spread arguments",
           "morph rest spread",
+          "morph typeof",
+          "morph instanceof",
+          "morph runtime type tags",
+          "morph class identity",
           "morph getters setters",
           "morph promise all",
           "morph date regex map set",
@@ -2743,7 +2752,7 @@
           "morph string enum",
           "morph enum reexport"
         ],
-        "lastUpdated": "2026-11-16",
+        "lastUpdated": "2026-11-17",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"

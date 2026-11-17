@@ -1014,6 +1014,15 @@ private:
 
     std::shared_ptr<url_detail::UrlParts> m_parts;
 };
+inline bool js_instanceof_builtin(const URL&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Object || tag == JsBuiltinTag::URL;
+}
+
+inline bool js_instanceof_builtin(const URLSearchParams&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Object || tag == JsBuiltinTag::URLSearchParams;
+}
 } // namespace morph
 
 #ifndef MORPH_NO_FORMAT

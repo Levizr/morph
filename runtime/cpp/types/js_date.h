@@ -742,6 +742,10 @@ private:
         return buffer;
     }
 };
+inline bool js_instanceof_builtin(const Date&, JsBuiltinTag tag)
+{
+    return tag == JsBuiltinTag::Object || tag == JsBuiltinTag::Date;
+}
 } // namespace morph
 
 #ifndef MORPH_NO_FORMAT

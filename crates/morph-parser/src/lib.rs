@@ -89,6 +89,66 @@ pub fn resolve_enum_export(graph: &ModuleGraph, module: &Path, exported: &str) -
     }
 }
 
+/// Resolve a class export by name. `"default"` is the default-export
+/// class, a plain name matches an exported class (or one listed in
+/// `export { ... }`). Mirrors [`exported_enum`].
+pub fn exported_class<'a>(source: &'a MxSource, exported: &str) -> Option<&'a ClassDecl> {
+    if exported == "default" {
+        let local = source.default_export.as_deref()?;
+        return source.class_declarations.iter().find(|c| c.name == local);
+    }
+    let alias = source.named_exports.iter().find(|(_, e)| e == exported);
+    let local = alias.map_or(exported, |(l, _)| l.as_str());
+    if alias.is_none() && !source.class_declarations.iter().any(|c| c.name == local && c.exported) {
+        return None;
+    }
+    source.class_declarations.iter().find(|c| c.name == local)
+}
+
+/// Resolve a class export through re-export chains (barrel modules), like
+/// [`resolve_enum_export`]. Returns `true` when the final module declares
+/// the requested name as a class.
+pub fn resolve_class_export(graph: &ModuleGraph, module: &Path, exported: &str) -> bool {
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut current_path = module.to_path_buf();
+    let mut current_name = exported.to_string();
+    loop {
+        if !visited.insert(current_path.clone()) {
+            return false;
+        }
+        let Some(resolved) = graph.modules.get(&current_path) else {
+            return false;
+        };
+        if exported_class(&resolved.source, &current_name).is_some() {
+            return true;
+        }
+        let mut next: Option<(String, String)> = None;
+        for re in &resolved.source.re_exports {
+            if re.star {
+                if current_name != "default" {
+                    next = Some((re.path.clone(), current_name.clone()));
+                    break;
+                }
+                continue;
+            }
+            if let Some((original, _)) = re.names.iter().find(|(_, e)| e == &current_name) {
+                next = Some((re.path.clone(), original.clone()));
+                break;
+            }
+        }
+        let Some((raw_path, next_name)) = next else {
+            return false;
+        };
+        let Some(target) =
+            resolved.module_imports.iter().find(|(p, _)| p == &raw_path).map(|(_, t)| t.clone())
+        else {
+            return false;
+        };
+        current_path = target;
+        current_name = next_name;
+    }
+}
+
 /// Resolve a component export through re-export chains (barrel modules).
 ///
 /// Starts at `module` looking for `exported` (`"default"` for the default

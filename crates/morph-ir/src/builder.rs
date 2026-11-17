@@ -1932,7 +1932,7 @@ impl IRBuilder {
             return Ok(());
         }
         // Through re-exports: resolve to the ultimate definition site.
-        if let Some((ultimate_ns, ultimate_name)) =
+        if let Some((ultimate_path, ultimate_ns, ultimate_name)) =
             Self::resolve_through_reexports(target_path, graph, imported, module_path)?
         {
             let qualified =
@@ -1946,6 +1946,15 @@ impl IRBuilder {
                 &qualified,
                 ctx,
             );
+            // Re-exported classes keep their identity: the alias needs the
+            // ultimate class's field/accessor/constructor metadata so
+            // `new Alias()` lowers to the underlying C++ class. Without
+            // this, `instanceof` metadata and construction disagree.
+            if let Some(ultimate_mod) = graph.modules.get(&ultimate_path) {
+                if morph_parser::exported_class(&ultimate_mod.source, &ultimate_name).is_some() {
+                    Self::seed_imported_class(&ultimate_mod.source, local, &ultimate_name, frame)?;
+                }
+            }
             if let Some(sig) = Self::signature_for_export(graph, &ultimate_ns, &ultimate_name) {
                 frame.classes.functions.insert(local.to_string(), sig);
             }
@@ -2034,15 +2043,15 @@ impl IRBuilder {
         Ok(())
     }
 
-    /// Follow a target's re-exports to the ultimate `(ns, name)` definition
-    /// site for `imported`. `None` when the target re-exports nothing by
-    /// that name. Cycles are hard errors.
+    /// Follow a target's re-exports to the ultimate `(path, ns, name)`
+    /// definition site for `imported`. `None` when the target re-exports
+    /// nothing by that name. Cycles are hard errors.
     fn resolve_through_reexports(
         target_path: &Path,
         graph: &morph_parser::ModuleGraph,
         imported: &str,
         module_path: &Path,
-    ) -> anyhow::Result<Option<(String, String)>> {
+    ) -> anyhow::Result<Option<(PathBuf, String, String)>> {
         // NOTE: no early exit when the first module lacks re-exports — it
         // may directly define the name (the loop's first iteration checks).
         let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -2061,7 +2070,7 @@ impl IRBuilder {
             // Direct definition wins over further re-exports.
             if let Some(local_name) = Self::direct_export_name(&current_mod.source, &current_name) {
                 let ns = ns_of(graph, &current_path)?;
-                return Ok(Some((ns, local_name)));
+                return Ok(Some((current_path, ns, local_name)));
             }
             let mut advanced = false;
             for re in &current_mod.source.re_exports {
@@ -2191,7 +2200,7 @@ impl IRBuilder {
                     let resolved =
                         Self::resolve_through_reexports(&target_path, graph, &name, module_path)?;
                     let (ultimate_ns, ultimate_name) = match resolved {
-                        Some(r) => r,
+                        Some((_, ns, name)) => (ns, name),
                         None => (ns_of(graph, &target_path)?, name.clone()),
                     };
                     Self::register_alias(
@@ -2224,6 +2233,7 @@ impl IRBuilder {
                 }
                 let (ultimate_ns, ultimate_name) =
                     Self::resolve_through_reexports(&target_path, graph, orig, module_path)?
+                        .map(|(_, ns, name)| (ns, name))
                         .ok_or_else(|| {
                             anyhow::anyhow!(
                                 "unknown re-export `{orig}` in {}: {} exports no such binding",
@@ -3162,6 +3172,7 @@ impl IRBuilder {
                     node_id,
                     node_type: tag.clone(),
                     enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
                     ..Default::default()
                 };
                 let mut hover_style = IRStyle::new();
@@ -3507,6 +3518,7 @@ impl IRBuilder {
                         rest_functions: rest_function_shapes(&frame.classes),
                         rest_constructors: rest_constructor_shapes(&frame.classes),
                         enums: frame.classes.enums.clone(),
+                        classes: frame.classes.names.clone(),
                     });
                 }
                 for (k, v) in props {
@@ -3552,6 +3564,7 @@ impl IRBuilder {
                                 rest_functions: rest_function_shapes(&frame.classes),
                                 rest_constructors: rest_constructor_shapes(&frame.classes),
                                 enums: frame.classes.enums.clone(),
+                                classes: frame.classes.names.clone(),
                             });
                             continue;
                         }
@@ -3705,6 +3718,7 @@ impl IRBuilder {
                     node_id: self.next_id(),
                     node_type: "__fragment__".into(),
                     enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
                     ..Default::default()
                 };
                 for child in children {
@@ -3726,6 +3740,7 @@ impl IRBuilder {
                     node_id: self.next_id(),
                     node_type: "__text__".into(),
                     enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
                     ..Default::default()
                 };
                 node.text_content = t.clone();
@@ -3736,6 +3751,7 @@ impl IRBuilder {
                     node_id: self.next_id(),
                     node_type: "__expr__".into(),
                     enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
                     ..Default::default()
                 };
                 node.reactive_text = capture_raw(e, frame);
@@ -3746,6 +3762,7 @@ impl IRBuilder {
                     node_id: self.next_id(),
                     node_type: "__conditional__".into(),
                     enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
                     ..Default::default()
                 };
                 node.condition_expr = capture_raw(condition, frame);
@@ -3796,6 +3813,7 @@ impl IRBuilder {
                     },
                     list_index_param: index_param.clone(),
                     enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
                     ..Default::default()
                 };
                 node.list_expr = capture_raw(array_expr, frame);

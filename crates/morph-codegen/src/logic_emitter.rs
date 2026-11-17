@@ -311,6 +311,7 @@ fn rest_class_metadata(
     rest_functions: &HashMap<String, usize>,
     rest_constructors: &HashMap<String, usize>,
     enums: &HashMap<String, morph_parser::MxEnum>,
+    classes: &std::collections::HashSet<String>,
 ) -> morpher::ClassMetadata {
     let signature = |fixed: &usize| morpher::CallableSignature { fixed: *fixed, rest: true };
     morpher::ClassMetadata {
@@ -323,6 +324,7 @@ fn rest_class_metadata(
             .map(|(name, fixed)| (name.clone(), signature(fixed)))
             .collect(),
         enums: enums.clone(),
+        names: classes.clone(),
         ..Default::default()
     }
 }
@@ -335,6 +337,7 @@ fn translate_handler(
     rest_functions: &HashMap<String, usize>,
     rest_constructors: &HashMap<String, usize>,
     enums: &HashMap<String, morph_parser::MxEnum>,
+    classes: &std::collections::HashSet<String>,
 ) -> String {
     let trimmed = target.trim_start();
     if trimmed.starts_with("[&]") || trimmed.starts_with("[]") {
@@ -366,7 +369,7 @@ fn translate_handler(
     let cpp = translate_expr_with_classes(
         &body,
         &local_maps,
-        &rest_class_metadata(rest_functions, rest_constructors, enums),
+        &rest_class_metadata(rest_functions, rest_constructors, enums, classes),
     );
     // Same capture rule as the build emitter (see node_emitter.rs): a handler
     // inside a list-item factory that references `__it` / `__index` must
@@ -381,13 +384,17 @@ fn translate_handler(
     format!("[{}](JsObject e) {{ {}; }}", caps.join(", "), cpp.trim().trim_end_matches(';'))
 }
 
-/// Translate a node's reactive JS with the enums visible where it was
-/// authored, falling back to the ambient map when none are present.
+/// Translate a node's reactive JS with the enums and classes visible where
+/// it was authored, falling back to the ambient map when none are present.
 fn translate_node_expr(js: &str, maps: &AmbientMaps, node: &IRNode) -> String {
-    if node.enums.is_empty() {
+    if node.enums.is_empty() && node.classes.is_empty() {
         return translate_expr(js, maps);
     }
-    let classes = morpher::ClassMetadata { enums: node.enums.clone(), ..Default::default() };
+    let classes = morpher::ClassMetadata {
+        enums: node.enums.clone(),
+        names: node.classes.clone(),
+        ..Default::default()
+    };
     translate_expr_with_classes(js, maps, &classes)
 }
 
@@ -455,6 +462,7 @@ fn emit_node_events(
                     &event.rest_functions,
                     &event.rest_constructors,
                     &event.enums,
+                    &event.classes,
                 );
                 lines.push(format!("{indent}if (auto* n = nodes.get(\"{}\")) {{", node.node_id));
                 lines.push(format!("{indent}    n->{member} = {rhs};"));

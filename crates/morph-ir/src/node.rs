@@ -45,6 +45,11 @@ pub struct IRNode {
     /// codegen, so `Color.Red` must inline there too.
     #[serde(default)]
     pub enums: HashMap<String, morph_parser::MxEnum>,
+    /// Class names visible where this node was authored. Reactive
+    /// expressions are translated later by codegen, so `typeof C` and
+    /// `value instanceof C` must recognize imported/local classes there.
+    #[serde(default)]
+    pub classes: std::collections::HashSet<String>,
 }
 
 impl Default for IRNode {
@@ -82,6 +87,7 @@ impl Default for IRNode {
             transition_duration: 0.0,
             transition_easing: "ease-in-out".to_string(),
             enums: HashMap::new(),
+            classes: std::collections::HashSet::new(),
         }
     }
 }
@@ -204,6 +210,11 @@ pub struct IREvent {
     /// JS strings translated in codegen, so `Color.Red` must inline there.
     #[serde(default)]
     pub enums: HashMap<String, morph_parser::MxEnum>,
+    /// Class names visible at the handler site. Handler targets are raw JS
+    /// strings translated in codegen, so `instanceof C`/`typeof C` must
+    /// recognize classes there.
+    #[serde(default)]
+    pub classes: std::collections::HashSet<String>,
 }
 
 /// A conditional class style effect: when `condition` (a C++ bool expr) is true,

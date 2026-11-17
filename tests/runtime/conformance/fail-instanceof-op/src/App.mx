@@ -1,7 +1,10 @@
 export const windowConfig = { title: "fail-instanceof-op", width: 800, height: 600 }
 
+// The right-hand side must be a class or a supported builtin constructor.
 export default function App() {
-  const v = 1 instanceof Object;
+  const Target = 1
+  const a = 1 instanceof Target
+  const b = 1 instanceof Promise
   return (
     <body>
       <div>ok</div>
