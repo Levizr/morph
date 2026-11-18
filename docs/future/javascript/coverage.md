@@ -58,8 +58,8 @@ Until those pass, coverage work is measured against them rather than against the
 Already shipped and **not** on the missing list:
 
 - **Statements:** `if`/`else`, `while`, `for`, `do-while`, `switch` (string, number, and mixed case values), `try`/`catch`, `throw`, `return`, `break`, `continue`.
-- **Expressions:** binary/unary/ternary/sequence/update/assignment, template literals, array literals with spread, object literals with spread and computed keys, `new`, member access, calls, optional chaining `?.`, nullish coalescing `??`, `await`.
-- **Functions/classes:** declarations, expressions, arrows, default/optional parameters, class declarations with inferred or annotated fields, `static` and `#private` members, constructor parameter properties, class expressions in module-scope direct `const`/`let` initializers, inheritance, `super`, getters/setters with inferred backing fields, interfaces, generics.
+- **Expressions:** binary/unary/ternary/sequence/update/assignment, template literals, tagged templates with local/const-arrow/inline-arrow tags and `String.raw`, array literals with spread, object literals with spread and computed keys, `new`, member access, calls, optional chaining `?.`, nullish coalescing `??`, `await`.
+- **Functions/classes:** declarations, expressions, arrows, default/optional parameters, the `arguments` object in rest functions/constructors (captured by nested arrows), class declarations with inferred or annotated fields, `static` and `#private` members, constructor parameter properties, class expressions in module-scope direct `const`/`let` initializers, inheritance, `super`, getters/setters with inferred backing fields, interfaces, generics.
 - **Destructuring declarations and assignments:** callable/event payloads, defaults (`{ a = 1 }`), rest elements (`{ ...rest }`, `[head, ...tail]`), computed keys, and nested patterns. Assignment patterns (`[a, b] = ...`, `({ c } = o)`, member targets) and `for...of` declaration/assignment patterns are shipped in 1C. `for...in` destructuring is rejected.
 - **Per-iteration closures:** `let`/`const` bindings in `for`, `for...of`, and `for...in` get a fresh binding per iteration, so closures stored during the loop capture that iteration's value. Captured scalar bindings lower to per-iteration `shared_ptr` boxes; closures sharing one iteration's binding still observe each other's mutations. Class and container values keep their existing carriers and per-iteration capture behavior.
 - **Component-body flow:** branches, loops, and calls between declarations lower into the setup effect; reassigned `let` becomes a signal; the functional state updater (`setCount(c => c + 1)`) works.
@@ -108,7 +108,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5C** | `typeof`/`instanceof` | 0 | operator emitter | ✅ Shipped: runtime tags classify primitives/objects/functions; RTTI-free class tokens cover inheritance, imports, and barrel re-exports; unsupported operands rejected |
 | **5D** | Namespace imports | 0 | module graph | ✅ Shipped: `import * as ns` resolves values, calls, rest calls, classes, statics/accessors, enum members, `typeof`, and `instanceof` through the module namespace; re-exports followed, unsupported shapes rejected |
 | **5E** | Function values in object literals | 0 | closure storage | ✅ Shipped: `{ f: () => 1 }` stores a callable carrier; captures, arguments, method `this`, `typeof`, identity, spread/computed keys, and direct/extracted calls lower; async/rest/generic/untyped-reference shapes rejected |
-| **5F** | Tagged templates and `arguments` | 0 | expression emitter | Both lower with JS call/argument semantics |
+| **5F** | Tagged templates and `arguments` | 0 | expression emitter | ✅ Shipped: tags evaluate before strings/substitutions; cooked + `.raw` segments; rest/fixed tags; `arguments` packs call values in rest functions/constructors and is captured by arrows |
 | **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | `delete`/`void`/`>>>`; `import.meta.env` build-time constants |
 | **6A** | Persistent storage | 0 | platform API | File-backed storage; `localStorage` alias only if semantics match |
 | **6B** | Clipboard | 0 | platform API | Read/write text through a documented API |
@@ -491,6 +491,14 @@ Inline arrows/function expressions and method shorthand work without annotations
 
 **Decision:** implement tagged templates and the `arguments` object. Tagged templates preserve call order plus raw/cooked string arrays; `arguments` reflects the actual call arguments with JavaScript's non-arrow/arrow distinction. Forms that cannot preserve those semantics are rejected precisely rather than approximated.
 
+**Shipped:** a tagged template evaluates its tag first (the tag stays a direct identifier/arrow call so default arguments and declarations keep their shape), then builds the strings array, then evaluates substitutions left to right inside an IIFE before invoking the tag. The strings array carries cooked segments and a `.raw` array of raw segments through `morph::js_template_strings`; `.raw` reads normalize through `morph::js_array_view`. Supported tags are local function declarations, `const` arrow/function values, inline arrows, and the builtin `String.raw`. Fixed tags receive the strings array plus their substitutions; rest tags (`fixed == 0`) receive one packed `[strings, ...substitutions]` array, and tags with fixed parameters plus a rest receive the strings array, the fixed substitutions, and the packed rest. Substitutions beyond a fixed tag's arity, member/computed/dynamic/function-expression/async/generic/component tags, explicit type arguments, and non-template `String.raw(...)` calls report `mx-js-syntax`.
+
+`arguments` is a real `JsArray` inside non-arrow functions and class constructors that declare a rest parameter: it packs each fixed parameter (boxed with `morph::js_value_from`) followed by the rest tail (spread with `morph::js_spread`), so `.length`, indexing, `.join`, and every other array method keep JS semantics. Lexically nested arrows capture the enclosing `arguments` binding. Constructors inject the pack at the top of the body so field initializers and reads agree. `morph check` rejects `arguments` outside a rest function/constructor, in parameter defaults, in `super(...)` arguments, any binding/assignment/update of the name, and fixed parameters whose C++ type cannot be boxed into `JsValue`.
+
+Declared `string[]`/`Array<string>` values (parameters, rest parameters, `.raw` locals, and string-only array literals) now track their element type, so indexed reads concatenate through `morph::js_string_concat` instead of assuming a numeric `JsNumber`. Unknown element types keep the historical numeric coercion.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-tagged-template` covers rest tags (with and without substitutions), fixed tags with defaults, const-arrow tags, evaluation order, cooked/raw segments, and `String.raw`; `tests/runtime/conformance/pass-arguments` covers fixed+rest packing, zero-argument calls, arrow capture, and constructors. `fail-tag-*` (7 fixtures) and `fail-arguments-*` (8 fixtures) cover every rejected shape; `check-parity.py` builds the tagged-template/arguments cases and expects each rejection; codegen and linter unit tests cover strings/staging, `.raw`, rest packing, constructor bodies, and arrow capture.
+
 ### 5G — Lower-priority operators and build-time constants
 
 `delete`, `void`, and `>>>`; `import.meta.env` build-time constants (or a documented alternative). The deployment guide now uses an explicit version constant instead of `import.meta.env.APP_VERSION`; a real build-time mechanism is still a requirement.
@@ -651,7 +659,8 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 5C — `typeof`/`instanceof` | ✅ Shipped |
 | Part 5D — Namespace imports | ✅ Shipped |
 | Part 5E — Function values in object literals | ✅ Shipped; callable carriers preserve captures, arguments, method `this`, identity, and `typeof` |
-| Parts 5F–5G — JavaScript language and standard library | 🚧 Committed — remaining JS-only gaps are in scope for implementation |
+| Part 5F — Tagged templates and `arguments` | ✅ Shipped; tags evaluate before strings/substitutions, cooked/raw segments, rest/fixed tags, and `arguments` packed from rest calls |
+| Part 5G — Lower-priority operators and build-time constants | 🚧 Committed — remaining JS-only gaps are in scope for implementation |
 | Parts 6A–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 

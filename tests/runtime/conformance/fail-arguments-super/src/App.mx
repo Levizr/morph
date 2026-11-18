@@ -1,0 +1,20 @@
+export const windowConfig = { title: "fail-arguments-super", width: 800, height: 600 }
+
+class Base {
+  label = ''
+
+  constructor(label: string) {
+    this.label = label
+  }
+}
+
+class Child extends Base {
+  constructor(...rest: number[]) {
+    super(String(arguments[0]))
+  }
+}
+
+export default function App() {
+  const child = new Child(1, 2)
+  return (<body><text>{child.label}</text></body>)
+}

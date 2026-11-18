@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-arguments-assign", width: 800, height: 600 }
+
+function count(...values: number[]) {
+  arguments = values
+  return values.length
+}
+
+export default function App() {
+  return (<body><text>{count(1, 2)}</text></body>)
+}

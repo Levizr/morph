@@ -78,6 +78,10 @@ pub struct Ctx {
     /// their number/string values.
     pub enums: HashMap<String, morph_parser::MxEnum>,
     pub var_types: HashMap<String, String>,
+    /// Declared element type for variables whose C++ storage is `JsArray`
+    /// (`string[]` params, destructured rest arrays, `.raw`). Indexed reads
+    /// consult this before treating an element as a number.
+    pub js_array_elem_types: HashMap<String, String>,
     /// `import * as ns` aliases to their C++ namespace prefix. Resolving a
     /// member (`ns.value`, `ns.Class`, `ns.Enum.Member`) starts here.
     pub namespace_aliases: HashMap<String, String>,
@@ -141,6 +145,7 @@ impl Default for Ctx {
             fn_signatures: HashMap::new(),
             enums: HashMap::new(),
             var_types: HashMap::new(),
+            js_array_elem_types: HashMap::new(),
             namespace_aliases: HashMap::new(),
             contextual_param_types: HashMap::new(),
             shared_ptr_vars: HashSet::new(),
@@ -189,6 +194,7 @@ impl Ctx {
             fn_signatures: self.fn_signatures.clone(),
             enums: self.enums.clone(),
             var_types: self.var_types.clone(),
+            js_array_elem_types: self.js_array_elem_types.clone(),
             namespace_aliases: self.namespace_aliases.clone(),
             contextual_param_types: self.contextual_param_types.clone(),
             shared_ptr_vars: self.shared_ptr_vars.clone(),
@@ -228,6 +234,9 @@ impl Ctx {
         // var_types and shared_ptr_vars are shared via clone, but merge new entries
         for (k, v) in child.var_types {
             self.var_types.insert(k, v);
+        }
+        for (k, v) in child.js_array_elem_types {
+            self.js_array_elem_types.insert(k, v);
         }
         for (k, v) in child.contextual_param_types {
             self.contextual_param_types.insert(k, v);

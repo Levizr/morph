@@ -1,0 +1,11 @@
+{
+  "name": "fail-arguments-super",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-arguments-super"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

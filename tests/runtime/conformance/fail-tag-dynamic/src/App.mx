@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-tag-dynamic", width: 800, height: 600 }
+
+function render(tag: (strings: string[]) => string) {
+  return tag`x`
+}
+
+export default function App() {
+  return (<body><text>{render((strings: string[]) => strings[0])}</text></body>)
+}

@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-tag-arity", width: 800, height: 600 }
+
+function pair(strings: string[], first: string) {
+  return first + strings.join('')
+}
+
+export default function App() {
+  return (<body><text>{pair`x${'a'}${'b'}`}</text></body>)
+}

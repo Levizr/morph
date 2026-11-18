@@ -96,6 +96,8 @@ run_pass pass-lint-config
 run_pass pass-enums
 run_pass pass-typeof-instanceof
 run_pass pass-namespace-import
+run_pass pass-tagged-template
+run_pass pass-arguments
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -225,6 +227,21 @@ run_fail fail-rest-missing-fixed mx-js-syntax
 run_fail fail-rest-value mx-js-syntax
 run_fail fail-rest-jsx mx-js-syntax
 run_fail fail-rest-ctor-missing-fixed mx-js-syntax
+run_fail fail-tag-member mx-js-syntax
+run_fail fail-tag-computed mx-js-syntax
+run_fail fail-tag-dynamic mx-js-syntax
+run_fail fail-tag-async mx-js-syntax
+run_fail fail-tag-generic mx-js-syntax
+run_fail fail-tag-component mx-js-syntax
+run_fail fail-tag-arity mx-js-syntax
+run_fail fail-arguments-module mx-js-syntax
+run_fail fail-arguments-no-rest mx-js-syntax
+run_fail fail-arguments-nested mx-js-syntax
+run_fail fail-arguments-param mx-js-syntax
+run_fail fail-arguments-bind mx-js-syntax
+run_fail fail-arguments-assign mx-js-syntax
+run_fail fail-arguments-super mx-js-syntax
+run_fail fail-arguments-unboxable mx-js-syntax
 run_fail fail-enum-mixed mx-js-syntax
 run_fail fail-enum-computed mx-js-syntax
 run_fail fail-enum-member mx-js-syntax

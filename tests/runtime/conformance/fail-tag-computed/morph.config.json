@@ -1,0 +1,11 @@
+{
+  "name": "fail-tag-computed",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-tag-computed"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

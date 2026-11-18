@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-tag-component", width: 800, height: 600 }
+
+function Wrap(strings: string[]) {
+  return <text>{strings[0]}</text>
+}
+
+export default function App() {
+  return (<body><text>{Wrap`x`}</text></body>)
+}

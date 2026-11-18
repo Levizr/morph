@@ -117,6 +117,18 @@ inline JsArray js_array_pack(std::initializer_list<JsPackArg> args)
     return out;
 }
 
+/// Tagged-template strings array: cooked segments plus the raw source
+/// segments exposed through `.raw`. The two lists always have the same
+/// length (one more entry than the substitution count).
+inline JsArray js_template_strings(
+    std::initializer_list<JsValue> cooked,
+    std::initializer_list<JsValue> raw)
+{
+    JsArray strings(cooked);
+    strings.raw_strings = std::make_shared<JsArray>(raw);
+    return strings;
+}
+
 // ── Callback results ──────────────────────────────────────────────────
 
 template <typename T>

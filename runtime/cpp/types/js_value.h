@@ -259,14 +259,7 @@ struct JsValue {
 
     JsValue operator[](const std::string& key) const {
         if (is_object()) return std::get<JsObject>(inner).get(key);
-        if (is_array()) {
-            const auto& arr = std::get<JsArray>(inner);
-            if (key == "length") return JsValue(JsNumber((int64_t)arr.length()));
-            size_t idx = 0;
-            // Bounds-checked below: OOB digits read undefined, never throw.
-            if (array_key_index(key, idx)) return arr[(int64_t)idx];
-            return JsValue(JsUndefined{});
-        }
+        if (is_array()) return std::get<JsArray>(inner)[key];
         return JsValue(JsUndefined{});
     }
 
@@ -277,19 +270,7 @@ struct JsValue {
     // Non-const access: returns mutable reference for chained mutation (obj["a"]["b"] = v)
     JsValue& operator[](const std::string& key) {
         if (is_object()) return std::get<JsObject>(inner)[key];
-        if (is_array()) {
-            auto& arr = std::get<JsArray>(inner);
-            // Length reads through a scratch (writes to it are dropped;
-            // mirrors the OOB-write limitation on indexed access below).
-            static thread_local JsValue length_scratch;
-            if (key == "length") {
-                length_scratch = JsValue(JsNumber((int64_t)arr.length()));
-                return length_scratch;
-            }
-            size_t idx = 0;
-            if (array_key_index(key, idx)) return arr[(int64_t)idx];
-            return get_mutable_dummy();
-        }
+        if (is_array()) return std::get<JsArray>(inner)[key];
         return get_mutable_dummy();
     }
 
@@ -840,6 +821,7 @@ inline JsValue& JsArray::operator[](const JsNumber& idx) {
 
 inline JsValue JsArray::operator[](const std::string& key) const {
     if (key == "length") return JsValue(JsNumber((int64_t)length()));
+    if (key == "raw" && raw_strings) return JsValue(*raw_strings);
     size_t idx = 0;
     if (array_key_index(key, idx)) return (*this)[(int64_t)idx];
     return JsValue(JsUndefined{});
@@ -847,10 +829,15 @@ inline JsValue JsArray::operator[](const std::string& key) const {
 
 inline JsValue& JsArray::operator[](const std::string& key) {
     static thread_local JsValue length_scratch;
+    static thread_local JsValue raw_scratch;
     static thread_local JsValue missing;
     if (key == "length") {
         length_scratch = JsValue(JsNumber((int64_t)length()));
         return length_scratch;
+    }
+    if (key == "raw" && raw_strings) {
+        raw_scratch = JsValue(*raw_strings);
+        return raw_scratch;
     }
     size_t idx = 0;
     if (array_key_index(key, idx)) return (*this)[(int64_t)idx];

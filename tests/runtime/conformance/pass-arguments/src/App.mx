@@ -1,0 +1,52 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-arguments", width: 800, height: 600 }
+
+// Part 5F: `arguments` is the packed call-value array of a rest function
+// or constructor. Arrows capture the enclosing function's array by value.
+function summary(prefix: string, ...values: number[]) {
+  return prefix + arguments.length + ':' + arguments[0] + ':' + arguments[1] + ':' + values.join(',')
+}
+
+function count(...values: number[]) {
+  return arguments.length
+}
+
+function capture(...values: number[]) {
+  const read = () => arguments[0]
+  const joined = () => arguments.join(',')
+  return read() + ':' + joined()
+}
+
+class Box {
+  count = 0
+  first = ''
+
+  constructor(label: string, ...items: number[]) {
+    // These assignments read `arguments`, so they stay in the body rather
+    // than moving into the C++ initializer list.
+    this.count = arguments.length
+    this.first = label + arguments[1]
+  }
+}
+
+function run() {
+  console.log("args-summary", summary('p', 1, 2))
+  console.log("args-count", count(), count(9, 8, 7))
+  console.log("args-arrow", capture(7, 8))
+  const box = new Box('c', 5, 6)
+  console.log("args-ctor", box.count, box.first)
+}
+
+run()
+
+export default function App() {
+  const [n, setN] = morphState(0)
+  const add = () => setN(n + 1)
+  return (
+    <body>
+      <button onClick={add}>add</button>
+      <text>{n}</text>
+    </body>
+  )
+}

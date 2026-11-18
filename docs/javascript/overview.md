@@ -52,6 +52,22 @@ This module is provided by `node_modules/morph/index.d.ts` — it ships with eve
   parameters allowed before the rest element. Rest parameters must bind a plain
   identifier (`...args`, not a destructuring pattern) and are rejected in
   arrows, methods, nested functions, and components.
+- Tagged templates whose tag is a top-level function declaration, a const
+  arrow/function, or an inline arrow (`tag\`a${x}b\``). The tag is evaluated
+  first, then the strings array (cooked segments plus `.raw` raw segments),
+  then each substitution left to right. Tags may take fixed parameters, a
+  rest parameter, or both; rest tags receive the strings array followed by
+  the packed substitutions. `String.raw` is supported as a builtin tag.
+  Member/computed/dynamic tags, function-expression/async/generic tags,
+  component tags, explicit type arguments, and substitutions beyond a fixed
+  tag's arity are rejected by `morph check`.
+- `arguments` inside non-arrow functions and class constructors that declare
+  a rest parameter: it is a real `JsArray` of the call's values (fixed
+  parameters followed by the rest tail), so `.length`, indexing, `.join`,
+  and other array methods keep JS semantics. Arrows capture the enclosing
+  function's `arguments`; parameter defaults, binding/assignment to the
+  name, `arguments` in `super(...)` arguments, and functions without a rest
+  parameter are rejected by `morph check`.
 - `import * as ns` namespace imports from source modules: member reads,
   calls, `new ns.Class(...)`, static fields/methods/accessors, enum members,
   `typeof ns.fn`/`typeof ns.Class`, and `instanceof ns.Class` resolve to the
@@ -142,6 +158,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   rules
 - Array `push`/`pop`/index access, plus `map`, `filter`, `forEach`, `reduce`, `reduceRight`, `find`, `findIndex`, `findLast`, `findLastIndex`, `some`, `every`, `sort`, `toSorted`, `toReversed`, `toSpliced`, `with`, `copyWithin`, `splice`, `shift`, `unshift`, `fill`, `flat`, `flatMap` on arrays and `JsArray` (callbacks receive `(item)`, `(item, index)`, or `(item, index, array)`)
 - Rest parameters lower to one `JsArray`; every call site packs the entire tail (plain values and spreads, including an empty tail) left to right. Fixed parameters before the rest keep their normal argument slots, and a constructor's fixed parameters stay in scope in its body.
+- Tagged templates lower the tag first, build the strings array with `morph::js_template_strings` (cooked values plus `.raw`), then evaluate substitutions in order before calling the tag. Rest tags receive the strings array plus a packed `JsArray` of substitutions. `arguments` lowers to a packed `JsArray` in rest functions/constructors; arrows capture the enclosing binding. `string[]`/`Array<string>` values track their element type, so indexed reads concatenate like JS instead of assuming a number.
 - Object `has`/`keys`/index access
 - String methods on both `JsString` and native `std::string`: `trim`, `toUpperCase`, `toLowerCase`, `indexOf`, `substring`, `slice`, `replace`, `charAt`, `at`, `codePointAt`, `concat`, plus `split`, `startsWith`, `endsWith`, `includes`, `repeat`, `padStart`, `padEnd`; `String.fromCharCode` and `String.raw` tagged templates are supported on the builtin. Natives lower to `morph::str::*` helpers, chains nest (see [Native C++ Types](./native-types.md#js-methods-on-natives))
 - Number `.toString()` on native `int`/`double` (lowers to `morph::str::to_string`)
@@ -186,6 +203,14 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   type-only imports, bare namespace objects, enums) and `instanceof`
   right-hand sides that are not a declared/imported class or a supported
   builtin constructor (rejected by `morph check`)
+- Tagged templates with member/computed/dynamic tags, function-expression/
+  async/generic tags, component tags, explicit type arguments, or more
+  substitutions than a fixed tag accepts; `String.raw(...)` without a
+  template literal (rejected by `morph check`)
+- `arguments` outside a non-arrow function or constructor that declares a
+  rest parameter, in parameter defaults, in `super(...)` arguments, when
+  bound/assigned/updated, or when a fixed parameter's type cannot be boxed
+  into a `JsValue` (rejected by `morph check`)
 - `Date` timezone-aware formatting (`toString`, `toLocaleString`), setters,
   `getTimezoneOffset`, non-ISO parsing, and statics other than
   `Date.now`/`Date.parse` (rejected by `morph check`)

@@ -1,0 +1,12 @@
+export const windowConfig = { title: "fail-arguments-nested", width: 800, height: 600 }
+
+function outer(...rest: number[]) {
+  function inner() {
+    return arguments.length
+  }
+  return inner() + rest.length
+}
+
+export default function App() {
+  return (<body><text>{outer(1, 2)}</text></body>)
+}

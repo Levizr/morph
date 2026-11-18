@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-arguments-param", width: 800, height: 600 }
+
+function first(value = arguments[0], ...rest: number[]) {
+  return value + rest.length
+}
+
+export default function App() {
+  return (<body><text>{first(1, 2)}</text></body>)
+}

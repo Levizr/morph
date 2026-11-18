@@ -176,6 +176,13 @@ pub struct CppTranslator<'a> {
     /// Object literals use this to store a callable carrier instead of a
     /// raw function pointer.
     function_reference_starts: HashSet<u32>,
+    /// Rest-parameter signature for tagged-template call sites, keyed by
+    /// the tagged template's start. Fixed tags need no entry.
+    tag_rest_sigs: HashMap<u32, crate::CallableSignature>,
+    /// Enclosing function bodies that expose the synthetic `arguments`
+    /// array. Arrows capture it by value so an escaping closure keeps the
+    /// call arguments alive.
+    arguments_scopes: usize,
     /// Every identifier span the semantic pass resolved to a symbol.
     /// Unresolved spans in snippet translations fall back to ambient
     /// function signatures by name.
@@ -829,6 +836,78 @@ fn unwrap_ts_expression<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> 
     }
 }
 
+/// Resolve a tagged-template tag to a local symbol through TS/parenthesis
+/// wrappers. Member and computed tags have no symbol and stay unsupported.
+fn tag_identifier_symbol<'a>(
+    scoping: &oxc_semantic::Scoping,
+    expr: &Expression<'a>,
+) -> Option<SymbolId> {
+    let Expression::Identifier(id) = unwrap_ts_expression(expr) else {
+        return None;
+    };
+    let reference_id = id.reference_id.get()?;
+    scoping.get_reference(reference_id).symbol_id()
+}
+
+/// True for `String.raw` used as a tagged-template tag.
+fn is_string_raw_tag(expr: &Expression<'_>) -> bool {
+    let Expression::StaticMemberExpression(m) = unwrap_ts_expression(expr) else {
+        return false;
+    };
+    matches!(&m.object, Expression::Identifier(root) if root.name.as_str() == "String")
+        && m.property.name.as_str() == "raw"
+}
+
+/// True for a `.raw` read on a tagged-template strings array. The raw
+/// segments are always strings, so locals initialized from one keep a
+/// textual element type.
+fn is_raw_strings_member(expr: &Expression<'_>) -> bool {
+    match unwrap_ts_expression(expr) {
+        Expression::StaticMemberExpression(member) => member.property.name.as_str() == "raw",
+        _ => false,
+    }
+}
+
+/// Finds reads of the implicit `arguments` binding. Nested non-arrow
+/// functions have their own `arguments`; arrows inherit the enclosing
+/// array, so the scan descends into them.
+struct ArgumentsUse {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ArgumentsUse {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if id.name.as_str() == "arguments" {
+            self.found = true;
+        }
+    }
+    fn visit_function(&mut self, _f: &Function<'a>, _flags: ScopeFlags) {}
+}
+
+fn statements_use_arguments(statements: &[Statement<'_>]) -> bool {
+    let mut finder = ArgumentsUse { found: false };
+    for stmt in statements {
+        finder.visit_statement(stmt);
+    }
+    finder.found
+}
+
+fn body_uses_arguments(body: &FunctionBody<'_>) -> bool {
+    statements_use_arguments(&body.statements)
+}
+
+fn arrow_uses_arguments(f: &ArrowFunctionExpression<'_>) -> bool {
+    let mut finder = ArgumentsUse { found: false };
+    if let Some(expr) = f.body.as_expression() {
+        finder.visit_expression(expr);
+    } else if let Some(body) = f.body.as_function_body() {
+        for stmt in &body.statements {
+            finder.visit_statement(stmt);
+        }
+    }
+    finder.found
+}
+
 /// A supported `.then`/`.catch` callback: a non-async arrow with zero or
 /// one plain identifier parameter. Function-expression callbacks are
 /// rejected because their dynamic `this` has no inline lowering.
@@ -1020,6 +1099,8 @@ impl<'a> CppTranslator<'a> {
             box_loop_bindings: false,
             var_symbol_info: HashMap::new(),
             function_reference_starts: HashSet::new(),
+            tag_rest_sigs: HashMap::new(),
+            arguments_scopes: 0,
             resolved_reference_starts: HashSet::new(),
             hoist_stack: Vec::new(),
             hoist_program_vars: true,
@@ -1128,6 +1209,10 @@ impl<'a> CppTranslator<'a> {
         }
         self.collect_late_vars(program);
         self.collect_js_array_receivers(program);
+        // Tagged-template call sites are per-module: recompute them when a
+        // new program is analyzed instead of reusing another module's map.
+        let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+        self.collect_tag_rest_sigs(program, semantic.scoping());
     }
 
     /// Resolve every symbol's reference spans once, so `var` hoisting can
@@ -1199,6 +1284,96 @@ impl<'a> CppTranslator<'a> {
             }
         }
         self.function_reference_starts = starts;
+    }
+
+    /// Record which tagged-template call sites target a rest-parameter
+    /// function. Fixed tags emit an ordinary call; rest tags must pack
+    /// `[strings, ...substitutions]` into the single `JsArray` parameter.
+    fn collect_tag_rest_sigs(&mut self, program: &Program<'a>, scoping: &oxc_semantic::Scoping) {
+        struct SignatureScan<'s> {
+            scoping: &'s oxc_semantic::Scoping,
+            known: &'s HashMap<String, crate::CallableSignature>,
+            symbols: HashMap<SymbolId, crate::CallableSignature>,
+        }
+        impl<'a> Visit<'a> for SignatureScan<'_> {
+            fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+                if let Some(id) = &f.id
+                    && f.params.rest.is_some()
+                    && let Some(symbol) = id.symbol_id.get()
+                {
+                    self.symbols.insert(
+                        symbol,
+                        crate::CallableSignature { fixed: f.params.items.len(), rest: true },
+                    );
+                }
+                oxc_ast_visit::walk::walk_function(self, f, flags);
+            }
+
+            fn visit_import_specifier(&mut self, s: &ImportSpecifier<'a>) {
+                if s.import_kind == ImportOrExportKind::Type {
+                    return;
+                }
+                self.record(&s.local);
+                oxc_ast_visit::walk::walk_import_specifier(self, s);
+            }
+
+            fn visit_import_default_specifier(&mut self, s: &ImportDefaultSpecifier<'a>) {
+                self.record(&s.local);
+                oxc_ast_visit::walk::walk_import_default_specifier(self, s);
+            }
+        }
+        impl SignatureScan<'_> {
+            fn record(&mut self, local: &BindingIdentifier<'_>) {
+                let Some(symbol) = local.symbol_id.get() else { return };
+                let Some(sig) = self.known.get(local.name.as_str()).cloned() else { return };
+                if sig.rest {
+                    self.symbols.insert(symbol, sig);
+                }
+            }
+        }
+
+        let mut signatures =
+            SignatureScan { scoping, known: &self.ctx.fn_signatures, symbols: HashMap::new() };
+        signatures.visit_program(program);
+
+        struct TagScan<'s> {
+            scoping: &'s oxc_semantic::Scoping,
+            symbols: &'s HashMap<SymbolId, crate::CallableSignature>,
+            known: &'s HashMap<String, crate::CallableSignature>,
+            out: HashMap<u32, crate::CallableSignature>,
+        }
+        impl<'a> Visit<'a> for TagScan<'_> {
+            fn visit_tagged_template_expression(&mut self, t: &TaggedTemplateExpression<'a>) {
+                let resolved = tag_identifier_symbol(self.scoping, &t.tag);
+                let signature = resolved
+                    .and_then(|symbol| self.symbols.get(&symbol).cloned())
+                    // Snippet translation parses a fragment: module-level
+                    // tags are unresolved references whose rest signature
+                    // comes from ambient state by name.
+                    .or_else(|| {
+                        if resolved.is_some() {
+                            return None;
+                        }
+                        let Expression::Identifier(id) = unwrap_ts_expression(&t.tag) else {
+                            return None;
+                        };
+                        self.known.get(id.name.as_str()).filter(|sig| sig.rest).cloned()
+                    });
+                if let Some(sig) = signature {
+                    self.out.insert(t.span.start, sig);
+                }
+                oxc_ast_visit::walk::walk_tagged_template_expression(self, t);
+            }
+        }
+
+        let mut tags = TagScan {
+            scoping,
+            symbols: &signatures.symbols,
+            known: &self.ctx.fn_signatures,
+            out: HashMap::new(),
+        };
+        tags.visit_program(program);
+        self.tag_rest_sigs = tags.out;
     }
 
     /// Record names assigned later in the program.
@@ -3055,7 +3230,12 @@ impl<'a> CppTranslator<'a> {
         }
     }
 
-    fn apply_declarator_storage(&mut self, name: &str, storage: &DeclaratorStorage) {
+    fn apply_declarator_storage(
+        &mut self,
+        d: &VariableDeclarator<'a>,
+        name: &str,
+        storage: &DeclaratorStorage,
+    ) {
         if storage.alloc_type.starts_with("std::shared_ptr<") {
             self.ctx.shared_ptr_vars.insert(name.to_string());
         }
@@ -3064,6 +3244,46 @@ impl<'a> CppTranslator<'a> {
         }
         self.ctx.need(&storage.alloc_type);
         self.ctx.var_types.insert(name.to_string(), storage.alloc_type.clone());
+        // Track declared/gathered element kinds for indexed reads. A
+        // non-array declaration clears any stale entry from a shadowed
+        // binding of the same name.
+        let elem = d
+            .type_annotation
+            .as_ref()
+            .and_then(|annotation| self.array_element_annotation(&annotation.type_annotation))
+            .or_else(|| {
+                let init = d.init.as_ref()?;
+                if is_raw_strings_member(init) {
+                    Some("JsString".to_string())
+                } else if Self::is_string_array_literal(init) {
+                    Some("JsString".to_string())
+                } else {
+                    None
+                }
+            });
+        match elem {
+            Some(elem) => {
+                self.ctx.js_array_elem_types.insert(name.to_string(), elem);
+            }
+            None => {
+                self.ctx.js_array_elem_types.remove(name);
+            }
+        }
+    }
+
+    /// True when an array literal contains only string literals (or
+    /// template literals without substitutions), so every element read is
+    /// provably textual.
+    fn is_string_array_literal(expr: &Expression<'a>) -> bool {
+        let Expression::ArrayExpression(array) = expr else {
+            return false;
+        };
+        !array.elements.is_empty()
+            && array.elements.iter().all(|element| match element {
+                ArrayExpressionElement::StringLiteral(_) => true,
+                ArrayExpressionElement::TemplateLiteral(t) => t.expressions.is_empty(),
+                _ => false,
+            })
     }
 
     fn declarator_init_code(
@@ -3177,7 +3397,7 @@ impl<'a> CppTranslator<'a> {
     ) -> Option<String> {
         let storage = self.declarator_storage(d, name);
         let init_code = self.declarator_init_code(d, &storage).unwrap_or_default();
-        self.apply_declarator_storage(name, &storage);
+        self.apply_declarator_storage(d, name, &storage);
 
         let prefix = if self.ctx.indent_level == 0 { "static " } else { "" };
         let mut final_type = storage.alloc_type;
@@ -3482,6 +3702,9 @@ impl<'a> CppTranslator<'a> {
                     )
                 {
                     return Some("std::string".to_string());
+                }
+                if m.property.name.as_str() == "raw" && self.receiver_is_js_array_like(&m.object) {
+                    return Some("JsArray".to_string());
                 }
                 let obj_type = self.infer_type_from_init(&m.object)?;
                 if obj_type == "JsObject" || obj_type == "JsValue" || obj_type == "JsArray" {
@@ -5588,6 +5811,14 @@ impl<'a> CppTranslator<'a> {
         let mut lines = vec!["{".to_string()];
         let old = self.ctx.indent_level;
         self.ctx.indent_level = old + 1;
+        let mut arguments_scope = false;
+        if body_uses_arguments(body)
+            && let Some(prelude) = params.and_then(|params| self.arguments_prelude(params))
+        {
+            lines.push(prelude);
+            arguments_scope = true;
+            self.arguments_scopes += 1;
+        }
         if let Some(prelude) = params.and_then(|params| self.destructured_param_prelude(params)) {
             lines.push(prelude);
         }
@@ -5605,9 +5836,43 @@ impl<'a> CppTranslator<'a> {
         if let Some(scope) = scope {
             scope.restore(&mut self.ctx);
         }
+        if arguments_scope {
+            self.arguments_scopes -= 1;
+        }
         self.ctx.indent_level = old;
         lines.push(format!("{}}}", self.indent()));
         lines.join("\n")
+    }
+
+    /// Synthetic `arguments` array for a rest-parameter function. Fixed
+    /// parameters are boxed in source order, then the rest array is spread
+    /// into the same packed list, exactly matching the JS argument values.
+    fn arguments_prelude(&mut self, params: &FormalParameters<'a>) -> Option<String> {
+        let rest = params.rest.as_ref()?;
+        self.ctx.need("JsArray");
+        self.ctx.need("JsValue");
+        self.ctx.var_types.insert("arguments".to_string(), "JsArray".to_string());
+        // Call values mix parameter kinds, so indexed reads stay dynamic
+        // rather than assuming a number.
+        self.ctx.js_array_elem_types.insert("arguments".to_string(), "JsValue".to_string());
+        let mut items = Vec::new();
+        for p in &params.items {
+            let (name, _) = self.binding_to_identifier(&p.pattern);
+            if name.starts_with("/*") {
+                return None;
+            }
+            items.push(format!("morph::js_value_from({name})"));
+        }
+        let (rest_name, _) = self.binding_to_identifier(&rest.rest.argument);
+        if rest_name.starts_with("/*") {
+            return None;
+        }
+        items.push(format!("morph::js_spread({rest_name})"));
+        Some(format!(
+            "{}JsArray arguments = morph::js_array_pack({{{}}});",
+            self.indent(),
+            items.join(", ")
+        ))
     }
 
     fn format_params(&mut self, params: &FormalParameters<'a>) -> String {
@@ -5675,6 +5940,21 @@ impl<'a> CppTranslator<'a> {
             let cpp_type = self.wrap_type(&cpp_type);
             self.ctx.need(&cpp_type);
             self.ctx.var_types.insert(name.clone(), cpp_type.clone());
+            // A declared array annotation fixes its element kind. Keep it
+            // so `xs[i] + ...` knows whether to unwrap a number or keep JS
+            // string concatenation.
+            if let Some(annotation) = &p.type_annotation {
+                match self.array_element_annotation(&annotation.type_annotation) {
+                    Some(elem) => {
+                        self.ctx.js_array_elem_types.insert(name.clone(), elem);
+                    }
+                    None => {
+                        self.ctx.js_array_elem_types.remove(&name);
+                    }
+                }
+            } else {
+                self.ctx.js_array_elem_types.remove(&name);
+            }
             let param_cpp = param_type(&cpp_type);
             if param_cpp == "std::string_view" {
                 self.ctx.need("std::string_view");
@@ -5697,6 +5977,25 @@ impl<'a> CppTranslator<'a> {
             let cpp_type = self.wrap_type(&cpp_type);
             self.ctx.need(&cpp_type);
             self.ctx.var_types.insert(name.clone(), cpp_type.clone());
+            // Rest annotations name their element type directly
+            // (`...values: number[]` -> `JsNumber`).
+            match rest.type_annotation.as_ref().map(|annotation| {
+                resolve_type_annotation(
+                    Some(annotation),
+                    "auto",
+                    &self.ctx.template_params,
+                    false,
+                    &self.ctx.class_names,
+                    &self.ctx.enums,
+                )
+            }) {
+                Some(elem) => {
+                    self.ctx.js_array_elem_types.insert(name.clone(), elem);
+                }
+                None => {
+                    self.ctx.js_array_elem_types.remove(&name);
+                }
+            }
             let param_cpp = param_type(&cpp_type);
             parts.push(format!("{} {}", param_cpp, name));
         }
@@ -6628,6 +6927,8 @@ impl<'a> CppTranslator<'a> {
                                 }
                             }
                             // Check for this.prop = rhs
+                            let stmt_uses_arguments =
+                                statements_use_arguments(std::slice::from_ref(stmt));
                             let mut is_this_assign = false;
                             if let Statement::ExpressionStatement(es) = stmt {
                                 if let Expression::AssignmentExpression(assign) = &es.expression {
@@ -6649,6 +6950,7 @@ impl<'a> CppTranslator<'a> {
                                                     self.emit_expression(&assign.right)
                                                 };
                                                 if !has_destructured
+                                                    && !stmt_uses_arguments
                                                     && initialized_fields.insert(prop.clone())
                                                 {
                                                     init_entries.push(format!(
@@ -6677,13 +6979,26 @@ impl<'a> CppTranslator<'a> {
                     // Build body with remaining statements. Destructured
                     // constructor params bind after the initializer list
                     // because the prelude names are locals, not parameters.
-                    let body_str = if remaining.is_empty() && !has_destructured {
+                    let uses_arguments = m
+                        .value
+                        .body
+                        .as_ref()
+                        .is_some_and(|body| statements_use_arguments(&body.statements));
+                    let body_str = if remaining.is_empty() && !has_destructured && !uses_arguments {
                         "{}".to_string()
                     } else {
                         let mut lines = vec!["{".to_string()];
                         let old_indent = self.ctx.indent_level;
                         self.ctx.indent_level = old_indent + 1;
                         self.ctx.fn_body_depth += 1;
+                        let mut arguments_scope = false;
+                        if uses_arguments
+                            && let Some(prelude) = self.arguments_prelude(&m.value.params)
+                        {
+                            lines.push(prelude);
+                            arguments_scope = true;
+                            self.arguments_scopes += 1;
+                        }
                         if has_destructured
                             && let Some(prelude) = self.destructured_param_prelude(&m.value.params)
                         {
@@ -6693,6 +7008,9 @@ impl<'a> CppTranslator<'a> {
                             if let Some(code) = self.emit_statement(stmt) {
                                 lines.push(code);
                             }
+                        }
+                        if arguments_scope {
+                            self.arguments_scopes -= 1;
                         }
                         self.ctx.fn_body_depth -= 1;
                         self.ctx.indent_level = old_indent;
@@ -7112,20 +7430,7 @@ impl<'a> CppTranslator<'a> {
                 self.private_field_access(&p.object, &field_name, &obj)
             }
             Expression::ChainExpression(chain) => self.emit_chain(chain),
-            Expression::TaggedTemplateExpression(t) => {
-                if let Expression::StaticMemberExpression(m) = &t.tag {
-                    if matches!(&m.object, Expression::Identifier(id) if id.name.as_str() == "String")
-                        && m.property.name.as_str() == "raw"
-                    {
-                        return self.emit_string_raw(t);
-                    }
-                }
-                format!(
-                    "{}({})",
-                    self.emit_expression(&t.tag),
-                    self.emit_template_literal(&t.quasi)
-                )
-            }
+            Expression::TaggedTemplateExpression(t) => self.emit_tagged_template(t),
             Expression::ImportExpression(_) => "/* import */".to_string(),
             Expression::YieldExpression(y) => {
                 if let Some(arg) = &y.argument {
@@ -7239,17 +7544,136 @@ impl<'a> CppTranslator<'a> {
     /// unprocessed) and interpolate substitutions in order.
     fn emit_string_raw(&mut self, t: &TaggedTemplateExpression<'a>) -> String {
         self.ctx.need("morph::js_string_extras");
-        let mut parts: Vec<String> = Vec::new();
-        for (i, quasi) in t.quasi.quasis.iter().enumerate() {
-            parts.push(format!("\"{}\"", escape_cpp_text(quasi.value.raw.as_str())));
-            if let Some(expr) = t.quasi.expressions.get(i) {
-                parts.push(self.emit_expression(expr));
+        self.ctx.need("JsArray");
+        let raw_parts: Vec<String> = t
+            .quasi
+            .quasis
+            .iter()
+            .map(|q| format!("\"{}\"", escape_cpp_text(q.value.raw.as_str())))
+            .collect();
+        if t.quasi.expressions.is_empty() {
+            return raw_parts.into_iter().next().unwrap_or_default();
+        }
+        // C++ argument evaluation order is unspecified; stage every
+        // substitution in source order before concatenating.
+        let serial = self.destructure_count;
+        self.destructure_count += 1;
+        let mut lets = Vec::new();
+        let mut parts = Vec::new();
+        for (index, quasi) in raw_parts.into_iter().enumerate() {
+            parts.push(quasi);
+            if let Some(expr) = t.quasi.expressions.get(index) {
+                let name = format!("__raw_sub_{serial}_{index}");
+                lets.push(format!("auto {name} = {};", self.emit_expression(expr)));
+                parts.push(name);
             }
         }
-        if parts.len() == 1 {
-            return parts.pop().unwrap_or_default();
+        let capture = self.expression_capture();
+        format!(
+            "{capture}() {{ {} return morph::js_string_concat({}); }}()",
+            lets.join(" "),
+            parts.join(", ")
+        )
+    }
+
+    /// Capture list for an immediately-invoked expression helper. Namespace
+    /// scope forbids captures; inside any function/closure `[&]` keeps the
+    /// surrounding locals reachable.
+    fn expression_capture(&self) -> &'static str {
+        if self.ctx.fn_body_depth == 0 && self.ctx.arrow_depth == 0 && self.ctx.fn_expr_depth == 0 {
+            "[]"
+        } else {
+            "[&]"
         }
-        format!("morph::js_string_concat({})", parts.join(", "))
+    }
+
+    /// Cooked strings plus their `.raw` source segments for a tagged
+    /// template. Both arrays have one entry per quasi, matching JS.
+    fn emit_template_strings(&mut self, t: &TemplateLiteral<'a>) -> String {
+        self.ctx.need("JsArray");
+        let cooked: Vec<String> = t
+            .quasis
+            .iter()
+            .map(|q| {
+                q.value.cooked.as_ref().map_or_else(
+                    || "JsValue(JsUndefined{})".to_string(),
+                    |c| cpp_string_literal(c.as_str()),
+                )
+            })
+            .collect();
+        let raw: Vec<String> =
+            t.quasis.iter().map(|q| cpp_string_literal(q.value.raw.as_str())).collect();
+        format!("morph::js_template_strings({{{}}}, {{{}}})", cooked.join(", "), raw.join(", "))
+    }
+
+    /// Lower `tag\`...\``. JS evaluates the tag first, then builds the
+    /// template strings array, then evaluates substitutions left to right.
+    /// Supported tags are effect-free identifiers/inline arrows, so only the
+    /// substitutions need staging to make C++ evaluation order explicit.
+    fn emit_tagged_template(&mut self, t: &TaggedTemplateExpression<'a>) -> String {
+        if is_string_raw_tag(&t.tag) {
+            return self.emit_string_raw(t);
+        }
+        self.ctx.need("JsArray");
+        self.ctx.need("JsValue");
+        let serial = self.destructure_count;
+        self.destructure_count += 1;
+        let strings_name = format!("__tag_strings_{serial}");
+        let strings = self.emit_template_strings(&t.quasi);
+        let mut lets = vec![format!("auto {strings_name} = {strings};")];
+        let mut subs = Vec::new();
+        for (index, expr) in t.quasi.expressions.iter().enumerate() {
+            let name = format!("__tag_sub_{serial}_{index}");
+            lets.push(format!("auto {name} = {};", self.emit_expression(expr)));
+            subs.push(name);
+        }
+        let tag = self.emit_expression(&t.tag);
+        let call = if let Some(sig) = self.tag_rest_sigs.get(&t.span.start).cloned() {
+            self.emit_rest_tag_call(&tag, &strings_name, &subs, &sig)
+        } else {
+            let mut args = vec![strings_name];
+            args.extend(subs);
+            format!("{tag}({})", args.join(", "))
+        };
+        let capture = self.expression_capture();
+        format!("{capture}() {{ {} return {call}; }}()", lets.join(" "))
+    }
+
+    /// Arguments for a rest-parameter tag. JS passes the strings array as
+    /// argument zero; the native signature takes its fixed parameters and
+    /// then one packed `JsArray` for the rest.
+    fn emit_rest_tag_call(
+        &mut self,
+        tag: &str,
+        strings_name: &str,
+        subs: &[String],
+        sig: &crate::CallableSignature,
+    ) -> String {
+        self.ctx.need("JsArray");
+        self.ctx.need("JsValue");
+        if sig.fixed == 0 {
+            // `function tag(...args)`: every JS argument lands in the one
+            // packed array, including the strings array itself.
+            let mut items = vec![strings_name.to_string()];
+            items.extend(subs.iter().map(|sub| format!("morph::js_value_from({sub})")));
+            return format!("{tag}(morph::js_array_pack({{{}}}))", items.join(", "));
+        }
+        let fixed_subs = sig.fixed - 1;
+        let mut args = vec![strings_name.to_string()];
+        args.extend(subs.iter().take(fixed_subs).cloned());
+        let tail = &subs[fixed_subs.min(subs.len())..];
+        if tail.is_empty() {
+            args.push("JsArray{}".to_string());
+        } else {
+            args.push(format!(
+                "morph::js_array_pack({{{}}})",
+                tail.iter()
+                    .map(|sub| format!("morph::js_value_from({sub})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        format!("{tag}({})", args.join(", "))
     }
 
     fn emit_array(&mut self, arr: &ArrayExpression<'a>) -> String {
@@ -8505,6 +8929,16 @@ impl<'a> CppTranslator<'a> {
             return format!("morph::js_has_property({}, {})", right, left);
         }
 
+        // A declared `string[]` element keeps JS concatenation: `+` must
+        // stringify the other side instead of unwrapping the element as a
+        // number.
+        if op == "+" && (self.jsarray_text_index(&b.left) || self.jsarray_text_index(&b.right)) {
+            self.ctx.need("morph::js_string_extras");
+            let left = self.emit_expression(&b.left);
+            let right = self.emit_expression(&b.right);
+            return format!("morph::js_string_concat({left}, {right})");
+        }
+
         if let Some(comparison_kind) = ComparisonKind::from_binary_operator(op) {
             let left_class = self.comparison_operand_class(&b.left);
             let right_class = self.comparison_operand_class(&b.right);
@@ -8617,13 +9051,19 @@ impl<'a> CppTranslator<'a> {
                 return var_type == "JsValue";
             }
         }
-        // Computed member on JsArray/JsObject returns JsValue (needs int conversion in numeric context)
+        // Computed member on JsArray/JsObject returns JsValue (needs int
+        // conversion in numeric context). A declared element type decides:
+        // string/boxed elements keep JS operator semantics.
         if let Expression::ComputedMemberExpression(m) = expr {
+            if let Some(elem) = self.jsarray_var_elem_type(expr) {
+                return match elem {
+                    Some(elem) => Self::is_numeric_element_type(elem),
+                    None => true,
+                };
+            }
             if let Expression::Identifier(id) = &m.object {
                 if let Some(var_type) = self.ctx.var_types.get(id.name.as_str()) {
-                    return var_type == "JsArray"
-                        || var_type == "JsObject"
-                        || var_type == "JsValue";
+                    return var_type == "JsObject" || var_type == "JsValue";
                 }
             }
         }
@@ -8656,16 +9096,104 @@ impl<'a> CppTranslator<'a> {
         }
     }
 
+    /// Element type of a `JsArray`-backed variable, when known. `Some(None)`
+    /// means the variable is a `JsArray` but its element kind is unknown
+    /// (e.g. untyped `arguments`).
+    fn jsarray_var_elem_type(&self, expr: &Expression<'a>) -> Option<Option<&str>> {
+        let Expression::ComputedMemberExpression(m) = expr else {
+            return None;
+        };
+        let Expression::Identifier(id) = &m.object else {
+            return None;
+        };
+        let ty = self.ctx.var_types.get(id.name.as_str())?;
+        let bare = ty
+            .strip_prefix("std::shared_ptr<")
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or(ty);
+        if bare != "JsArray" {
+            return None;
+        }
+        Some(self.ctx.js_array_elem_types.get(id.name.as_str()).map(String::as_str))
+    }
+
     fn is_jsarray_index(&self, expr: &Expression<'a>) -> bool {
         // Check if expression is a computed member access on a JsArray variable
-        if let Expression::ComputedMemberExpression(m) = expr {
-            if let Expression::Identifier(id) = &m.object {
-                if let Some(var_type) = self.ctx.var_types.get(id.name.as_str()) {
-                    return var_type == "JsArray";
-                }
+        match self.jsarray_var_elem_type(expr) {
+            Some(Some(elem)) => {
+                // A declared element type fixes the read's C++ shape: only
+                // numeric elements need the `std::get<JsNumber>` unwrap.
+                // Strings and boxed values keep JS `+` semantics.
+                Self::is_numeric_element_type(elem)
             }
+            // Unknown elements keep the historical numeric coercion.
+            Some(None) => true,
+            None => false,
         }
-        false
+    }
+
+    /// C++ element types that lower through `std::get<JsNumber>` in numeric
+    /// contexts. `JsValue` (and anything boxed) stays dynamic.
+    fn is_numeric_element_type(elem: &str) -> bool {
+        matches!(
+            elem,
+            "JsNumber"
+                | "int"
+                | "int8_t"
+                | "int16_t"
+                | "int32_t"
+                | "int64_t"
+                | "uint8_t"
+                | "uint16_t"
+                | "uint32_t"
+                | "uint64_t"
+                | "size_t"
+                | "float"
+                | "double"
+        )
+    }
+
+    /// True when an indexed read provably yields a string, so `+` must
+    /// concatenate (and stringify the other side) instead of adding.
+    fn jsarray_text_index(&self, expr: &Expression<'a>) -> bool {
+        matches!(
+            self.jsarray_var_elem_type(expr).flatten(),
+            Some("JsString" | "std::string" | "std::string_view" | "char")
+        )
+    }
+
+    /// Element type named by a TS array annotation (`string[]`,
+    /// `Array<number>`, or a parenthesized form).
+    fn array_element_annotation(&self, annotation: &TSType<'a>) -> Option<String> {
+        match annotation {
+            TSType::TSArrayType(array) => Some(resolve_type(
+                Some(&array.element_type),
+                "auto",
+                &self.ctx.template_params,
+                true,
+                &self.ctx.class_names,
+                &self.ctx.enums,
+            )),
+            TSType::TSParenthesizedType(paren) => {
+                self.array_element_annotation(&paren.type_annotation)
+            }
+            TSType::TSTypeReference(reference) => {
+                let name = ts_type_name_to_string(&reference.type_name);
+                if !matches!(name.as_str(), "Array" | "ReadonlyArray") {
+                    return None;
+                }
+                let first = reference.type_arguments.as_ref()?.params.first()?;
+                Some(resolve_type(
+                    Some(first),
+                    "auto",
+                    &self.ctx.template_params,
+                    true,
+                    &self.ctx.class_names,
+                    &self.ctx.enums,
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// Decide whether a string-method call should use morph::strutil:: helpers (native)
@@ -10845,6 +11373,14 @@ impl<'a> CppTranslator<'a> {
             }
             return format!("(int)({}.size())", obj);
         }
+        // Tagged-template strings arrays expose their raw source segments
+        // through `.raw`; route the property through the runtime brackets so
+        // JsArray/JsValue receivers share the same lookup. `.raw` is always
+        // an array in JS, so normalize the JsValue lookup.
+        if prop == "raw" && self.receiver_is_js_array_like(&m.object) {
+            self.ctx.need("JsArray");
+            return format!("morph::js_array_view({}[\"raw\"])", obj);
+        }
         // Known JsString/JsArray methods should use dot, not bracket
         if matches!(
             prop.as_str(),
@@ -10886,6 +11422,23 @@ impl<'a> CppTranslator<'a> {
             return format!("{}->{}", obj, prop);
         }
         format!("{}.{}", obj, prop)
+    }
+
+    /// Receiver type check for array-like JS value members (`.raw` on a
+    /// tagged-template strings array). Native vectors keep dot access.
+    fn receiver_is_js_array_like(&self, expr: &Expression<'a>) -> bool {
+        if let Expression::Identifier(id) = expr
+            && let Some(ty) = self.ctx.var_types.get(id.name.as_str())
+        {
+            if let Some(inner) =
+                ty.strip_prefix("std::shared_ptr<").and_then(|value| value.strip_suffix('>'))
+            {
+                return matches!(inner.trim(), "JsArray" | "JsValue" | "JsLateValue");
+            }
+            return matches!(ty.as_str(), "JsArray" | "JsValue" | "JsLateValue");
+        }
+        self.infer_type_from_init(expr)
+            .is_some_and(|ty| matches!(ty.as_str(), "JsArray" | "JsValue" | "JsLateValue"))
     }
 
     fn should_use_bracket(&self, obj_node: &Expression<'a>, obj_str: &str) -> bool {
@@ -11507,7 +12060,7 @@ impl<'a> CppTranslator<'a> {
     }
 
     fn emit_arrow(&mut self, f: &ArrowFunctionExpression<'a>) -> String {
-        let capture = self.lambda_capture(&f.params);
+        let capture = self.lambda_capture_arrow(f, arrow_uses_arguments(f));
         // Nested arrows capture enclosing arrow locals (e.g. an effect's
         // timer handle read by its cleanup closure): `lambda_capture`
         // consults this depth, so it is raised before the body emits.
@@ -11683,6 +12236,25 @@ impl<'a> CppTranslator<'a> {
     /// Parameters shadowing an outer name are never captured: the body
     /// reads the parameter.
     fn lambda_capture(&self, params: &FormalParameters<'a>) -> String {
+        self.lambda_capture_impl(params, false)
+    }
+
+    /// Arrow capture list. An arrow that reads `arguments` inherits the
+    /// enclosing rest function's synthetic array, so it must copy that
+    /// local by value to stay valid after the function returns.
+    fn lambda_capture_arrow(
+        &self,
+        f: &ArrowFunctionExpression<'a>,
+        uses_arguments: bool,
+    ) -> String {
+        self.lambda_capture_impl(&f.params, uses_arguments && self.arguments_scopes > 0)
+    }
+
+    fn lambda_capture_impl(
+        &self,
+        params: &FormalParameters<'a>,
+        capture_arguments: bool,
+    ) -> String {
         if self.ctx.fn_body_depth == 0 && self.ctx.arrow_depth == 0 {
             return "[]".to_string();
         }
@@ -11696,6 +12268,9 @@ impl<'a> CppTranslator<'a> {
             .filter(|var| self.ctx.shared_ptr_vars.contains(var))
             .filter(|var| !Self::params_bind_name(params, var))
             .collect();
+        if capture_arguments && !Self::params_bind_name(params, "arguments") {
+            held.push("arguments".to_string());
+        }
         held.sort();
         if held.is_empty() {
             return "[&]".to_string();
@@ -11870,6 +12445,106 @@ mod tests {
         assert!(out.contains("morph::js_function([&](JsNumber n)"), "{out}");
         assert!(out.contains("morph::js_method([&](JsValue _jsThis)"), "{out}");
         assert!(out.contains("morph::js_function([&]()"), "{out}");
+    }
+
+    #[test]
+    fn tagged_templates_build_strings_and_stage_substitutions() {
+        let out = translate_analyzed(
+            r#"function collect(strings: string[], ...values: string[]) {
+                 return strings.join("|") + values.join(",")
+               }
+               function run() { console.log(collect`a${'x'}b${'y'}c`) }"#,
+        );
+        assert!(
+            out.contains(
+                "morph::js_template_strings({\"a\", \"b\", \"c\"}, {\"a\", \"b\", \"c\"})"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "collect(__tag_strings_0, morph::js_array_pack({morph::js_value_from(__tag_sub_0_0), morph::js_value_from(__tag_sub_0_1)}))"
+            ),
+            "{out}"
+        );
+        // The tag must stay a direct call so default arguments and function
+        // declarations keep their identity (staging decays to a pointer).
+        assert!(!out.contains("auto __tag_0"), "{out}");
+    }
+
+    #[test]
+    fn tagged_template_fixed_tags_and_arrows_keep_their_shape() {
+        let out = translate_analyzed(
+            r#"function fixed(strings: string[], a: string, b: string = "B") {
+                 return strings.join("|") + a + ":" + b
+               }
+               const arrowTag = (strings: string[], value: number) => strings[0] + value + strings[1]
+               function run() { console.log(fixed`p${'A'}q`, arrowTag`n=${3}!`) }"#,
+        );
+        assert!(out.contains("fixed(__tag_strings_0, __tag_sub_0_0)"), "{out}");
+        assert!(out.contains("morph::js_string_concat(strings[0], value)"), "{out}");
+        assert!(!out.contains("std::get<JsNumber>(strings[0].inner)"), "{out}");
+    }
+
+    #[test]
+    fn tagged_template_raw_segments_and_string_raw() {
+        let out = translate_analyzed(
+            r#"function rawSegments(strings: string[], value: string) {
+                 const raw = strings.raw
+                 return raw[0] + value
+               }
+               function run() { console.log(rawSegments`a\n${'X'}b`, String.raw`a\n${4}b`) }"#,
+        );
+        assert!(out.contains("morph::js_array_view(strings[\"raw\"])"), "{out}");
+        assert!(out.contains("morph::js_string_concat(raw[0], value)"), "{out}");
+        assert!(out.contains("morph::js_string_concat(\"a\\\\n\", __raw_sub_"), "{out}");
+        assert!(!out.contains("std::get<JsNumber>(raw[0].inner)"), "{out}");
+    }
+
+    #[test]
+    fn arguments_packs_rest_values_and_arrows_capture_it() {
+        let out = translate_analyzed(
+            r#"function summary(prefix: string, ...values: number[]) {
+                 return prefix + arguments.length + ":" + arguments[0] + values.join(",")
+               }
+               function capture(...values: number[]) {
+                 const read = () => arguments[0]
+                 return read()
+               }"#,
+        );
+        assert!(
+            out.contains(
+                "JsArray arguments = morph::js_array_pack({morph::js_value_from(prefix), morph::js_spread(values)});"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("arguments[0]"), "{out}");
+        assert!(!out.contains("std::get<JsNumber>(arguments[0].inner)"), "{out}");
+        assert!(out.contains("[&, arguments]"), "{out}");
+    }
+
+    #[test]
+    fn constructor_arguments_stay_in_the_body() {
+        let out = translate_analyzed(
+            r#"class Box {
+                 count = 0
+                 first = ""
+                 constructor(label: string, ...items: number[]) {
+                   this.count = arguments.length
+                   this.first = label + arguments[1]
+                 }
+               }"#,
+        );
+        assert!(
+            out.contains(
+                "JsArray arguments = morph::js_array_pack({morph::js_value_from(label), morph::js_spread(items)});"
+            ),
+            "{out}"
+        );
+        // Reading `arguments` prevents the initializer-list move; the
+        // assignments must still run in the constructor body.
+        assert!(out.contains("(this->count = (int)(arguments.size()));"), "{out}");
+        assert!(out.contains("(this->first = label + arguments[1]);"), "{out}");
     }
 
     #[test]

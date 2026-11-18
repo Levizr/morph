@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-tag-generic", width: 800, height: 600 }
+
+function tag<T>(strings: string[]) {
+  return strings[0]
+}
+
+export default function App() {
+  return (<body><text>{tag`x`}</text></body>)
+}

@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-arguments-unboxable", width: 800, height: 600 }
+
+function count(values: string[], ...rest: number[]) {
+  return arguments.length
+}
+
+export default function App() {
+  return (<body><text>{count(['a'], 1)}</text></body>)
+}

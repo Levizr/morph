@@ -1,0 +1,8 @@
+export const windowConfig = { title: "fail-tag-computed", width: 800, height: 600 }
+
+const tags = [(strings: string[]) => strings[0]]
+const key = 0
+
+export default function App() {
+  return (<body><text>{tags[key]`x`}</text></body>)
+}

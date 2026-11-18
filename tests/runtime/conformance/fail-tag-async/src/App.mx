@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-tag-async", width: 800, height: 600 }
+
+async function tag(strings: string[]) {
+  return strings[0]
+}
+
+export default function App() {
+  return (<body><text>{tag`x`}</text></body>)
+}

@@ -56,6 +56,7 @@ const NATIVE_GLOBALS: &[&str] = &[
     "RegExp",
     "Map",
     "Set",
+    "arguments",
 ];
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
@@ -1272,6 +1273,15 @@ struct JsSyntaxVisitor<'s> {
     /// emitted before function definitions, so a stored function reference
     /// there needs a declared return type.
     function_depth: usize,
+    /// Nearest non-arrow function frames for `arguments`. Arrows inherit
+    /// the enclosing frame because they capture its `arguments`.
+    arguments_frames: Vec<ArgumentsFrame>,
+    /// While inside a function/arrow parameter list: `arguments` there
+    /// has no synthetic local in our lowering.
+    parameter_depth: usize,
+    /// While walking `super(...)` arguments, which lower into the C++
+    /// constructor initializer list before the body's `arguments` exists.
+    super_call_depth: usize,
 }
 
 /// Collect class expressions that appear directly as a `const`/`let`
@@ -2142,6 +2152,10 @@ fn call_spread_supported(call: &CallExpression<'_>) -> bool {
 
 impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if id.name.as_str() == "arguments" {
+            self.check_arguments_reference(id.span.start);
+            return;
+        }
         let Some(symbol) = self.reference_symbol(id) else {
             return;
         };
@@ -2280,7 +2294,15 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
                 ));
             }
         }
-        oxc_ast_visit::walk::walk_call_expression(self, e);
+        if matches!(&e.callee, Expression::Super(_)) {
+            // `super(...)` lowers into the C++ constructor initializer list,
+            // before the body's synthetic `arguments` exists.
+            self.super_call_depth += 1;
+            oxc_ast_visit::walk::walk_call_expression(self, e);
+            self.super_call_depth -= 1;
+        } else {
+            oxc_ast_visit::walk::walk_call_expression(self, e);
+        }
     }
     fn visit_for_in_statement(&mut self, f: &ForInStatement<'a>) {
         let pattern_binding = match &f.left {
@@ -2392,13 +2414,24 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
             return;
         }
         self.function_depth += 1;
+        self.arguments_frames.push(arguments_frame(&f.params));
         oxc_ast_visit::walk::walk_function(self, f, flags);
+        self.arguments_frames.pop();
         self.function_depth -= 1;
     }
     fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
         self.function_depth += 1;
+        // Arrows keep the nearest non-arrow frame: their `arguments` is the
+        // enclosing function's array.
         oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
         self.function_depth -= 1;
+    }
+    fn visit_formal_parameters(&mut self, params: &FormalParameters<'a>) {
+        // Default initializers run before our synthetic `arguments` local
+        // exists; reject reads there instead of emitting an undeclared name.
+        self.parameter_depth += 1;
+        oxc_ast_visit::walk::walk_formal_parameters(self, params);
+        self.parameter_depth -= 1;
     }
     fn visit_with_statement(&mut self, e: &WithStatement<'a>) {
         self.out.push((
@@ -2509,6 +2542,13 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
         oxc_ast_visit::walk::walk_formal_parameter_rest(self, p);
     }
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        if id.name.as_str() == "arguments" {
+            self.out.push((
+                id.span.start,
+                "binding named `arguments`",
+                "`arguments` is the implicit call-value array; rename the binding",
+            ));
+        }
         if CPP_KEYWORDS.contains(&id.name.as_str()) {
             self.out.push((
                 id.span.start,
@@ -2516,6 +2556,28 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
                 "Rename the binding — C++ reserves this word",
             ));
         }
+    }
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target {
+            if id.name.as_str() == "arguments" {
+                self.out.push((
+                    id.span.start,
+                    "assignment to `arguments`",
+                    "`arguments` is read-only in the supported lowering; copy it to a local first",
+                ));
+                return;
+            }
+        }
+        oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
+    }
+    fn visit_tagged_template_expression(&mut self, t: &TaggedTemplateExpression<'a>) {
+        // A tag identifier is a direct call target, not a rest callable
+        // escaping as a value.
+        if let Expression::Identifier(id) = unwrap_ts_expr(&t.tag) {
+            self.consumed_rest_refs.insert(id.span.start);
+        }
+        self.check_tagged_template(t);
+        oxc_ast_visit::walk::walk_tagged_template_expression(self, t);
     }
     fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
         self.check_member_key(&p.key);
@@ -2540,9 +2602,10 @@ impl JsSyntaxVisitor<'_> {
         if property.method {
             let value = unwrap_ts_expr(&property.value);
             return match value {
-                Expression::FunctionExpression(f) => {
-                    Self::function_shape_issue(function_shape_of_function(f), false)
-                }
+                Expression::FunctionExpression(f) => Self::function_shape_issue(
+                    function_shape_of_function(f, FunctionShapeKind::Expression),
+                    false,
+                ),
                 _ => None,
             };
         }
@@ -2551,9 +2614,10 @@ impl JsSyntaxVisitor<'_> {
             Expression::ArrowFunctionExpression(f) => {
                 Self::function_shape_issue(function_shape_of_arrow(f), true)
             }
-            Expression::FunctionExpression(f) => {
-                Self::function_shape_issue(function_shape_of_function(f), true)
-            }
+            Expression::FunctionExpression(f) => Self::function_shape_issue(
+                function_shape_of_function(f, FunctionShapeKind::Expression),
+                true,
+            ),
             Expression::Identifier(id) => {
                 let symbol = self.reference_symbol(id)?;
                 let shape = self.function_shapes.get(&symbol).copied()?;
@@ -2607,6 +2671,170 @@ impl JsSyntaxVisitor<'_> {
             ));
         }
         None
+    }
+
+    /// Validate one use of the implicit `arguments` binding. The lowering
+    /// materializes a `JsArray` at the top of rest-parameter functions and
+    /// constructors; every other position has no such local.
+    fn check_arguments_reference(&mut self, start: u32) {
+        if self.parameter_depth > 0 {
+            self.out.push((
+                start,
+                "`arguments` in a parameter list",
+                "Read `arguments` from the function body; parameter defaults run before the synthetic array exists",
+            ));
+            return;
+        }
+        if self.super_call_depth > 0 {
+            self.out.push((
+                start,
+                "`arguments` in `super(...)` arguments",
+                "`super(...)` runs in the C++ initializer list; forward values through constructor parameters instead",
+            ));
+            return;
+        }
+        let Some(frame) = self.arguments_frames.last() else {
+            self.out.push((
+                start,
+                "`arguments` outside a function",
+                "Use it inside a function or constructor that declares a rest parameter",
+            ));
+            return;
+        };
+        if !frame.has_rest {
+            self.out.push((
+                start,
+                "`arguments` in a function without a rest parameter",
+                "Add a rest parameter (`...rest`) so the call values can be packed",
+            ));
+            return;
+        }
+        if !frame.fixed_boxable {
+            self.out.push((
+                start,
+                "`arguments` with unboxable fixed parameters",
+                "Annotate every fixed parameter with a JS-boxable type (string, number, boolean, any, object, or a literal/union of those)",
+            ));
+        }
+    }
+
+    /// `String.raw` is built in; every other tag must be a local
+    /// declaration/arrow the lowering can call with the strings array.
+    fn is_string_raw_builtin_tag(&self, tag: &Expression<'_>) -> bool {
+        let Expression::StaticMemberExpression(member) = unwrap_ts_expr(tag) else {
+            return false;
+        };
+        let Expression::Identifier(root) = &member.object else {
+            return false;
+        };
+        root.name.as_str() == "String"
+            && member.property.name.as_str() == "raw"
+            && self.reference_symbol(root).is_none()
+    }
+
+    /// Reject tagged templates whose tag or substitution count has no
+    /// correct C++ call shape. Values are staged in source order by codegen.
+    fn check_tagged_template(&mut self, t: &TaggedTemplateExpression<'_>) {
+        if self.is_string_raw_builtin_tag(&t.tag) {
+            return;
+        }
+        if t.type_arguments.is_some() {
+            self.out.push((
+                t.span.start,
+                "tagged template with type arguments",
+                "Remove the explicit type arguments; the tag is called with the strings array and substitutions",
+            ));
+            return;
+        }
+        let shape = match unwrap_ts_expr(&t.tag) {
+            Expression::ArrowFunctionExpression(f) => function_shape_of_arrow(f),
+            Expression::Identifier(id) => {
+                let Some(symbol) = self.reference_symbol(id) else {
+                    self.out.push((
+                        t.span.start,
+                        "template tag that is not a local function declaration",
+                        "Use a local function or const arrow as the tag, or `String.raw`",
+                    ));
+                    return;
+                };
+                let Some(shape) = self.function_shapes.get(&symbol).copied() else {
+                    self.out.push((
+                        t.span.start,
+                        "template tag that is not a local function declaration",
+                        "Use a local function or const arrow as the tag, or `String.raw`",
+                    ));
+                    return;
+                };
+                if shape.kind == FunctionShapeKind::Expression {
+                    self.out.push((
+                        t.span.start,
+                        "function-expression template tag",
+                        "Bind the tag as a function declaration or a const arrow",
+                    ));
+                    return;
+                }
+                shape
+            }
+            _ => {
+                self.out.push((
+                    t.span.start,
+                    "template tag other than a local function or inline arrow",
+                    "Use a local function, const arrow, inline arrow, or `String.raw`",
+                ));
+                return;
+            }
+        };
+        if shape.is_async {
+            self.out.push((
+                t.span.start,
+                "async template tag",
+                "Template tags run synchronously; remove `async`",
+            ));
+            return;
+        }
+        if shape.generic {
+            self.out.push((
+                t.span.start,
+                "generic template tag",
+                "Remove type parameters; tags receive the strings array and dynamic substitutions",
+            ));
+            return;
+        }
+        if shape.contains_jsx {
+            self.out.push((
+                t.span.start,
+                "component used as a template tag",
+                "Use a plain function returning a value, not a JSX component",
+            ));
+            return;
+        }
+        let substitutions = t.quasi.expressions.len();
+        if shape.has_rest {
+            let required = shape.fixed.saturating_sub(1);
+            if substitutions < required {
+                self.out.push((
+                    t.span.start,
+                    "tagged template missing fixed tag arguments",
+                    "Pass a substitution for every parameter before `...rest`",
+                ));
+            }
+        } else {
+            let total = 1 + substitutions;
+            let required = shape.fixed.saturating_sub(shape.trailing_defaults);
+            if total < required {
+                self.out.push((
+                    t.span.start,
+                    "tagged template missing required parameters",
+                    "Pass a substitution for every tag parameter that has no default",
+                ));
+            } else if total > shape.fixed {
+                self.out.push((
+                    t.span.start,
+                    "tagged template with too many substitutions",
+                    "Remove extra substitutions; fixed tags ignore them in JS but C++ calls cannot",
+                ));
+            }
+        }
     }
 
     /// True when an expression may evaluate to a function at runtime. Used
@@ -2694,6 +2922,7 @@ fn unwrap_ts_expr<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
 /// `{ handler: save }` before codegen emits a `JsObject` it cannot build.
 #[derive(Clone, Copy, Default)]
 struct FunctionShape {
+    kind: FunctionShapeKind,
     is_async: bool,
     has_rest: bool,
     generic: bool,
@@ -2705,14 +2934,107 @@ struct FunctionShape {
     /// references to these become generic C++ lambdas, which the runtime
     /// call adapter cannot inspect.
     untyped_params: usize,
+    /// Total parameters before `...rest`.
+    fixed: usize,
+    /// Trailing parameters with a default or `?`: a tag may omit these
+    /// and let the C++ default fill in.
+    trailing_defaults: usize,
+    /// Function bodies that render JSX are components, not helpers or
+    /// template tags.
+    contains_jsx: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FunctionShapeKind {
+    #[default]
+    Unknown,
+    Declaration,
+    Expression,
+    Arrow,
+}
+
+/// Nearest non-arrow function's ability to expose `arguments`. Arrows do
+/// not push a frame: they capture the enclosing function's array.
+#[derive(Clone, Copy)]
+struct ArgumentsFrame {
+    has_rest: bool,
+    /// Every fixed parameter can be boxed into `JsValue` for the packed
+    /// array. Unannotated or destructured fixed parameters stay rejected.
+    fixed_boxable: bool,
+}
+
+fn arguments_frame(params: &FormalParameters<'_>) -> ArgumentsFrame {
+    ArgumentsFrame {
+        has_rest: params.rest.is_some(),
+        fixed_boxable: params.items.iter().all(|p| {
+            matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+                && p.type_annotation.as_ref().is_some_and(|a| js_boxable_type(&a.type_annotation))
+        }),
+    }
+}
+
+/// Types whose C++ representation converts to `JsValue`, so the synthetic
+/// `arguments` array can hold fixed parameters.
+fn js_boxable_type(ty: &TSType<'_>) -> bool {
+    match ty {
+        TSType::TSAnyKeyword(_)
+        | TSType::TSUnknownKeyword(_)
+        | TSType::TSStringKeyword(_)
+        | TSType::TSNumberKeyword(_)
+        | TSType::TSBooleanKeyword(_)
+        | TSType::TSObjectKeyword(_)
+        | TSType::TSUndefinedKeyword(_)
+        | TSType::TSNullKeyword(_)
+        | TSType::TSVoidKeyword(_)
+        | TSType::TSTypeLiteral(_)
+        | TSType::TSLiteralType(_) => true,
+        TSType::TSUnionType(union) => union.types.iter().all(js_boxable_type),
+        TSType::TSParenthesizedType(paren) => js_boxable_type(&paren.type_annotation),
+        TSType::TSTypeOperatorType(op) if op.operator == TSTypeOperatorOperator::Readonly => {
+            js_boxable_type(&op.type_annotation)
+        }
+        TSType::TSTypeReference(reference) => match &reference.type_name {
+            TSTypeName::IdentifierReference(id) => matches!(
+                id.name.as_str(),
+                "any"
+                    | "unknown"
+                    | "string"
+                    | "number"
+                    | "boolean"
+                    | "object"
+                    | "String"
+                    | "Number"
+                    | "Boolean"
+                    | "undefined"
+                    | "null"
+            ),
+            TSTypeName::QualifiedName(_) => false,
+            TSTypeName::ThisExpression(_) => false,
+        },
+        _ => false,
+    }
 }
 
 fn function_shape_of_arrow(f: &ArrowFunctionExpression<'_>) -> FunctionShape {
-    function_shape(&f.params, f.r#async, f.type_parameters.is_some(), f.return_type.is_some())
+    function_shape(
+        &f.params,
+        f.r#async,
+        f.type_parameters.is_some(),
+        f.return_type.is_some(),
+        FunctionShapeKind::Arrow,
+        arrow_contains_jsx(f),
+    )
 }
 
-fn function_shape_of_function(f: &Function<'_>) -> FunctionShape {
-    function_shape(&f.params, f.r#async, f.type_parameters.is_some(), f.return_type.is_some())
+fn function_shape_of_function(f: &Function<'_>, kind: FunctionShapeKind) -> FunctionShape {
+    function_shape(
+        &f.params,
+        f.r#async,
+        f.type_parameters.is_some(),
+        f.return_type.is_some(),
+        kind,
+        function_contains_jsx(f),
+    )
 }
 
 fn function_shape(
@@ -2720,8 +3042,13 @@ fn function_shape(
     is_async: bool,
     generic: bool,
     has_return_type: bool,
+    kind: FunctionShapeKind,
+    contains_jsx: bool,
 ) -> FunctionShape {
+    let trailing_defaults =
+        params.items.iter().rev().take_while(|p| p.initializer.is_some() || p.optional).count();
     FunctionShape {
+        kind,
         is_async,
         has_rest: params.rest.is_some(),
         generic,
@@ -2734,6 +3061,9 @@ fn function_shape(
                     && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
             })
             .count(),
+        fixed: params.items.len(),
+        trailing_defaults,
+        contains_jsx,
     }
 }
 
@@ -2749,7 +3079,9 @@ impl<'a> Visit<'a> for FunctionSymbolCollector {
         {
             let shape = match unwrap_ts_expr(init) {
                 Expression::ArrowFunctionExpression(f) => Some(function_shape_of_arrow(f)),
-                Expression::FunctionExpression(f) => Some(function_shape_of_function(f)),
+                Expression::FunctionExpression(f) => {
+                    Some(function_shape_of_function(f, FunctionShapeKind::Expression))
+                }
                 _ => None,
             };
             if let Some(shape) = shape {
@@ -2766,7 +3098,10 @@ impl<'a> Visit<'a> for FunctionSymbolCollector {
         if let Some(id) = &function.id {
             if let Some(symbol_id) = id.symbol_id.get() {
                 self.out.insert(symbol_id);
-                self.shapes.insert(symbol_id, function_shape_of_function(function));
+                self.shapes.insert(
+                    symbol_id,
+                    function_shape_of_function(function, FunctionShapeKind::Declaration),
+                );
             }
         }
         oxc_ast_visit::walk::walk_function(self, function, flags);
@@ -3321,6 +3656,31 @@ fn function_contains_jsx(f: &Function<'_>) -> bool {
     finder.found
 }
 
+/// True when an arrow body renders JSX. Arrow components are components,
+/// not helpers or template tags.
+fn arrow_contains_jsx(f: &ArrowFunctionExpression<'_>) -> bool {
+    struct Finder {
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Finder {
+        fn visit_jsx_element(&mut self, _e: &JSXElement<'a>) {
+            self.found = true;
+        }
+        fn visit_jsx_fragment(&mut self, _f: &JSXFragment<'a>) {
+            self.found = true;
+        }
+    }
+    let mut finder = Finder { found: false };
+    if let Some(expr) = f.body.as_expression() {
+        finder.visit_expression(expr);
+    } else if let Some(body) = f.body.as_function_body() {
+        for stmt in &body.statements {
+            finder.visit_statement(stmt);
+        }
+    }
+    finder.found
+}
+
 /// Identifier spans where a rest callable may appear as a first-class
 /// value: `on*` JSX handler refs (codegen synthesizes a direct call with
 /// the event argument, which rest packing understands) and export
@@ -3629,6 +3989,9 @@ fn check_js_syntax(
         raw_jsx_depth: 0,
         jsx_attr_depth: 0,
         function_depth: 0,
+        arguments_frames: Vec::new(),
+        parameter_depth: 0,
+        super_call_depth: 0,
     };
     st.visit_program(program);
     st.out
@@ -14930,6 +15293,135 @@ mod tests {
                 .find(|e| e.code == "mx-js-syntax")
                 .unwrap_or_else(|| panic!("{stmt} fires mx-js-syntax, got {errs:?}"));
             assert!(err.message.contains(what), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn tagged_templates_accept_local_tags_and_string_raw() {
+        let content = "import { morphState } from 'morph'\n\
+            const arrow = (strings: string[], value: number) => strings[0] + value\n\
+            function rest(strings: string[], ...values: string[]) { return strings.join('') + values.join('') }\n\
+            function fixed(strings: string[], a: string, b: string = 'b') { return a + b }\n\
+            export default function App() {\n\
+              const a = rest`a${'x'}b`;\n\
+              const b = fixed`p${'A'}q`;\n\
+              const c = arrow`n=${1}`;\n\
+              const d = String.raw`a\\n${1}`;\n\
+              return (<div>{a}{b}{c}{d}</div>)\n\
+            }\n";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+    }
+
+    #[test]
+    fn unsupported_template_tags_are_rejected() {
+        let cases = [
+            (
+                "const tags = { f: (s: string[]) => s[0] }\nconst v = tags.f`x`",
+                "template tag other than a local function or inline arrow",
+            ),
+            (
+                "const tags = [(s: string[]) => s[0]]\nconst v = tags[0]`x`",
+                "template tag other than a local function or inline arrow",
+            ),
+            (
+                "function render(t: (s: string[]) => string) { return t`x` }",
+                "template tag that is not a local function declaration",
+            ),
+            (
+                "const g = function(s: string[]) { return s[0] }\nconst v = g`x`",
+                "function-expression template tag",
+            ),
+            ("async function g(s: string[]) { return s[0] }\nconst v = g`x`", "async template tag"),
+            ("function g<T>(s: string[]) { return s[0] }\nconst v = g`x`", "generic template tag"),
+            (
+                "function g(s: string[]) { return <div>{s[0]}</div> }\nconst v = g`x`",
+                "component used as a template tag",
+            ),
+            (
+                "function g(s: string[], a: string) { return a }\nconst v = g`x${'a'}${'b'}`",
+                "tagged template with too many substitutions",
+            ),
+        ];
+        for (stmt, what) in cases {
+            let content = format!(
+                "import {{ morphState }} from 'morph'\n{stmt}\nexport default function App() {{ return (<div>x</div>) }}\n"
+            );
+            let errs = check(&content, "App.mx");
+            let err = errs
+                .iter()
+                .find(|e| e.code == "mx-js-syntax" && e.message.contains(what))
+                .unwrap_or_else(|| panic!("{stmt} fires mx-js-syntax, got {errs:?}"));
+            assert_eq!(err.severity, "error");
+        }
+    }
+
+    #[test]
+    fn arguments_accept_rest_functions_constructors_and_arrows() {
+        let content = "import { morphState } from 'morph'\n\
+            function summary(prefix: string, ...values: number[]) {\n\
+              const read = () => arguments[0];\n\
+              return prefix + arguments.length + read();\n\
+            }\n\
+            class Box {\n\
+              label = '';\n\
+              constructor(label: string, ...items: number[]) {\n\
+                this.label = label + arguments[1];\n\
+              }\n\
+            }\n\
+            function run() {\n\
+              const box = new Box('a', 1);\n\
+              console.log(summary('p', 1), box.label);\n\
+            }\n\
+            run()\n\
+            export default function App() { return (<div>x</div>) }\n";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+    }
+
+    #[test]
+    fn arguments_misuse_is_rejected() {
+        let cases = [
+            ("const first = arguments[0];", "`arguments` outside a function"),
+            (
+                "function f(a: number) { return arguments[0] }",
+                "`arguments` in a function without a rest parameter",
+            ),
+            (
+                "function outer(...xs: number[]) { function inner() { return arguments.length } return inner() }",
+                "`arguments` in a function without a rest parameter",
+            ),
+            (
+                "function f(a = arguments[0], ...rest: number[]) { return a }",
+                "`arguments` in a parameter list",
+            ),
+            (
+                "function f(...xs: number[]) { const arguments = 1; return arguments }",
+                "binding named `arguments`",
+            ),
+            (
+                "function f(...xs: number[]) { arguments = xs; return 1 }",
+                "assignment to `arguments`",
+            ),
+            (
+                "class Base { constructor(v: string) {} } class Child extends Base { constructor(...xs: number[]) { super(String(arguments[0])) } }",
+                "`arguments` in `super(...)` arguments",
+            ),
+            (
+                "function f(xs: string[], ...rest: number[]) { return arguments.length }",
+                "`arguments` with unboxable fixed parameters",
+            ),
+        ];
+        for (stmt, what) in cases {
+            let content = format!(
+                "import {{ morphState }} from 'morph'\n{stmt}\nexport default function App() {{ return (<div>x</div>) }}\n"
+            );
+            let errs = check(&content, "App.mx");
+            let err = errs
+                .iter()
+                .find(|e| e.code == "mx-js-syntax" && e.message.contains(what))
+                .unwrap_or_else(|| panic!("{stmt} fires mx-js-syntax, got {errs:?}"));
+            assert_eq!(err.severity, "error");
         }
     }
 

@@ -1,0 +1,6 @@
+export const windowConfig = { title: "fail-arguments-bind", width: 800, height: 600 }
+
+export default function App() {
+  const arguments = 1
+  return (<body><text>{arguments}</text></body>)
+}

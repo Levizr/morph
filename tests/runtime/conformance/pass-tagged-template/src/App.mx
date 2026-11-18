@@ -1,0 +1,52 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-tagged-template", width: 800, height: 600 }
+
+// Part 5F: tagged templates build the JS strings array (cooked + `.raw`),
+// then evaluate substitutions left to right. Rest tags receive one packed
+// argument array; fixed tags keep their declared parameters.
+const order = [0].slice(1)
+
+function mark(value: number) {
+  order.push(value)
+  return value
+}
+
+function collect(strings: string[], ...values: string[]) {
+  return strings.join('|') + '#' + values.join(',')
+}
+
+function fixed(strings: string[], a: string, b: string = 'B') {
+  return strings.join('|') + ':' + a + ':' + b
+}
+
+const arrowTag = (strings: string[], value: number) => strings[0] + value + strings[1]
+
+function rawSegments(strings: string[], value: string) {
+  const raw = strings.raw
+  return raw[0] + '~' + raw[1] + '~' + strings[0] + '~' + strings[1] + '~' + value
+}
+
+function run() {
+  console.log("tag-rest", collect`a${'x'}b${'y'}c`)
+  console.log("tag-rest-empty", collect`plain`)
+  console.log("tag-fixed", fixed`p${'A'}q`)
+  console.log("tag-default", fixed`p${'A'}q${'C'}r`)
+  console.log("tag-arrow", arrowTag`n=${mark(3)}!`)
+  console.log("tag-order", order.join(','))
+  console.log("tag-raw", rawSegments`a\n${'X'}b\t`)
+  console.log("tag-string-raw", String.raw`a\n${mark(4)}b\t`)
+}
+
+run()
+
+export default function App() {
+  const [n, setN] = morphState(0)
+  const add = () => setN(n + 1)
+  return (
+    <body>
+      <button onClick={add}>add</button>
+      <text>{n}</text>
+    </body>
+  )
+}

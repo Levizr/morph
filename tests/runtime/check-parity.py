@@ -127,6 +127,21 @@ EXPECTED_REJECTIONS = {
     "rest_param_pattern": {"mx-js-syntax"},
     "rest_param_nonrest_spread": {"mx-js-syntax"},
     "rest_param_value": {"mx-js-syntax"},
+    "tag_member": {"mx-js-syntax"},
+    "tag_computed": {"mx-js-syntax"},
+    "tag_dynamic": {"mx-js-syntax"},
+    "tag_async": {"mx-js-syntax"},
+    "tag_generic": {"mx-js-syntax"},
+    "tag_component": {"mx-js-syntax"},
+    "tag_arity": {"mx-js-syntax"},
+    "arguments_module": {"mx-js-syntax"},
+    "arguments_no_rest": {"mx-js-syntax"},
+    "arguments_nested": {"mx-js-syntax"},
+    "arguments_param": {"mx-js-syntax"},
+    "arguments_bind": {"mx-js-syntax"},
+    "arguments_assign": {"mx-js-syntax"},
+    "arguments_super": {"mx-js-syntax"},
+    "arguments_unboxable": {"mx-js-syntax"},
     "some_every": {"mx-js-method"},
 }
 
@@ -919,6 +934,250 @@ case(
     run()
     export default function App() {
       return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "tagged_template_rest",
+    """
+    function collect(strings: string[], ...values: string[]) {
+      return strings.join("|") + "#" + values.join(",")
+    }
+    function run() { console.log(collect`a${'x'}b${'y'}c`, collect`plain`) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "tagged_template_fixed",
+    """
+    function fixed(strings: string[], a: string, b: string = "B") {
+      return strings.join("|") + ":" + a + ":" + b
+    }
+    function run() { console.log(fixed`p${'A'}q`, fixed`p${'A'}q${'C'}r`) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "tagged_template_arrow",
+    """
+    const arrowTag = (strings: string[], value: number) => strings[0] + value + strings[1]
+    function run() { console.log(arrowTag`n=${3}!`) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "tagged_template_raw",
+    """
+    function rawSegments(strings: string[], value: string) {
+      const raw = strings.raw
+      return raw[0] + "~" + strings[0] + "~" + value
+    }
+    function run() { console.log(rawSegments`a\\n${'X'}b`, String.raw`a\\n${4}b`) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_rest",
+    """
+    function summary(prefix: string, ...values: number[]) {
+      return prefix + arguments.length + ":" + arguments[0] + ":" + values.join(",")
+    }
+    function count(...values: number[]) { return arguments.length }
+    function run() { console.log(summary("p", 1, 2), count(), count(9, 8, 7)) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_arrow",
+    """
+    function capture(...values: number[]) {
+      const read = () => arguments[0]
+      const joined = () => arguments.join(",")
+      return read() + ":" + joined()
+    }
+    function run() { console.log(capture(7, 8)) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_ctor",
+    """
+    class Box {
+      count = 0
+      first = ""
+      constructor(label: string, ...items: number[]) {
+        this.count = arguments.length
+        this.first = label + arguments[1]
+      }
+    }
+    function run() { const box = new Box("c", 5, 6); console.log(box.count, box.first) }
+    run()
+    export default function App() {
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "tag_member",
+    """
+    const tags = { wrap: (strings: string[]) => strings[0] }
+    export default function App() {
+      return (<body><text>{tags.wrap`x`}</text></body>)
+    }
+    """,
+)
+case(
+    "tag_computed",
+    """
+    const tags = [(strings: string[]) => strings[0]]
+    const key = 0
+    export default function App() {
+      return (<body><text>{tags[key]`x`}</text></body>)
+    }
+    """,
+)
+case(
+    "tag_dynamic",
+    """
+    function render(tag: (strings: string[]) => string) { return tag`x` }
+    export default function App() {
+      return (<body><text>{render((strings: string[]) => strings[0])}</text></body>)
+    }
+    """,
+)
+case(
+    "tag_async",
+    """
+    async function tag(strings: string[]) { return strings[0] }
+    export default function App() {
+      return (<body><text>{tag`x`}</text></body>)
+    }
+    """,
+)
+case(
+    "tag_generic",
+    """
+    function tag<T>(strings: string[]) { return strings[0] }
+    export default function App() {
+      return (<body><text>{tag`x`}</text></body>)
+    }
+    """,
+)
+case(
+    "tag_component",
+    """
+    function Wrap(strings: string[]) { return <text>{strings[0]}</text> }
+    export default function App() {
+      return (<body><text>{Wrap`x`}</text></body>)
+    }
+    """,
+)
+case(
+    "tag_arity",
+    """
+    function pair(strings: string[], first: string) { return first + strings.join("") }
+    export default function App() {
+      return (<body><text>{pair`x${'a'}${'b'}`}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_module",
+    """
+    const first = arguments[0]
+    export default function App() {
+      return (<body><text>{String(first)}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_no_rest",
+    """
+    function first(value: number) { return arguments[0] }
+    export default function App() {
+      return (<body><text>{first(1)}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_nested",
+    """
+    function outer(...rest: number[]) {
+      function inner() { return arguments.length }
+      return inner() + rest.length
+    }
+    export default function App() {
+      return (<body><text>{outer(1, 2)}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_param",
+    """
+    function first(value = arguments[0], ...rest: number[]) { return value + rest.length }
+    export default function App() {
+      return (<body><text>{first(1, 2)}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_bind",
+    """
+    export default function App() {
+      const arguments = 1
+      return (<body><text>{arguments}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_assign",
+    """
+    function count(...values: number[]) { arguments = values; return values.length }
+    export default function App() {
+      return (<body><text>{count(1, 2)}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_super",
+    """
+    class Base {
+      label = ""
+      constructor(label: string) { this.label = label }
+    }
+    class Child extends Base {
+      constructor(...rest: number[]) { super(String(arguments[0])) }
+    }
+    export default function App() {
+      const child = new Child(1, 2)
+      return (<body><text>{child.label}</text></body>)
+    }
+    """,
+)
+case(
+    "arguments_unboxable",
+    """
+    function count(values: string[], ...rest: number[]) { return arguments.length }
+    export default function App() {
+      return (<body><text>{count(['a'], 1)}</text></body>)
     }
     """,
 )

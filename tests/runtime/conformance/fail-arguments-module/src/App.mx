@@ -1,0 +1,7 @@
+export const windowConfig = { title: "fail-arguments-module", width: 800, height: 600 }
+
+const first = arguments[0]
+
+export default function App() {
+  return (<body><text>{String(first)}</text></body>)
+}

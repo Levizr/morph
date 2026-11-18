@@ -21,6 +21,15 @@ The current set is:
 - regular expression literals (`/ab+c/`)
 - rest parameters outside top-level module functions and class constructors,
   and destructuring rest patterns (`...[a, b]`)
+- tagged templates whose tag is a member or computed expression, a dynamic
+  function value other than a local function declaration/const arrow, a
+  function expression, an `async`/generic function, a component, or carries
+  explicit type arguments; fixed tags with more substitutions than
+  parameters, and `String.raw(...)` calls without a template literal
+- `arguments` outside a non-arrow function or class constructor that
+  declares a rest parameter, in parameter defaults or `super(...)`
+  arguments, when bound/assigned/updated, or when a fixed parameter's type
+  cannot be boxed into a `JsValue`
 - fixed-position spreads (`f(...a, b)`), spread into fixed-arity
   functions/constructors, calls missing fixed arguments, and a rest
   callable forwarded as a value (the variadic array helpers
@@ -96,6 +105,9 @@ rest parameters on top-level module functions and class constructors,
 plain and spread tails on direct calls to those callables (`f(1, ...xs)`,
 including an empty tail), rest callables as `on*` handler refs or inside a
 handler arrow,
+tagged templates with local function/const-arrow/inline-arrow tags and
+`String.raw`, the `arguments` object in rest functions/constructors
+(including captured by lexically nested arrows),
 plain-TS destructuring declarations, destructuring assignment, `for...of`
 declaration and assignment patterns, destructuring at the top of a
 component body, `var` hoisting with `undefined` initialization (including

@@ -1,0 +1,11 @@
+{
+  "name": "fail-tag-dynamic",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "fail-tag-dynamic"
+  },
+  "dependencies": {},
+  "cpp_sources": []
+}

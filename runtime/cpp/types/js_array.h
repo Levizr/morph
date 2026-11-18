@@ -12,6 +12,10 @@ struct JsArray {
     // shared_ptr for JS-like reference semantics (no deep copy on assignment)
     std::shared_ptr<std::vector<JsValue>> elements;
 
+    // Tagged-template cooked strings keep their raw source array here.
+    // Null on ordinary arrays, so `.raw` stays undefined outside tags.
+    std::shared_ptr<JsArray> raw_strings;
+
     // Defined in js_value.h AFTER JsValue is complete: the make_shared
     // instantiation requires a complete element type (clang enforces this).
     JsArray();
