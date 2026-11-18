@@ -3372,6 +3372,11 @@ impl<'a> CppTranslator<'a> {
                 None
             }
             Expression::StaticMemberExpression(m) => {
+                if let Some(key) = self.namespace_member_key(node)
+                    && let Some(ty) = self.ctx.var_types.get(&key)
+                {
+                    return Some(ty.clone());
+                }
                 if matches!(&m.object, Expression::ThisExpression(_))
                     && let Some(class) = &self.ctx.class_name
                     && let Some(ty) = self
@@ -3431,6 +3436,11 @@ impl<'a> CppTranslator<'a> {
                 None
             }
             Expression::NewExpression(n) => {
+                if let Some(key) = self.namespace_dotted_name(&n.callee)
+                    && self.ctx.class_names.contains(&key)
+                {
+                    return Some(format!("std::shared_ptr<{}>", self.class_cpp_name(&key)));
+                }
                 if let Expression::Identifier(id) = &n.callee {
                     if id.name.as_str() == "URL" {
                         return Some("morph::URL".to_string());
@@ -8198,6 +8208,22 @@ impl<'a> CppTranslator<'a> {
                 Some(if self.ctx.in_static_method { "function" } else { "object" })
             }
             Expression::Identifier(id) => self.typeof_static_identifier(id.name.as_str()),
+            Expression::StaticMemberExpression(_) => {
+                let key = self.namespace_dotted_name(expr)?;
+                if self.ctx.class_names.contains(&key) || self.ctx.fn_signatures.contains_key(&key)
+                {
+                    return Some("function");
+                }
+                if let Some(ty) = self.ctx.var_types.get(&key) {
+                    return self.typeof_tag_for_cpp_type(ty);
+                }
+                if let Some(mapped) = self.ctx.state_vars.get(&key) {
+                    if mapped.trim_end().ends_with(".set") {
+                        return Some("function");
+                    }
+                }
+                None
+            }
             Expression::UnaryExpression(u) => match u.operator.as_str() {
                 "!" => Some("boolean"),
                 "typeof" => Some("string"),
@@ -8285,7 +8311,12 @@ impl<'a> CppTranslator<'a> {
 
     fn emit_instanceof(&mut self, b: &BinaryExpression<'a>) -> String {
         let right = unwrap_syntax_expr(&b.right);
-        let Expression::Identifier(id) = right else {
+        let right_name = match right {
+            Expression::Identifier(id) => Some(id.name.to_string()),
+            Expression::StaticMemberExpression(_) => self.namespace_dotted_name(right),
+            _ => None,
+        };
+        let Some(right_name) = right_name else {
             // The linter rejects non-identifier constructors. Evaluate both
             // sides (JS order) and fail the compile loudly.
             let left = self.emit_expression(&b.left);
@@ -8296,7 +8327,7 @@ impl<'a> CppTranslator<'a> {
                 left
             );
         };
-        let right_name = id.name.as_str();
+        let right_name = right_name.as_str();
 
         if let Some(result) = self.instanceof_non_value_lhs(&b.left, right_name) {
             return result.to_string();
@@ -9714,6 +9745,20 @@ impl<'a> CppTranslator<'a> {
         } else {
             String::new()
         };
+        // Direct calls into an `import * as ns` namespace: `ns.fn(...)`.
+        // The callee resolves through ambient imports; rest signatures are
+        // keyed by the dotted name so packing matches named imports.
+        if let Some(key) = self.namespace_member_key(&call.callee) {
+            if let Some(sig) = self.ctx.fn_signatures.get(&key).cloned()
+                && sig.rest
+                && let Some(args) = self.emit_rest_arguments(&call.arguments, &sig)
+            {
+                return format!("{}{}({})", callee_str, type_args_str, args.join(", "));
+            }
+            let args: Vec<String> =
+                call.arguments.iter().map(|a| self.emit_moved_argument(a, true)).collect();
+            return format!("{}{}({})", callee_str, type_args_str, args.join(", "));
+        }
         // Direct calls to a rest-parameter function always need call-site
         // packing: the C++ signature takes one trailing `JsArray`, while JS
         // callers pass any number of values. Fixed arguments stay separate
@@ -10266,6 +10311,79 @@ impl<'a> CppTranslator<'a> {
         false
     }
 
+    /// Local namespace alias at the root of a member path: `lib` for
+    /// `lib.token`, `lib.Class`, or a deeper chain.
+    fn namespace_alias(&self, expr: &Expression<'a>) -> Option<&str> {
+        let mut current = Self::unwrap_expr(expr);
+        loop {
+            match current {
+                Expression::StaticMemberExpression(m) => {
+                    current = Self::unwrap_expr(&m.object);
+                }
+                Expression::Identifier(id)
+                    if self.ctx.namespace_aliases.contains_key(id.name.as_str()) =>
+                {
+                    return Some(id.name.as_str());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Dotted metadata key for a namespace member path (`lib.token`,
+    /// `lib.Class`, `lib.Enum.Member`). `None` when the root is not an
+    /// `import * as` alias.
+    fn namespace_dotted_name(&self, expr: &Expression<'a>) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut current = Self::unwrap_expr(expr);
+        loop {
+            match current {
+                Expression::StaticMemberExpression(m) => {
+                    parts.push(m.property.name.to_string());
+                    current = Self::unwrap_expr(&m.object);
+                }
+                Expression::Identifier(id)
+                    if self.ctx.namespace_aliases.contains_key(id.name.as_str()) =>
+                {
+                    parts.push(id.name.to_string());
+                    parts.reverse();
+                    return Some(parts.join("."));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Direct `ns.member` key (one level). Deeper chains resolve through
+    /// the emitted value of their first member.
+    fn namespace_member_key(&self, expr: &Expression<'a>) -> Option<String> {
+        let Expression::StaticMemberExpression(m) = Self::unwrap_expr(expr) else {
+            return None;
+        };
+        let Expression::Identifier(id) = Self::unwrap_expr(&m.object) else {
+            return None;
+        };
+        self.ctx
+            .namespace_aliases
+            .contains_key(id.name.as_str())
+            .then(|| format!("{}.{}", id.name, m.property.name))
+    }
+
+    /// C++ expression for a direct `ns.member` read. Explicit ambient
+    /// mappings win (shared getters, default exports); otherwise the
+    /// member lives in the imported module's C++ namespace.
+    fn namespace_member_expr(&self, m: &StaticMemberExpression<'a>) -> Option<String> {
+        let Expression::Identifier(id) = Self::unwrap_expr(&m.object) else {
+            return None;
+        };
+        let prefix = self.ctx.namespace_aliases.get(id.name.as_str())?;
+        let key = format!("{}.{}", id.name, m.property.name);
+        if let Some(mapped) = self.ctx.state_vars.get(&key) {
+            return Some(mapped.clone());
+        }
+        Some(format!("{prefix}{}", m.property.name))
+    }
+
     /// Class whose accessors apply to a member receiver, plus whether the
     /// receiver is the class object itself (`A.value`) or an instance.
     fn accessor_receiver_class(&self, object: &Expression<'a>) -> Option<(String, bool)> {
@@ -10289,9 +10407,17 @@ impl<'a> CppTranslator<'a> {
                     Some((class, false))
                 }
             }
-            Expression::NewExpression(n) => match &n.callee {
+            Expression::StaticMemberExpression(_) => {
+                let key = self.namespace_dotted_name(object)?;
+                self.ctx.class_names.contains(&key).then_some((key, true))
+            }
+            Expression::NewExpression(n) => match Self::unwrap_expr(&n.callee) {
                 Expression::Identifier(id) if self.ctx.class_names.contains(id.name.as_str()) => {
                     Some((id.name.to_string(), false))
+                }
+                Expression::StaticMemberExpression(_) => {
+                    let key = self.namespace_dotted_name(&n.callee)?;
+                    self.ctx.class_names.contains(&key).then_some((key, false))
                 }
                 _ => None,
             },
@@ -10305,7 +10431,8 @@ impl<'a> CppTranslator<'a> {
 
     /// Class name inside a C++ storage type (`std::shared_ptr<C>`, `C&`, ...).
     /// Ambient class bindings may carry a qualified C++ path
-    /// (`::app::other::Counter`); metadata is keyed by the local name.
+    /// (`::app::other::Counter`); metadata is keyed by the local name or a
+    /// dotted namespace alias (`lib.Counter`).
     fn class_name_from_cpp_type(&self, ty: &str) -> Option<String> {
         let mut ty = ty.trim();
         if let Some(inner) = ty.strip_prefix("std::shared_ptr<") {
@@ -10321,13 +10448,22 @@ impl<'a> CppTranslator<'a> {
         if bare != ty && self.ctx.class_names.contains(bare) {
             return Some(bare.to_string());
         }
+        // `std::shared_ptr<::app::lib::Dog>` → namespace alias `lib`.
+        for (alias, prefix) in &self.ctx.namespace_aliases {
+            let Some(rest) = ty.strip_prefix(prefix.as_str()) else { continue };
+            let key = format!("{alias}.{rest}");
+            if self.ctx.class_names.contains(&key) {
+                return Some(key);
+            }
+        }
         None
     }
 
     /// C++ spelling of a class name. Snippets spliced into another
     /// translation unit see classes through a qualified ambient binding
-    /// (`Counter` → `::app::app::Counter`); full-file translations emit
-    /// classes in the current scope and keep the bare name.
+    /// (`Counter` → `::app::app::Counter`, `lib.Counter` →
+    /// `::app::lib::Counter`); full-file translations emit classes in the
+    /// current scope and keep the bare name.
     fn class_cpp_name(&self, name: &str) -> String {
         if let Some(mapped) = self.ctx.state_vars.get(name) {
             let mapped = mapped.trim();
@@ -10395,8 +10531,24 @@ impl<'a> CppTranslator<'a> {
     }
 
     fn emit_static_member(&mut self, m: &StaticMemberExpression<'a>) -> String {
-        let obj = self.emit_expression(&m.object);
         let prop = m.property.name.to_string();
+        // `ns.Enum.Member` inlines to the member value; enum objects have
+        // no runtime representation.
+        if let Some(key) = self.namespace_dotted_name(&m.object)
+            && let Some(info) = self.ctx.enums.get(&key)
+            && let Some(member) = info.member(&prop)
+        {
+            return match &member.value {
+                morph_parser::EnumValue::Number(n) => n.to_string(),
+                morph_parser::EnumValue::String(s) => cpp_string_literal(s),
+            };
+        }
+        // `ns.value` / `ns.fn` / `ns.Class` / shared bindings resolve to
+        // the defining module's C++ namespace symbol.
+        if let Some(resolved) = self.namespace_member_expr(m) {
+            return resolved;
+        }
+        let obj = self.emit_expression(&m.object);
         if let Expression::Identifier(id) = &m.object {
             if let Some(info) = self.ctx.enums.get(id.name.as_str()) {
                 if let Some(member) = info.member(&prop) {
@@ -10458,6 +10610,13 @@ impl<'a> CppTranslator<'a> {
         }
         if let Some(read) = self.accessor_read(&m.object, &prop, &obj) {
             return read;
+        }
+        // Static member on a class reached through a namespace alias
+        // (`lib.Class.count` → `::app::lib::Class::count`).
+        if let Some(key) = self.namespace_dotted_name(&m.object)
+            && self.ctx.class_names.contains(&key)
+        {
+            return format!("{obj}::{prop}");
         }
         if let Expression::ThisExpression(_) = &m.object {
             if self.ctx.fn_expr_depth > 0 {
@@ -10716,6 +10875,13 @@ impl<'a> CppTranslator<'a> {
     fn emit_new(&mut self, n: &NewExpression<'a>) -> String {
         let callee = self.emit_expression(&n.callee);
         let mut args: Vec<String> = n.arguments.iter().map(|a| self.emit_argument(a)).collect();
+        if let Some(key) = self.namespace_member_key(&n.callee)
+            && let Some(sig) = self.ctx.class_constructors.get(&key).cloned()
+            && sig.rest
+            && let Some(packed) = self.emit_rest_arguments(&n.arguments, &sig)
+        {
+            args = packed;
+        }
         if let Expression::Identifier(id) = &n.callee
             && let Some(sig) = self.ctx.class_constructors.get(id.name.as_str()).cloned()
             && sig.rest
@@ -10900,14 +11066,21 @@ impl<'a> CppTranslator<'a> {
         // constructor (including inherited constructors) can read
         // `new.target`. Constructor arguments are evaluated before the
         // target guard is installed, matching JS evaluation order.
-        if let Expression::Identifier(id) = Self::unwrap_expr(&n.callee)
-            && self.ctx.class_names.contains(id.name.as_str())
-        {
+        let class_key = match Self::unwrap_expr(&n.callee) {
+            Expression::Identifier(id) if self.ctx.class_names.contains(id.name.as_str()) => {
+                Some(id.name.to_string())
+            }
+            Expression::StaticMemberExpression(_) => self
+                .namespace_dotted_name(&n.callee)
+                .filter(|key| self.ctx.class_names.contains(key)),
+            _ => None,
+        };
+        if let Some(name) = class_key {
             self.ctx.need("JsValue");
-            let name = id.name.as_str();
+            let cpp_name = self.class_cpp_name(&name);
             let mut all_args = vec![format!("\"{name}\"")];
             all_args.extend(args);
-            return format!("morph::js_new<{}{}>({})", callee, type_args, all_args.join(", "));
+            return format!("morph::js_new<{}{}>({})", cpp_name, type_args, all_args.join(", "));
         }
         self.ctx.need("std::make_shared");
         format!("std::make_shared<{}{}>({})", callee, type_args, args.join(", "))

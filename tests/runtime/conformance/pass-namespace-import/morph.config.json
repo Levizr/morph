@@ -1,0 +1,7 @@
+{
+  "name": "pass-namespace-import",
+  "entry": "src/App.mx",
+  "window": { "width": 800, "height": 600, "title": "pass-namespace-import" },
+  "dependencies": {},
+  "cpp_sources": []
+}

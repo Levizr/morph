@@ -106,7 +106,6 @@ EXPECTED_REJECTIONS = {
     "for_in_pattern_body": {"mx-js-syntax"},
     "forEach_body": {"mx-js-method"},
     "map_non_jsx": {"mx-js-method"},
-    "namespace_import": {"mx-js-syntax"},
     "object_method": {"mx-js-method"},
     "pow_op": {"mx-js-op"},
     "reduce_non_jsx": {"mx-js-method"},
@@ -1885,12 +1884,27 @@ module_case(
 module_case(
     "namespace_import",
     {
-        "src/lib.ts": 'export const token = "x"\nexport function greet() { return "hi" }\n',
+        "src/lib.ts": (
+            'export const token = "x"\n'
+            'export function greet() { return "hi" }\n'
+            'export function sum(...nums: number[]): number { return nums.length }\n'
+            'export class Dog {\n'
+            '  static count = 0\n'
+            '  name = "rex"\n'
+            '  static get label() { return "dogs" }\n'
+            '  speak() { return "woof" }\n'
+            '}\n'
+            'export enum Kind { Red = 1, Blue = 2 }\n'
+        ),
         "src/App.mx": app(
             """
             import * as lib from './lib.ts'
             export default function App() {
-              return (<body><text>{lib.token} {lib.greet()}</text></body>)
+              const dog = new lib.Dog()
+              const n = lib.sum(1, 2)
+              const isDog = dog instanceof lib.Dog
+              const tag = typeof lib.greet
+              return (<body><text>{lib.token} {lib.greet()} {lib.Kind.Blue} {lib.Dog.label} {dog.speak()} {n} {isDog} {tag}</text></body>)
             }
             """
         ),

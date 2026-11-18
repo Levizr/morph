@@ -94,6 +94,7 @@ run_pass pass-rule-warnings
 run_pass pass-lint-config
 run_pass pass-enums
 run_pass pass-typeof-instanceof
+run_pass pass-namespace-import
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -105,7 +106,6 @@ run_fail fail-labeled-break mx-js-syntax
 run_fail fail-import-meta mx-js-syntax
 run_fail fail-dyn-import mx-js-syntax
 run_fail fail-namespace mx-js-syntax
-run_fail fail-namespace-import mx-js-syntax
 run_fail fail-call-spread mx-js-syntax
 run_fail fail-str-method mx-js-method
 run_fail fail-document-global mx-js-global

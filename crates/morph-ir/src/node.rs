@@ -50,6 +50,25 @@ pub struct IRNode {
     /// `value instanceof C` must recognize imported/local classes there.
     #[serde(default)]
     pub classes: std::collections::HashSet<String>,
+    /// `import * as ns` aliases visible where this node was authored,
+    /// keyed by local alias → C++ namespace prefix. Reactive expressions
+    /// translate later in codegen and resolve `ns.member` through these.
+    #[serde(default)]
+    pub namespace_aliases: HashMap<String, String>,
+    /// Getter/setter flags for every class visible where this node was
+    /// authored. Reactive expressions translate in codegen, so
+    /// `obj.value`/`lib.Class.value` need the same accessor lowering as
+    /// module snippets.
+    #[serde(default)]
+    pub class_accessors: HashMap<String, HashMap<String, morpher::AccessorFlags>>,
+    /// Rest-parameter function shapes visible where this node was
+    /// authored. Reactive JSX expressions are translated in codegen, so
+    /// direct calls need the same call-site packing as module snippets.
+    #[serde(default)]
+    pub rest_functions: HashMap<String, usize>,
+    /// Rest-parameter constructor shapes visible at this node.
+    #[serde(default)]
+    pub rest_constructors: HashMap<String, usize>,
 }
 
 impl Default for IRNode {
@@ -88,6 +107,10 @@ impl Default for IRNode {
             transition_easing: "ease-in-out".to_string(),
             enums: HashMap::new(),
             classes: std::collections::HashSet::new(),
+            namespace_aliases: HashMap::new(),
+            class_accessors: HashMap::new(),
+            rest_functions: HashMap::new(),
+            rest_constructors: HashMap::new(),
         }
     }
 }
@@ -215,6 +238,15 @@ pub struct IREvent {
     /// recognize classes there.
     #[serde(default)]
     pub classes: std::collections::HashSet<String>,
+    /// `import * as ns` aliases visible at the handler site. Handler
+    /// targets translate later in codegen and resolve `ns.member` through
+    /// these (values, functions, classes, enums).
+    #[serde(default)]
+    pub namespace_aliases: HashMap<String, String>,
+    /// Getter/setter flags for every class visible at the handler site.
+    /// `obj.value` must call the lowered accessor, like ambient snippets.
+    #[serde(default)]
+    pub class_accessors: HashMap<String, HashMap<String, morpher::AccessorFlags>>,
 }
 
 /// A conditional class style effect: when `condition` (a C++ bool expr) is true,

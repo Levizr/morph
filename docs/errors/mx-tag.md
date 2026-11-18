@@ -13,6 +13,15 @@ error : mx-tag : Unknown tag <vidio>
   Learn more: https://morph.levizr.com/docs/errors/mx-tag
 ```
 
+Namespace-qualified tags are also rejected. `import * as ns` supports
+value/call/`new`/static/enum/`typeof`/`instanceof` member use, but a JSX tag
+cannot be a namespace member in this subset:
+
+```
+error : mx-tag : Namespaced JSX tag <lib.Card> is not supported
+  hint: Import the component by name: `import { Card } from './…'`
+```
+
 ## Why Morph raises it
 
 Lowercase tags compile to native `MorphNode` subclasses — each supported tag

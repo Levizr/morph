@@ -1,0 +1,62 @@
+import { morphState } from 'morph'
+import * as lib from './lib.ts'
+import * as re from './barrel.ts'
+
+export const windowConfig = { title: "pass-namespace-import", width: 800, height: 600 }
+
+const moduleToken = lib.token
+function fromModule(): string {
+  return lib.greet("module")
+}
+
+function run() {
+  const dog = new lib.Dog("Rex")
+  const other = new lib.Dog("Fido")
+  const hound = new re.Hound("Barrel")
+  const cat = new re.Cat()
+
+  console.log("ns-values", lib.token, lib.greet("ada"), lib.sum(1, 2, 3), re.extra)
+  console.log("ns-default", lib.default("hey"), typeof lib.default)
+  console.log("ns-enums", lib.Kind.Red, lib.Kind.Green, re.Kind.Blue, re.Shape.Square)
+  console.log("ns-classes", dog.speak(), other.speak(), hound.speak(), cat.name)
+  console.log("ns-statics", lib.Dog.count, lib.Dog.label, lib.Dog.bump(), re.Cat.sound)
+  console.log("ns-typeof", typeof lib.greet, typeof lib.Dog, typeof lib.token)
+  console.log("ns-instanceof", dog instanceof lib.Dog, dog instanceof lib.Animal)
+  console.log("ns-instanceof-re", hound instanceof re.Hound, cat instanceof re.Cat)
+  console.log("ns-instanceof-miss", dog instanceof re.Cat)
+}
+
+run()
+
+export default function App() {
+  const [n, setN] = morphState(0)
+  const bump = () => setN(n + 1)
+  const bodyLabel = lib.greet("body")
+  return (
+    <body>
+      <button onClick={bump}>add</button>
+      <button
+        onClick={() => {
+          const dog = new lib.Dog("Click")
+          console.log(
+            "ns-handler",
+            lib.token,
+            lib.greet("e"),
+            lib.Kind.Blue,
+            dog.speak(),
+            dog instanceof lib.Dog,
+            lib.default("h")
+          )
+        }}
+      >
+        log
+      </button>
+      <text>{n} {lib.token} {lib.greet("jsx")} {lib.Kind.Green} {re.extra}</text>
+      <text>{typeof lib.greet} {typeof lib.token} {lib.Dog.label}</text>
+      <text>{lib.sum(1, 2, 3) + re.Kind.Red}</text>
+      <text>{bodyLabel} {moduleToken} {fromModule()}</text>
+      {[1, 2].map((item) => <text key={item}>{lib.token} {re.Kind.Blue + item}</text>)}
+      {n > 0 ? <text>{lib.greet("yes")}</text> : <text>{lib.greet("no")}</text>}
+    </body>
+  )
+}

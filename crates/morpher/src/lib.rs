@@ -107,6 +107,11 @@ pub struct TranslateOptions {
     /// Ambient types: JS name to recorded C++ type. Feeds operand classes
     /// (comparisons) and member-access style for ambient reads.
     pub state_types: HashMap<String, String>,
+    /// `import * as ns` aliases to their C++ namespace prefix
+    /// (`"::app::utils::"`). Member reads/calls/construction resolve
+    /// through the prefix; metadata is keyed by dotted names (`ns.value`,
+    /// `ns.Class`, `ns.Enum`).
+    pub namespace_aliases: HashMap<String, String>,
     /// Classes declared in other translation units (module class
     /// declarations, imported classes). Snippet lowering needs their field
     /// and accessor metadata to emit member calls instead of bracket access.
@@ -130,6 +135,7 @@ impl Default for TranslateOptions {
             indent: 0,
             state_vars: HashMap::new(),
             state_types: HashMap::new(),
+            namespace_aliases: HashMap::new(),
             classes: ClassMetadata::default(),
             omit_param_defaults: false,
             hoist_program_vars: true,

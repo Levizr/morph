@@ -52,11 +52,22 @@ This module is provided by `node_modules/morph/index.d.ts` — it ships with eve
   parameters allowed before the rest element. Rest parameters must bind a plain
   identifier (`...args`, not a destructuring pattern) and are rejected in
   arrows, methods, nested functions, and components.
+- `import * as ns` namespace imports from source modules: member reads,
+  calls, `new ns.Class(...)`, static fields/methods/accessors, enum members,
+  `typeof ns.fn`/`typeof ns.Class`, and `instanceof ns.Class` resolve to the
+  defining module's C++ namespace. Re-exports, including `export *` and
+  renamed exports, are followed. Namespace members work in module
+  initializers, JSX text/conditions/lists/attributes, and event handlers.
+  Bare namespace values, member writes/updates (`ns.x = …`, `ns.x++`),
+  namespaced JSX tags (`<ns.Card />`), `typeof ns.Enum`, and `instanceof`
+  against a non-class member are rejected; namespace imports from runtime
+  modules (`morph`) are also rejected.
 - Call/constructor spread on rest callables: `f(...args)` and
   `new C(...args)` pass plain values and spreads after every fixed
   argument and pack the whole tail into one `JsArray` in source order.
   A rest callable may be called directly, used as an `on*` handler ref,
-  or invoked inside a handler arrow; it cannot be forwarded as a value.
+  invoked inside a handler arrow, or called from JSX text/condition/list
+  expressions; it cannot be forwarded as a value.
   Fixed-position spreads (`f(...a, b)`) and spread into fixed-arity
   functions/constructors are rejected.
 - Arrow functions (`() => {}`)
@@ -157,11 +168,8 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   constructors still reject `f(...args)` / `new C(...args)`, as do
   fixed-position spreads (`f(...a, b)`) and calls missing fixed arguments.
   Rest parameters in arrows, methods, nested functions, and components are
-  rejected, as are destructuring rest patterns (`...[a, b]`). Calls to rest
-  callables inside raw JSX render expressions
-  (text, conditions, list sources, non-event attributes) are rejected
-  because that path has no callable metadata; `on*` handlers are fully
-  supported. Spread arguments remain supported on
+  rejected, as are destructuring rest patterns (`...[a, b]`). Spread
+  arguments remain supported on
   `push`/`unshift`/`splice`/`concat` and `Math.min`/`Math.max`.
 - `Promise.reject` and Promise statics outside the supported eager shapes:
   `Promise.resolve(value)` (including `return Promise.resolve(value)` in
@@ -175,9 +183,9 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   `fetch(...).then(...).catch(...)` chain in an async function (rejected by
   `morph check`)
 - `typeof` operands with no runtime value (interfaces, type aliases,
-  type-only imports, namespaces, enums) and `instanceof` right-hand sides
-  that are not a declared/imported class or a supported builtin constructor
-  (rejected by `morph check`)
+  type-only imports, bare namespace objects, enums) and `instanceof`
+  right-hand sides that are not a declared/imported class or a supported
+  builtin constructor (rejected by `morph check`)
 - `Date` timezone-aware formatting (`toString`, `toLocaleString`), setters,
   `getTimezoneOffset`, non-ISO parsing, and statics other than
   `Date.now`/`Date.parse` (rejected by `morph check`)
@@ -189,7 +197,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   string-named or C++-keyword members, reverse mapping (`Color[0]`),
   computed/dynamic access, unknown members, assignment to a member, and
   using the enum name as a value (rejected by `morph check`)
-- `import * as ns` namespace imports and `import.meta`
+- `import.meta` (build-time `import.meta.env` constants are covered separately)
 - Browser globals (`document`, `window`, `localStorage`, …)
 - Class expressions outside a module-scope direct `const`/`let` initializer
   (module-scope initializers lower to a named class; function-local and

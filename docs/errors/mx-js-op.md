@@ -11,9 +11,15 @@ JavaScript semantics:
 
 - `delete`, `>>>`, `>>>=`, or `void`;
 - `typeof` on a name that has no runtime value (an interface, type alias,
-  type-only import, namespace, enum, or unsupported JS global);
+  type-only import, bare namespace object, enum, or unsupported JS global);
+- `typeof ns.Enum` on a namespace enum or writes/updates to namespace
+  members (`ns.x = …`, `ns.x++`) — namespace members are read-only and
+  enums inline to values;
+- a bare namespace reference (`ns` without a member) — only member access
+  has a C++ meaning;
 - `instanceof` with a right-hand side that is not a declared/imported class
-  or a supported builtin constructor.
+  or a supported builtin constructor, including a namespace member that is
+  not a class.
 
 ```
 error : mx-js-op : `typeof Shape` cannot be emitted: `Shape` is a type, not a value
@@ -39,9 +45,14 @@ known operands are folded, and dynamic operands go through
 `value instanceof Target` works when `Target` is a class declared or
 imported in the module, including inheritance and barrel re-exports, or one
 of `Object`, `Array`, `Function`, `String`, `Number`, `Boolean`, `Date`,
-`RegExp`, `Map`, `Set`, `URL`, or `URLSearchParams`. Class identity is
-RTTI-free: each emitted class carries a virtual token check and delegates
-to its base class.
+`RegExp`, `Map`, `Set`, `URL`, or `URLSearchParams`. A namespace member
+that is a class (`value instanceof ns.Class`) works the same way. Class
+identity is RTTI-free: each emitted class carries a virtual token check and
+delegates to its base class.
+
+`typeof ns.member` works for namespace values, functions, and classes.
+`ns.Enum.Member` inlines to the member's value, so the enum name itself has
+no `typeof` tag.
 
 Both operators lower in expressions, JSX text, conditions, list sources,
 and event handlers.

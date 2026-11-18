@@ -37,7 +37,7 @@ impl std::fmt::Display for TypeMode {
 
 /// Which accessor halves a class property declares. Static and instance
 /// accessors of the same name can coexist, so each half records its kind.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccessorFlags {
     pub getter: bool,
     pub setter: bool,
@@ -78,6 +78,9 @@ pub struct Ctx {
     /// their number/string values.
     pub enums: HashMap<String, morph_parser::MxEnum>,
     pub var_types: HashMap<String, String>,
+    /// `import * as ns` aliases to their C++ namespace prefix. Resolving a
+    /// member (`ns.value`, `ns.Class`, `ns.Enum.Member`) starts here.
+    pub namespace_aliases: HashMap<String, String>,
     /// C++ types for unannotated parameters at positions where the call
     /// site fixes the type (`.then((response) => ...)`). Keyed by the
     /// parameter span start so nested callbacks never collide.
@@ -133,6 +136,7 @@ impl Default for Ctx {
             fn_signatures: HashMap::new(),
             enums: HashMap::new(),
             var_types: HashMap::new(),
+            namespace_aliases: HashMap::new(),
             contextual_param_types: HashMap::new(),
             shared_ptr_vars: HashSet::new(),
             unique_ptr_vars: HashSet::new(),
@@ -179,6 +183,7 @@ impl Ctx {
             fn_signatures: self.fn_signatures.clone(),
             enums: self.enums.clone(),
             var_types: self.var_types.clone(),
+            namespace_aliases: self.namespace_aliases.clone(),
             contextual_param_types: self.contextual_param_types.clone(),
             shared_ptr_vars: self.shared_ptr_vars.clone(),
             unique_ptr_vars: self.unique_ptr_vars.clone(),

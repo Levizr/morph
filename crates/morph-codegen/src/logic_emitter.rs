@@ -281,18 +281,20 @@ pub(crate) fn infer_state_type(init: &str) -> Option<String> {
 /// Translate a JS expression to C++ with morpher against the ambient map,
 /// falling back to the textual substitution when morpher cannot parse it.
 fn translate_expr(js: &str, maps: &AmbientMaps) -> String {
-    translate_expr_with_classes(js, maps, &morpher::ClassMetadata::default())
+    translate_expr_with_classes(js, maps, &morpher::ClassMetadata::default(), &HashMap::new())
 }
 
 fn translate_expr_with_classes(
     js: &str,
     maps: &AmbientMaps,
     classes: &morpher::ClassMetadata,
+    namespace_aliases: &HashMap<String, String>,
 ) -> String {
     let mut options = morpher::TranslateOptions::default();
     options.state_vars.clone_from(&maps.vars);
     options.state_types.clone_from(&maps.types);
     options.classes.clone_from(classes);
+    options.namespace_aliases.clone_from(namespace_aliases);
     if let Some(out) = translate_snippet(js, "snippet.ts", options) {
         let body = out.body.trim().trim_end_matches(';').trim().to_string();
         if !body.is_empty() {
@@ -312,6 +314,7 @@ fn rest_class_metadata(
     rest_constructors: &HashMap<String, usize>,
     enums: &HashMap<String, morph_parser::MxEnum>,
     classes: &std::collections::HashSet<String>,
+    class_accessors: &HashMap<String, HashMap<String, morpher::AccessorFlags>>,
 ) -> morpher::ClassMetadata {
     let signature = |fixed: &usize| morpher::CallableSignature { fixed: *fixed, rest: true };
     morpher::ClassMetadata {
@@ -325,6 +328,7 @@ fn rest_class_metadata(
             .collect(),
         enums: enums.clone(),
         names: classes.clone(),
+        accessors: class_accessors.clone(),
         ..Default::default()
     }
 }
@@ -338,6 +342,8 @@ fn translate_handler(
     rest_constructors: &HashMap<String, usize>,
     enums: &HashMap<String, morph_parser::MxEnum>,
     classes: &std::collections::HashSet<String>,
+    class_accessors: &HashMap<String, HashMap<String, morpher::AccessorFlags>>,
+    namespace_aliases: &HashMap<String, String>,
 ) -> String {
     let trimmed = target.trim_start();
     if trimmed.starts_with("[&]") || trimmed.starts_with("[]") {
@@ -369,7 +375,8 @@ fn translate_handler(
     let cpp = translate_expr_with_classes(
         &body,
         &local_maps,
-        &rest_class_metadata(rest_functions, rest_constructors, enums, classes),
+        &rest_class_metadata(rest_functions, rest_constructors, enums, classes, class_accessors),
+        namespace_aliases,
     );
     // Same capture rule as the build emitter (see node_emitter.rs): a handler
     // inside a list-item factory that references `__it` / `__index` must
@@ -387,15 +394,23 @@ fn translate_handler(
 /// Translate a node's reactive JS with the enums and classes visible where
 /// it was authored, falling back to the ambient map when none are present.
 fn translate_node_expr(js: &str, maps: &AmbientMaps, node: &IRNode) -> String {
-    if node.enums.is_empty() && node.classes.is_empty() {
+    if node.enums.is_empty()
+        && node.classes.is_empty()
+        && node.class_accessors.is_empty()
+        && node.rest_functions.is_empty()
+        && node.rest_constructors.is_empty()
+        && node.namespace_aliases.is_empty()
+    {
         return translate_expr(js, maps);
     }
-    let classes = morpher::ClassMetadata {
-        enums: node.enums.clone(),
-        names: node.classes.clone(),
-        ..Default::default()
-    };
-    translate_expr_with_classes(js, maps, &classes)
+    let classes = rest_class_metadata(
+        &node.rest_functions,
+        &node.rest_constructors,
+        &node.enums,
+        &node.classes,
+        &node.class_accessors,
+    );
+    translate_expr_with_classes(js, maps, &classes, &node.namespace_aliases)
 }
 
 fn translate_cond(condition: &str, maps: &AmbientMaps, node: &IRNode) -> String {
@@ -463,6 +478,8 @@ fn emit_node_events(
                     &event.rest_constructors,
                     &event.enums,
                     &event.classes,
+                    &event.class_accessors,
+                    &event.namespace_aliases,
                 );
                 lines.push(format!("{indent}if (auto* n = nodes.get(\"{}\")) {{", node.node_id));
                 lines.push(format!("{indent}    n->{member} = {rhs};"));

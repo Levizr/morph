@@ -732,6 +732,7 @@ fn check_js_operators(
     file_path: &str,
     offsets: &[usize],
     imported_classes: &HashSet<String>,
+    imported_enums: &HashMap<String, MxEnum>,
 ) -> Vec<LintError> {
     fn strip<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
         match expr {
@@ -747,19 +748,182 @@ fn check_js_operators(
     fn symbol_of(scoping: &Scoping, id: &IdentifierReference<'_>) -> Option<SymbolId> {
         id.reference_id.get().and_then(|reference| scoping.get_reference(reference).symbol_id())
     }
+    /// Root identifier of a member chain (`lib` in `lib.a.b`).
+    fn member_root<'a, 'b>(expr: &'b Expression<'a>) -> Option<&'b IdentifierReference<'a>> {
+        let mut current = strip(expr);
+        loop {
+            match current {
+                Expression::StaticMemberExpression(m) => current = strip(&m.object),
+                Expression::ComputedMemberExpression(m) => current = strip(&m.object),
+                Expression::Identifier(id) => return Some(id),
+                _ => return None,
+            }
+        }
+    }
+    /// Dotted name of a member chain rooted at a namespace alias
+    /// (`lib.token`, `lib.Kind.Red`). `None` for other roots.
+    fn namespace_dotted(
+        expr: &Expression<'_>,
+        aliases: &HashMap<SymbolId, String>,
+        scoping: &Scoping,
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut current = strip(expr);
+        loop {
+            match current {
+                Expression::StaticMemberExpression(m) => {
+                    parts.push(m.property.name.to_string());
+                    current = strip(&m.object);
+                }
+                Expression::Identifier(id) => {
+                    let symbol = symbol_of(scoping, id)?;
+                    let alias = aliases.get(&symbol)?;
+                    parts.push(alias.clone());
+                    parts.reverse();
+                    return Some(parts.join("."));
+                }
+                _ => return None,
+            }
+        }
+    }
 
     let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
     let scoping = semantic.scoping();
+    // Namespace import bindings, keyed by symbol so shadowed locals with
+    // the same name are never mistaken for the namespace.
+    let mut namespaces: HashMap<SymbolId, String> = HashMap::new();
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(d) = stmt else { continue };
+        if matches!(d.import_kind, ImportOrExportKind::Type)
+            || !is_source_module(d.source.value.as_str())
+        {
+            continue;
+        }
+        let Some(specifiers) = &d.specifiers else { continue };
+        for spec in specifiers {
+            let ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) = spec else {
+                continue;
+            };
+            if let Some(symbol) = ns.local.symbol_id.get() {
+                namespaces.insert(symbol, ns.local.name.to_string());
+            }
+        }
+    }
+    // Every identifier that is the root of a member chain. A namespace
+    // binding is only meaningful there (`lib.x`); bare uses have no C++.
+    let mut member_roots: HashSet<u32> = HashSet::new();
+    struct RootCollector<'r> {
+        out: &'r mut HashSet<u32>,
+    }
+    impl<'a> Visit<'a> for RootCollector<'_> {
+        fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+            if let Some(root) = member_root(&m.object) {
+                self.out.insert(root.span.start);
+            }
+            oxc_ast_visit::walk::walk_static_member_expression(self, m);
+        }
+        fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+            if let Some(root) = member_root(&m.object) {
+                self.out.insert(root.span.start);
+            }
+            oxc_ast_visit::walk::walk_computed_member_expression(self, m);
+        }
+        fn visit_jsx_member_expression(&mut self, m: &JSXMemberExpression<'a>) {
+            let mut object = &m.object;
+            loop {
+                match object {
+                    JSXMemberExpressionObject::IdentifierReference(id) => {
+                        self.out.insert(id.span.start);
+                        break;
+                    }
+                    JSXMemberExpressionObject::MemberExpression(inner) => {
+                        object = &inner.object;
+                    }
+                    JSXMemberExpressionObject::ThisExpression(_) => break,
+                }
+            }
+            oxc_ast_visit::walk::walk_jsx_member_expression(self, m);
+        }
+    }
+    oxc_ast_visit::Visit::visit_program(&mut RootCollector { out: &mut member_roots }, program);
 
     struct Visitor<'s> {
         scoping: &'s Scoping,
         imported_classes: &'s HashSet<String>,
+        imported_enums: &'s HashMap<String, MxEnum>,
+        namespaces: &'s HashMap<SymbolId, String>,
+        member_roots: &'s HashSet<u32>,
         // (span start, message, hint)
         out: Vec<(u32, String, String)>,
     }
     impl<'a> Visitor<'_> {
         fn push(&mut self, start: u32, message: impl Into<String>, hint: impl Into<String>) {
             self.out.push((start, message.into(), hint.into()));
+        }
+
+        fn check_instanceof_namespace(&mut self, rhs: &Expression<'a>, start: u32) {
+            let Some(key) = namespace_dotted(rhs, self.namespaces, self.scoping) else {
+                self.push(
+                    start,
+                    "`instanceof` requires a class identifier on the right-hand side",
+                    "Use `value instanceof SomeClass` or a supported builtin constructor",
+                );
+                return;
+            };
+            if self.imported_classes.contains(&key) {
+                return;
+            }
+            let root = key.split('.').next().unwrap_or(&key);
+            self.push(
+                start,
+                format!(
+                    "`instanceof {key}` is not supported: `{key}` is not a class export of `{root}`"
+                ),
+                "Import the class by name, or use a class the namespace exports",
+            );
+        }
+
+        fn check_namespace_write(
+            &mut self,
+            target: Option<&SimpleAssignmentTarget<'a>>,
+            start: u32,
+        ) {
+            let Some(target) = target else { return };
+            let Some(key) = self.assigned_namespace_key(target) else { return };
+            self.push(
+                start,
+                format!("`{key}` is a namespace member and cannot be assigned"),
+                "Imported namespace bindings are read-only; copy the value into a local first",
+            );
+        }
+
+        fn assigned_namespace_key(&self, target: &SimpleAssignmentTarget<'a>) -> Option<String> {
+            match target {
+                SimpleAssignmentTarget::StaticMemberExpression(m) => {
+                    let base = namespace_dotted(&m.object, self.namespaces, self.scoping)?;
+                    Some(format!("{base}.{}", m.property.name))
+                }
+                SimpleAssignmentTarget::ComputedMemberExpression(m) => {
+                    namespace_dotted(&m.object, self.namespaces, self.scoping)
+                }
+                SimpleAssignmentTarget::TSAsExpression(a) => {
+                    let expr = strip(&a.expression);
+                    namespace_dotted(expr, self.namespaces, self.scoping)
+                }
+                SimpleAssignmentTarget::TSSatisfiesExpression(a) => {
+                    let expr = strip(&a.expression);
+                    namespace_dotted(expr, self.namespaces, self.scoping)
+                }
+                SimpleAssignmentTarget::TSNonNullExpression(a) => {
+                    let expr = strip(&a.expression);
+                    namespace_dotted(expr, self.namespaces, self.scoping)
+                }
+                SimpleAssignmentTarget::TSTypeAssertion(a) => {
+                    let expr = strip(&a.expression);
+                    namespace_dotted(expr, self.namespaces, self.scoping)
+                }
+                _ => None,
+            }
         }
 
         fn check_instanceof_rhs(&mut self, id: &IdentifierReference<'a>, start: u32) {
@@ -803,6 +967,19 @@ fn check_js_operators(
 
         fn check_typeof_operand(&mut self, operand: &Expression<'a>, start: u32) {
             let operand = strip(operand);
+            if let Expression::StaticMemberExpression(_) = operand {
+                let Some(key) = namespace_dotted(operand, self.namespaces, self.scoping) else {
+                    return;
+                };
+                if self.imported_enums.contains_key(&key) {
+                    self.push(
+                        start,
+                        format!("`typeof {key}` cannot be emitted: `{key}` is an enum"),
+                        "Enums inline to their member values and have no runtime object",
+                    );
+                }
+                return;
+            }
             let Expression::Identifier(id) = operand else {
                 return;
             };
@@ -862,6 +1039,9 @@ fn check_js_operators(
                 let right = strip(&e.right);
                 match right {
                     Expression::Identifier(id) => self.check_instanceof_rhs(id, e.span.start),
+                    Expression::StaticMemberExpression(_) => {
+                        self.check_instanceof_namespace(right, e.span.start);
+                    }
                     _ => self.push(
                         e.span.start,
                         "`instanceof` requires a class identifier on the right-hand side",
@@ -879,7 +1059,28 @@ fn check_js_operators(
                     "Unsigned shift-assign has no counterpart — use `>>=` for non-negative values",
                 );
             }
+            self.check_namespace_write(e.left.as_simple_assignment_target(), e.span.start);
             oxc_ast_visit::walk::walk_assignment_expression(self, e);
+        }
+        fn visit_update_expression(&mut self, e: &UpdateExpression<'a>) {
+            self.check_namespace_write(Some(&e.argument), e.span.start);
+            oxc_ast_visit::walk::walk_update_expression(self, e);
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if let Some(symbol) = symbol_of(self.scoping, id) {
+                if let Some(alias) = self.namespaces.get(&symbol) {
+                    if !self.member_roots.contains(&id.span.start) {
+                        self.push(
+                            id.span.start,
+                            format!(
+                                "`{alias}` is a namespace import; only member access is supported"
+                            ),
+                            "Reference a concrete export (`ns.name`) instead of the namespace object",
+                        );
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_identifier_reference(self, id);
         }
         fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
             match e.operator {
@@ -899,7 +1100,14 @@ fn check_js_operators(
             oxc_ast_visit::walk::walk_unary_expression(self, e);
         }
     }
-    let mut visitor = Visitor { scoping, imported_classes, out: Vec::new() };
+    let mut visitor = Visitor {
+        scoping,
+        imported_classes,
+        imported_enums,
+        namespaces: &namespaces,
+        member_roots: &member_roots,
+        out: Vec::new(),
+    };
     visitor.visit_program(program);
     visitor
         .out
@@ -2249,15 +2457,20 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
         if matches!(d.import_kind, ImportOrExportKind::Type) {
             return;
         }
-        if d.specifiers.as_ref().is_some_and(|specs| {
+        // `import * as ns` from a source module is supported: member
+        // reads/calls/construction resolve to the module's C++ namespace.
+        // Namespace imports from anywhere else have no lowering (the
+        // runtime modules are named-binding surfaces).
+        let has_namespace = d.specifiers.as_ref().is_some_and(|specs| {
             specs
                 .iter()
                 .any(|s| matches!(s, ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)))
-        }) {
+        });
+        if has_namespace && !is_source_module(d.source.value.as_str()) {
             self.out.push((
                 d.span.start,
-                "`import * as` namespace import",
-                "Import the names explicitly: `import { token, greet } from './lib.ts'`",
+                "`import * as` is only supported for source modules",
+                "Import the names explicitly from runtime modules",
             ));
             return;
         }
@@ -2458,7 +2671,7 @@ pub fn imported_rest_signatures(
         if !imp.kind.is_module_source() {
             continue;
         }
-        let MxImportKind::Component { path, default, specifiers, .. } = &imp.kind else {
+        let MxImportKind::Component { path, default, specifiers, namespace } = &imp.kind else {
             continue;
         };
         let Some((_, target)) = resolved.module_imports.iter().find(|(p, _)| p == path) else {
@@ -2484,6 +2697,11 @@ pub fn imported_rest_signatures(
         for (local, imported) in specifiers {
             record(local, imported);
         }
+        if let Some(ns) = namespace {
+            for name in namespace_export_names(graph, target) {
+                record(&format!("{ns}.{name}"), &name);
+            }
+        }
     }
     out
 }
@@ -2503,7 +2721,7 @@ pub fn imported_enum_exports(
         if !imp.kind.is_module_source() {
             continue;
         }
-        let MxImportKind::Component { path, default, specifiers, .. } = &imp.kind else {
+        let MxImportKind::Component { path, default, specifiers, namespace } = &imp.kind else {
             continue;
         };
         let Some((_, target)) = resolved.module_imports.iter().find(|(p, _)| p == path) else {
@@ -2517,6 +2735,13 @@ pub fn imported_enum_exports(
         for (local, imported) in specifiers {
             if let Some(info) = crate::resolve_enum_export(graph, target, imported) {
                 out.insert(local.clone(), info);
+            }
+        }
+        if let Some(ns) = namespace {
+            for name in namespace_export_names(graph, target) {
+                if let Some(info) = crate::resolve_enum_export(graph, target, &name) {
+                    out.insert(format!("{ns}.{name}"), info);
+                }
             }
         }
     }
@@ -2586,7 +2811,7 @@ pub fn imported_class_exports(
         if !imp.kind.is_module_source() {
             continue;
         }
-        let MxImportKind::Component { path, default, specifiers, .. } = &imp.kind else {
+        let MxImportKind::Component { path, default, specifiers, namespace } = &imp.kind else {
             continue;
         };
         let Some((_, target)) = resolved.module_imports.iter().find(|(p, _)| p == path) else {
@@ -2602,8 +2827,96 @@ pub fn imported_class_exports(
                 out.classes.insert(local.clone());
             }
         }
+        if let Some(ns) = namespace {
+            for name in namespace_export_names(graph, target) {
+                if crate::resolve_class_export(graph, target, &name) {
+                    out.classes.insert(format!("{ns}.{name}"));
+                }
+            }
+        }
     }
     out
+}
+
+/// Every name an `import * as ns` alias exposes from `target`, including
+/// `export *` and explicit re-export chains. Namespace imports seed
+/// metadata for each name so dotted members resolve like named imports.
+fn namespace_export_names(
+    graph: &crate::resolve::ModuleGraph,
+    target: &std::path::Path,
+) -> Vec<String> {
+    let mut names = HashSet::new();
+    collect_namespace_export_names(graph, target, &mut names, &mut HashSet::new());
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort();
+    names
+}
+
+fn collect_namespace_export_names(
+    graph: &crate::resolve::ModuleGraph,
+    target: &std::path::Path,
+    names: &mut HashSet<String>,
+    visited: &mut HashSet<std::path::PathBuf>,
+) {
+    let Some(resolved) = graph.get(target) else {
+        return;
+    };
+    let source = &resolved.source;
+    for c in &source.components {
+        if c.exported {
+            names.insert(c.name.clone());
+        }
+    }
+    for sb in &source.shared_bindings {
+        names.insert(sb.getter.clone());
+        if !sb.setter.is_empty() {
+            names.insert(sb.setter.clone());
+        }
+    }
+    for eb in &source.event_bindings {
+        names.insert(eb.name.clone());
+    }
+    for fd in &source.function_declarations {
+        if fd.exported {
+            names.insert(fd.name.clone());
+        }
+    }
+    for ev in &source.exported_vars {
+        names.insert(ev.name.clone());
+    }
+    for cd in &source.class_declarations {
+        if cd.exported {
+            names.insert(cd.name.clone());
+        }
+    }
+    for e in &source.enum_declarations {
+        if e.exported {
+            names.insert(e.name.clone());
+        }
+    }
+    for (_, exported) in &source.named_exports {
+        names.insert(exported.clone());
+    }
+    if source.default_export.is_some() {
+        names.insert("default".to_string());
+    }
+    for re in &source.re_exports {
+        if re.star_as.is_some() {
+            continue;
+        }
+        let Some((_, next)) = resolved.module_imports.iter().find(|(p, _)| p == &re.path) else {
+            continue;
+        };
+        if re.star {
+            if visited.insert(next.clone()) {
+                collect_namespace_export_names(graph, next, names, visited);
+            }
+        } else {
+            for (_, exported) in &re.names {
+                names.insert(exported.clone());
+            }
+        }
+    }
 }
 
 enum RestExport {
@@ -9276,6 +9589,7 @@ pub fn check_with_imports_and_enums(
             file_path,
             &offsets,
             &imported_classes.classes,
+            imported_enums,
         ));
         // Unhandleable syntax (generators, `with`, call spread, ...).
         errors.extend(check_js_syntax(&ret.program, file_path, &offsets, imported_rest));
@@ -9843,7 +10157,27 @@ fn lint_jsx(
     match node {
         JsxNode::Element { tag, props, children, line, col, .. } => {
             // ── mx-tag ──
-            if !is_supported_tag(tag) && !is_component_tag(tag) && !tag.starts_with("__") {
+            // `import * as ns` values only support member reads, calls,
+            // construction, and enum members — never JSX tags.
+            let namespaced_tag = tag.contains('.')
+                && tag
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|last| last.chars().next().is_some_and(char::is_uppercase));
+            if namespaced_tag {
+                out.push(LintError {
+                    severity: "error".into(),
+                    code: "mx-tag".into(),
+                    message: format!("Namespaced JSX tag <{tag}> is not supported"),
+                    suggestion: Some(format!(
+                        "Import the component by name: `import {{ {} }} from './…'`",
+                        tag.rsplit('.').next().unwrap_or(tag)
+                    )),
+                    file_path: file_path.into(),
+                    line: *line,
+                    col: *col,
+                });
+            } else if !is_supported_tag(tag) && !is_component_tag(tag) && !tag.starts_with("__") {
                 if STUB_TAGS.contains(&tag.as_str()) {
                     out.push(LintError {
                         severity: "warning".into(),
@@ -10065,7 +10399,7 @@ struct ComponentUse {
 fn collect_component_uses(node: &JsxNode, out: &mut Vec<ComponentUse>) {
     match node {
         JsxNode::Element { tag, props, children, line, col, .. } => {
-            if is_component_tag(tag) && !tag.starts_with("__") {
+            if is_component_tag(tag) && !tag.starts_with("__") && !tag.contains('.') {
                 out.push(ComponentUse {
                     tag: tag.clone(),
                     props: props.keys().cloned().collect(),
@@ -14404,14 +14738,69 @@ mod tests {
     }
 
     #[test]
-    fn namespace_imports_error() {
-        let content = "import { morphState } from 'morph'\nimport * as lib from './lib.ts';\nexport default function App() { return (<div>{lib.token}</div>) }\n";
+    fn namespace_imports_from_source_modules_are_supported() {
+        let content = "import { morphState } from 'morph'\nimport * as lib from './lib.ts';\nconst x = lib.token;\nconst y = lib.greet();\nconst z = typeof lib.token;\nexport default function App() { return (<div>{x}{y}{z}</div>) }\n";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-js-op"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-undefined"), "{errs:?}");
+    }
+
+    #[test]
+    fn namespace_imports_from_runtime_modules_error() {
+        let content = "import * as lib from 'morph';\nexport default function App() { return (<div>{lib.morphState}</div>) }\n";
         let errs = check(content, "App.mx");
         let err = errs
             .iter()
             .find(|e| e.code == "mx-js-syntax")
-            .unwrap_or_else(|| panic!("namespace import fires mx-js-syntax, got {errs:?}"));
-        assert!(err.message.contains("`import * as` namespace import"), "{err:?}");
+            .unwrap_or_else(|| panic!("namespace runtime import fires mx-js-syntax, got {errs:?}"));
+        assert!(err.message.contains("only supported for source modules"), "{err:?}");
+    }
+
+    #[test]
+    fn namespace_members_are_read_only_values() {
+        let content = "import { morphState } from 'morph'\nimport * as lib from './lib.ts';\nlib.token = \"x\";\nexport default function App() { const bare = lib; return (<div><lib.Card /></div>) }\n";
+        let errs = check(content, "App.mx");
+        assert!(
+            errs.iter().any(|e| e.message.contains("namespace member and cannot be assigned")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.message.contains("only member access is supported")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.message.contains("Namespaced JSX tag <lib.Card>")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn namespace_enum_typeof_and_non_class_instanceof_error() {
+        let mut enums = HashMap::new();
+        enums.insert(
+            "lib.Kind".to_string(),
+            MxEnum {
+                name: "Kind".to_string(),
+                members: Vec::new(),
+                exported: true,
+                is_const: false,
+            },
+        );
+        let mut classes = ImportedClassExports::default();
+        classes.classes.insert("lib.Dog".to_string());
+        let content = "import { morphState } from 'morph'\nimport * as lib from './lib.ts';\nconst a = typeof lib.Kind;\nconst b = 1 instanceof lib.Dog;\nconst c = 1 instanceof lib.Cat;\nexport default function App() { return (<div>{a}{b}{c}</div>) }\n";
+        let errs = check_with_imports_and_enums(
+            content,
+            "App.mx",
+            &ImportedRestSignatures::default(),
+            &enums,
+            &classes,
+        );
+        let ops: Vec<_> = errs.iter().filter(|e| e.code == "mx-js-op").collect();
+        assert!(ops.iter().any(|e| e.message.contains("`typeof lib.Kind`")), "{ops:?}");
+        assert!(ops.iter().any(|e| e.message.contains("`instanceof lib.Cat`")), "{ops:?}");
+        assert!(!ops.iter().any(|e| e.message.contains("`instanceof lib.Dog`")), "{ops:?}");
     }
 
     #[test]

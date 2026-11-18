@@ -22,11 +22,15 @@ The current set is:
 - rest parameters outside top-level module functions and class constructors,
   and destructuring rest patterns (`...[a, b]`)
 - fixed-position spreads (`f(...a, b)`), spread into fixed-arity
-  functions/constructors, calls missing fixed arguments, a rest callable
-  forwarded as a value, and rest calls inside raw JSX render expressions
-  (the variadic array helpers `push`/`unshift`/`splice`/`concat` and
-  `Math.min`/`Math.max` are supported)
-- `import * as ns` namespace imports
+  functions/constructors, calls missing fixed arguments, and a rest
+  callable forwarded as a value (the variadic array helpers
+  `push`/`unshift`/`splice`/`concat` and `Math.min`/`Math.max` are
+  supported)
+- `import * as ns` from runtime modules such as `morph`; namespace imports
+  from source modules are supported for member reads, calls, `new`,
+  statics, enum members, `typeof`, and `instanceof`, while bare namespace
+  values, member writes, and namespaced JSX tags are rejected elsewhere
+  (`mx-js-op` / `mx-tag`)
 - C++ keywords used as binding names or class member names (`double`,
   `template`, `delete`, …)
 - class expressions outside a module-scope direct `const`/`let` initializer
@@ -139,11 +143,11 @@ export default function App() {
 ```
 
 ```tsx
-// ❌ Namespace import — mx-js-syntax
-import * as lib from "./lib.ts";
+// ❌ Namespace import from a runtime module — mx-js-syntax
+import * as morph from "morph";
 
 export default function App() {
-  return <div>{lib.token}</div>;
+  return <div>{morph.morphState}</div>;
 }
 ```
 
@@ -190,7 +194,7 @@ const load = async () => Promise.resolve(1)
 |---|---|
 | a mixed number/string enum, computed members, or `Color[0]` | a numeric or string enum whose members are build-time constants; access members as `Color.Red` |
 | `/ab+c/` | plain string checks or a `.cpp` helper |
-| `import * as lib` | `import { token, greet } from "./lib.ts"` |
+| `import * as morph from "morph"` | named runtime imports (`import { morphState } from "morph"`) |
 | `...args` in an arrow, method, nested function, component, or destructuring pattern | `...args` on a top-level module function or class constructor, or an explicit array parameter |
 | `f(...args)` into a fixed-arity function, or `f(...a, b)` with a spread before a fixed argument | a direct call to a rest-parameter function with spreads after every fixed argument, or pass each argument explicitly |
 | a rest callable forwarded as a value (`const fn = f`, `return f`) | call it directly, use it as an `on*` handler ref, or call it inside a handler arrow |

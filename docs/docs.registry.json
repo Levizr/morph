@@ -544,7 +544,7 @@
         "file": "javascript/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, TypeScript enums, runtime `typeof` tags and RTTI-free `instanceof` class checks, destructured parameters, class fields, and late-assigned values.",
+        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, TypeScript enums, namespace imports (`import * as ns`), runtime `typeof` tags and RTTI-free `instanceof` class checks, destructured parameters, class fields, and late-assigned values.",
         "keywords": [
           "morph javascript to c++",
           "morph typescript compile",
@@ -556,6 +556,8 @@
           "morph instanceof",
           "morph runtime type tags",
           "morph class identity",
+          "morph namespace imports",
+          "morph import star as",
           "morph no interpreter",
           "morph js runtime",
           "morph translator coverage",
@@ -1528,13 +1530,13 @@
         "file": "errors/mx-tag",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-tag: lowercase tag that is not a supported Morph element, suggestions and component confusion fixes.",
+        "description": "Fix mx-tag: lowercase tag that is not a supported Morph element, namespaced JSX tags from `import * as`, suggestions and component confusion fixes.",
         "keywords": [
           "mx-tag",
           "morph unknown tag",
           "morph supported elements"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-11-17",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -2109,7 +2111,7 @@
         "file": "errors/mx-js-op",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-js-op: unsupported delete/unsigned-shift/void operators and typeof/instanceof operands that have no runtime counterpart.",
+        "description": "Fix mx-js-op: unsupported delete/unsigned-shift/void operators, namespace member writes, and typeof/instanceof operands that have no runtime counterpart.",
         "keywords": [
           "mx-js-op",
           "morph typeof",
@@ -2129,7 +2131,7 @@
         "file": "errors/mx-js-syntax",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, namespace imports, generators, rest-parameter limits, Promise static shapes, and C++ keyword bindings.",
+        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, runtime-module namespace imports, generators, rest-parameter limits, Promise static shapes, and C++ keyword bindings.",
         "keywords": [
           "mx-js-syntax",
           "morph enum error",
@@ -2145,7 +2147,7 @@
           "morph promise statics",
           "morph promise all"
         ],
-        "lastUpdated": "2026-11-16",
+        "lastUpdated": "2026-11-17",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -2673,7 +2675,7 @@
         "file": "future/javascript/coverage",
         "status": "development",
         "author": "PIYUSH",
-        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, and runtime `typeof`/`instanceof` subsets with their value-position gates, standard library, language surface, platform services, JSX, and docs truth-up.",
+        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, namespace imports, and runtime `typeof`/`instanceof` subsets with their value-position gates, standard library, language surface, platform services, JSX, and docs truth-up.",
         "keywords": [
           "morph typescript coverage",
           "morph javascript translator",
@@ -2750,7 +2752,9 @@
           "morph enum inline",
           "morph const enum",
           "morph string enum",
-          "morph enum reexport"
+          "morph enum reexport",
+          "morph namespace imports",
+          "morph import star as"
         ],
         "lastUpdated": "2026-11-17",
         "publishedAt": "2026-08-20",

@@ -19,6 +19,10 @@ fn apply_ambient_state(translator: &mut CppTranslator, options: &TranslateOption
     for (name, expression) in &options.state_vars {
         translator.ctx.state_vars.insert(name.clone(), expression.clone());
     }
+    translator
+        .ctx
+        .namespace_aliases
+        .extend(options.namespace_aliases.iter().map(|(k, v)| (k.clone(), v.clone())));
     translator.ctx.class_names.extend(options.classes.names.iter().cloned());
     for (name, fields) in &options.classes.field_types {
         translator

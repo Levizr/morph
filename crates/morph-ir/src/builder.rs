@@ -158,6 +158,7 @@ impl IRBuilder {
                 None,
                 false,
                 &classes,
+                &HashMap::new(),
             );
         }
         for gv in &source.global_vars {
@@ -172,6 +173,7 @@ impl IRBuilder {
                 None,
                 false,
                 &classes,
+                &HashMap::new(),
             );
         }
         // ── Component consts become reactive lambdas; later translations ──
@@ -193,11 +195,25 @@ impl IRBuilder {
                     vars
                 };
                 let translated = self
-                    .translate_expr(&cst.rhs, &vars, &ambient_types, &events, &classes)
+                    .translate_expr(
+                        &cst.rhs,
+                        &vars,
+                        &ambient_types,
+                        &events,
+                        &classes,
+                        &HashMap::new(),
+                    )
                     .map(|out| (out.body, out.includes, out.ty))
                     .or_else(|| {
-                        self.translate_logic(&cst.rhs, &vars, &ambient_types, &events, &classes)
-                            .map(|out| (out.body, out.includes, None))
+                        self.translate_logic(
+                            &cst.rhs,
+                            &vars,
+                            &ambient_types,
+                            &events,
+                            &classes,
+                            &HashMap::new(),
+                        )
+                        .map(|out| (out.body, out.includes, None))
                     });
                 if let Some((body, includes, ty)) = translated {
                     let expr = body.trim().trim_end_matches(';').trim();
@@ -245,6 +261,7 @@ impl IRBuilder {
                 None,
                 false,
                 &classes,
+                &HashMap::new(),
             );
         }
         // ── Effects: transpile callbacks now, emit `create_effect` later ──
@@ -252,9 +269,14 @@ impl IRBuilder {
         for e in
             source.effects.iter().chain(source.components.iter().flat_map(|c| c.effects.iter()))
         {
-            if let Some(out) =
-                self.translate_logic(&e.callback, &ambient_vars, &ambient_types, &events, &classes)
-            {
+            if let Some(out) = self.translate_logic(
+                &e.callback,
+                &ambient_vars,
+                &ambient_types,
+                &events,
+                &classes,
+                &HashMap::new(),
+            ) {
                 let lambda = out.body.trim().trim_end_matches(';').trim().to_string();
                 if lambda.is_empty() {
                     continue;
@@ -362,8 +384,18 @@ impl IRBuilder {
         ambient_types: &HashMap<String, String>,
         events: &HashMap<String, String>,
         classes: &morpher::ClassMetadata,
+        namespace_aliases: &HashMap<String, String>,
     ) -> Option<morpher::SnippetOutput> {
-        self.translate_logic_opts(source, ambient_vars, ambient_types, events, false, classes, true)
+        self.translate_logic_opts(
+            source,
+            ambient_vars,
+            ambient_types,
+            events,
+            false,
+            classes,
+            true,
+            namespace_aliases,
+        )
     }
 
     /// [`Self::translate_logic`] with control over parameter defaults.
@@ -378,6 +410,7 @@ impl IRBuilder {
         omit_param_defaults: bool,
         classes: &morpher::ClassMetadata,
         hoist_program_vars: bool,
+        namespace_aliases: &HashMap<String, String>,
     ) -> Option<morpher::SnippetOutput> {
         self.translate_logic_at(
             source,
@@ -388,6 +421,7 @@ impl IRBuilder {
             0,
             classes,
             hoist_program_vars,
+            namespace_aliases,
         )
     }
 
@@ -406,11 +440,13 @@ impl IRBuilder {
         indent: usize,
         classes: &morpher::ClassMetadata,
         hoist_program_vars: bool,
+        namespace_aliases: &HashMap<String, String>,
     ) -> Option<morpher::SnippetOutput> {
         let options = morpher::TranslateOptions {
             type_mode: self.type_mode,
             state_vars: ambient_vars.clone(),
             state_types: ambient_types.clone(),
+            namespace_aliases: namespace_aliases.clone(),
             classes: classes.clone(),
             omit_param_defaults,
             indent,
@@ -437,11 +473,13 @@ impl IRBuilder {
         ambient_types: &HashMap<String, String>,
         events: &HashMap<String, String>,
         classes: &morpher::ClassMetadata,
+        namespace_aliases: &HashMap<String, String>,
     ) -> Option<morpher::ExpressionOutput> {
         let options = morpher::TranslateOptions {
             type_mode: self.type_mode,
             state_vars: ambient_vars.clone(),
             state_types: ambient_types.clone(),
+            namespace_aliases: namespace_aliases.clone(),
             classes: classes.clone(),
             ..Default::default()
         };
@@ -473,6 +511,7 @@ impl IRBuilder {
         wrap_ns: Option<&str>,
         omit_param_defaults: bool,
         classes: &morpher::ClassMetadata,
+        namespace_aliases: &HashMap<String, String>,
     ) {
         if let Some(out) = self.translate_logic_opts(
             source,
@@ -482,6 +521,7 @@ impl IRBuilder {
             omit_param_defaults,
             classes,
             false,
+            namespace_aliases,
         ) {
             fn_types.extend(out.fn_return_types.iter().map(|(k, v)| (k.clone(), v.clone())));
             extra_headers.extend(include_lines(&out.includes));
@@ -978,6 +1018,7 @@ impl IRBuilder {
                 wrap,
                 false,
                 &frame.classes,
+                &frame.namespace_aliases,
             );
         }
         for gv in source.global_vars.iter().chain(source.exported_vars.iter().map(|v| &v.source)) {
@@ -992,6 +1033,7 @@ impl IRBuilder {
                 wrap,
                 false,
                 &frame.classes,
+                &frame.namespace_aliases,
             );
         }
         for fd in &source.function_declarations {
@@ -1006,6 +1048,7 @@ impl IRBuilder {
                 wrap,
                 false,
                 &frame.classes,
+                &frame.namespace_aliases,
             );
         }
         // Definition last: it sees this module's globals and functions.
@@ -1039,6 +1082,7 @@ impl IRBuilder {
             type_mode: self.type_mode,
             state_vars: frame.vars.clone(),
             state_types: frame.types.clone(),
+            namespace_aliases: frame.namespace_aliases.clone(),
             classes: frame.classes.clone(),
             indent: 0,
             ..Default::default()
@@ -1212,6 +1256,7 @@ impl IRBuilder {
                 &local_frame.types,
                 &local_frame.events,
                 &local_frame.classes,
+                &local_frame.namespace_aliases,
             ) else {
                 continue;
             };
@@ -1268,6 +1313,7 @@ impl IRBuilder {
                 &frame.types,
                 &frame.events,
                 &frame.classes,
+                &frame.namespace_aliases,
             ) else {
                 continue;
             };
@@ -1302,6 +1348,7 @@ impl IRBuilder {
                 &frame.types,
                 &frame.events,
                 &frame.classes,
+                &frame.namespace_aliases,
             ) else {
                 continue;
             };
@@ -1363,6 +1410,7 @@ impl IRBuilder {
                 1,
                 &frame.classes,
                 true,
+                &frame.namespace_aliases,
             ) {
                 let body = out.body.trim();
                 if !body.is_empty() {
@@ -1525,6 +1573,7 @@ impl IRBuilder {
             1,
             &local_frame.classes,
             true,
+            &local_frame.namespace_aliases,
         ) else {
             anyhow::bail!(
                 "`{}.on(...)` handler could not be translated (in `{comp_name}`)",
@@ -1758,6 +1807,15 @@ impl IRBuilder {
                     frame
                         .namespace_aliases
                         .insert(local.clone(), format!("::{}::{target_ns}::", MODULE_NS_ROOT));
+                    Self::seed_namespace_import(
+                        &target_mod.source,
+                        target_path,
+                        graph,
+                        local,
+                        module_path,
+                        frame,
+                        ctx,
+                    )?;
                 }
                 if let Some(local) = default {
                     Self::seed_default_import(
@@ -1965,6 +2023,132 @@ impl IRBuilder {
             module_path.display(),
             target_path.display()
         )
+    }
+
+    /// Register every export of `target` under dotted keys (`ns.name`) for
+    /// an `import * as ns` alias. Named metadata (functions, classes,
+    /// enums, vars, shared bindings, events) is seeded exactly like a
+    /// named import whose local name contains a dot; re-export chains
+    /// resolve through the target's own re-exports.
+    #[allow(clippy::too_many_arguments)]
+    fn seed_namespace_import(
+        target: &morph_parser::MxSource,
+        target_path: &Path,
+        graph: &morph_parser::ModuleGraph,
+        local: &str,
+        module_path: &Path,
+        frame: &mut InstanceFrame,
+        ctx: &mut BuilderCtx,
+    ) -> anyhow::Result<()> {
+        let mut visited = HashSet::new();
+        for name in Self::namespace_export_names(target_path, graph, &mut visited)? {
+            let key = format!("{local}.{name}");
+            if name == "default" {
+                Self::seed_default_import(
+                    target,
+                    target_path,
+                    graph,
+                    &key,
+                    module_path,
+                    frame,
+                    ctx,
+                )?;
+            } else {
+                Self::seed_named_import(
+                    target,
+                    target_path,
+                    graph,
+                    &key,
+                    &name,
+                    module_path,
+                    frame,
+                    ctx,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every exported name a namespace import exposes, including names
+    /// that arrive through `export *` and explicit re-exports. `default`
+    /// is included when the target declares a default export.
+    fn namespace_export_names(
+        target_path: &Path,
+        graph: &morph_parser::ModuleGraph,
+        visited: &mut HashSet<PathBuf>,
+    ) -> anyhow::Result<Vec<String>> {
+        let Some(resolved) = graph.modules.get(target_path) else {
+            return Ok(Vec::new());
+        };
+        let source = &resolved.source;
+        let mut names: HashSet<String> = HashSet::new();
+        for c in &source.components {
+            if c.exported {
+                names.insert(c.name.clone());
+            }
+        }
+        for sb in &source.shared_bindings {
+            names.insert(sb.getter.clone());
+            if !sb.setter.is_empty() {
+                names.insert(sb.setter.clone());
+            }
+        }
+        for eb in &source.event_bindings {
+            names.insert(eb.name.clone());
+        }
+        for fd in &source.function_declarations {
+            if fd.exported {
+                names.insert(fd.name.clone());
+            }
+        }
+        for ev in &source.exported_vars {
+            names.insert(ev.name.clone());
+        }
+        for cd in &source.class_declarations {
+            if cd.exported {
+                names.insert(cd.name.clone());
+            }
+        }
+        for e in &source.enum_declarations {
+            if e.exported {
+                names.insert(e.name.clone());
+            }
+        }
+        for (_, exported) in &source.named_exports {
+            names.insert(exported.clone());
+        }
+        if source.default_export.is_some() {
+            names.insert("default".to_string());
+        }
+        for re in &source.re_exports {
+            if re.star_as.is_some() {
+                anyhow::bail!(
+                    "`export * as ns` in {} is not supported in a namespace import yet; name re-exports explicitly",
+                    target_path.display()
+                );
+            }
+            let Some((_, next)) = resolved.module_imports.iter().find(|(raw, _)| raw == &re.path)
+            else {
+                continue;
+            };
+            if re.star {
+                if !visited.insert(next.clone()) {
+                    continue;
+                }
+                for name in Self::namespace_export_names(next, graph, visited)? {
+                    if name != "default" {
+                        names.insert(name);
+                    }
+                }
+            } else {
+                for (_, exported) in &re.names {
+                    names.insert(exported.clone());
+                }
+            }
+        }
+        let mut names: Vec<String> = names.into_iter().collect();
+        names.sort();
+        Ok(names)
     }
 
     /// Resolve a default import against the target's default export (any
@@ -2874,6 +3058,7 @@ impl IRBuilder {
                     &parent_frame.types,
                     &parent_frame.events,
                     &parent_frame.classes,
+                    &parent_frame.namespace_aliases,
                 )
                 .map(|out| {
                     extra_headers.extend(include_lines(&out.includes));
@@ -2891,6 +3076,7 @@ impl IRBuilder {
                     &parent_frame.types,
                     &parent_frame.events,
                     &parent_frame.classes,
+                    &parent_frame.namespace_aliases,
                 )
                 .map(|out| {
                     extra_headers.extend(include_lines(&out.includes));
@@ -3051,6 +3237,7 @@ impl IRBuilder {
             &local_frame.types,
             &local_frame.events,
             &local_frame.classes,
+            &local_frame.namespace_aliases,
         ) else {
             anyhow::bail!(
                 "function prop `{}` on <{tag}> ({}:{}) could not be translated",
@@ -3173,6 +3360,10 @@ impl IRBuilder {
                     node_type: tag.clone(),
                     enums: frame.classes.enums.clone(),
                     classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
                     ..Default::default()
                 };
                 let mut hover_style = IRStyle::new();
@@ -3519,6 +3710,8 @@ impl IRBuilder {
                         rest_constructors: rest_constructor_shapes(&frame.classes),
                         enums: frame.classes.enums.clone(),
                         classes: frame.classes.names.clone(),
+                        class_accessors: frame.classes.accessors.clone(),
+                        namespace_aliases: frame.namespace_aliases.clone(),
                     });
                 }
                 for (k, v) in props {
@@ -3565,6 +3758,8 @@ impl IRBuilder {
                                 rest_constructors: rest_constructor_shapes(&frame.classes),
                                 enums: frame.classes.enums.clone(),
                                 classes: frame.classes.names.clone(),
+                                class_accessors: frame.classes.accessors.clone(),
+                                namespace_aliases: frame.namespace_aliases.clone(),
                             });
                             continue;
                         }
@@ -3653,6 +3848,7 @@ impl IRBuilder {
                                 &frame.types,
                                 &frame.events,
                                 &frame.classes,
+                                &frame.namespace_aliases,
                             ) {
                                 extra_headers.extend(include_lines(&out.includes));
                                 let body = out.body.trim().trim_end_matches(';').trim().to_string();
@@ -3669,6 +3865,7 @@ impl IRBuilder {
                                 &frame.vars,
                                 &frame.types,
                                 self.type_mode,
+                                &frame.namespace_aliases,
                                 extra_headers,
                             );
                             node.class_conditional_effects.append(&mut fx);
@@ -3719,6 +3916,10 @@ impl IRBuilder {
                     node_type: "__fragment__".into(),
                     enums: frame.classes.enums.clone(),
                     classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
                     ..Default::default()
                 };
                 for child in children {
@@ -3741,6 +3942,10 @@ impl IRBuilder {
                     node_type: "__text__".into(),
                     enums: frame.classes.enums.clone(),
                     classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
                     ..Default::default()
                 };
                 node.text_content = t.clone();
@@ -3752,6 +3957,10 @@ impl IRBuilder {
                     node_type: "__expr__".into(),
                     enums: frame.classes.enums.clone(),
                     classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
                     ..Default::default()
                 };
                 node.reactive_text = capture_raw(e, frame);
@@ -3763,6 +3972,10 @@ impl IRBuilder {
                     node_type: "__conditional__".into(),
                     enums: frame.classes.enums.clone(),
                     classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
                     ..Default::default()
                 };
                 node.condition_expr = capture_raw(condition, frame);
@@ -3814,6 +4027,10 @@ impl IRBuilder {
                     list_index_param: index_param.clone(),
                     enums: frame.classes.enums.clone(),
                     classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
                     ..Default::default()
                 };
                 node.list_expr = capture_raw(array_expr, frame);
@@ -4423,7 +4640,7 @@ fn rest_constructor_shapes(classes: &morpher::ClassMetadata) -> HashMap<String, 
 fn capture_raw(raw: &str, frame: &InstanceFrame) -> String {
     let reemit = rewrite_event_emits(raw, &frame.events);
     let emit = rewrite_emit_for_cpp(&reemit);
-    let sub = qualify_namespace_members(&subst_props_refs(&emit, frame), &frame.namespace_aliases);
+    let sub = subst_props_refs(&emit, frame);
     let renamed = rename_symbols(&sub, &frame.renames, frame);
     let renamed = rename_symbols(&renamed, &frame.prop_binds, frame);
     // Emit-time translation has no type map, so `user.name` on a JsObject
@@ -4613,9 +4830,11 @@ fn reactive_const_type(
 /// access only needs the `shared_ptr<...>` shape to pick `->`.
 fn class_instance_type(rhs: &str) -> Option<String> {
     let rest = rhs.trim_start().strip_prefix("new ")?;
-    let name: String =
-        rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
-    if name.is_empty() {
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$' || *c == '.')
+        .collect();
+    if name.is_empty() || name.ends_with('.') {
         None
     } else {
         Some(format!("std::shared_ptr<{name}>"))
@@ -4642,7 +4861,7 @@ fn collection_const_type(rhs: &str, classes: &morpher::ClassMetadata) -> Option<
 /// Prepare a component-definition source for morpher translation.
 /// Pre-renaming removes the need for a post-pass over morpher output.
 fn prepare_source(src: &str, frame: &InstanceFrame) -> String {
-    let sub = qualify_namespace_members(&subst_props_refs(src, frame), &frame.namespace_aliases);
+    let sub = subst_props_refs(src, frame);
     rename_symbols(&sub, &frame.renames, frame)
 }
 
@@ -4780,93 +4999,6 @@ fn collect_pattern_prep_ranges(pattern: &BindingPattern<'_>, ranges: &mut Vec<(u
             }
         }
     }
-}
-
-/// `lib.member` → `::app::<module>::member` for `import * as lib`.
-/// Member accesses only: bare namespace values have no C++ meaning.
-fn qualify_namespace_members(src: &str, aliases: &HashMap<String, String>) -> String {
-    if aliases.is_empty() {
-        return src.to_string();
-    }
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let c = src[i..].chars().next().unwrap_or(' ');
-        if c == '"' || c == '\'' {
-            let end = str_lit_end(src, i);
-            out.push_str(&src[i..end]);
-            i = end;
-            continue;
-        }
-        if c == '`' {
-            // Copy templates verbatim; interpolation is handled by the
-            // expression parser downstream.
-            let mut j = i + 1;
-            while j < bytes.len() {
-                if bytes[j] == b'\\' {
-                    j += 2;
-                    continue;
-                }
-                if bytes[j] == b'`' {
-                    j += 1;
-                    break;
-                }
-                j += 1;
-            }
-            out.push_str(&src[i..j.min(bytes.len())]);
-            i = j.min(bytes.len());
-            continue;
-        }
-        if c == '/' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'/' {
-                if let Some(nl) = src[i..].find('\n') {
-                    out.push_str(&src[i..i + nl]);
-                    i += nl;
-                    continue;
-                }
-                out.push_str(&src[i..]);
-                break;
-            }
-            if bytes[i + 1] == b'*' {
-                if let Some(end) = src[i..].find("*/") {
-                    out.push_str(&src[i..i + end + 2]);
-                    i += end + 2;
-                    continue;
-                }
-                out.push_str(&src[i..]);
-                break;
-            }
-        }
-        if is_ident_start(c) {
-            let start = i;
-            let mut j = i + c.len_utf8();
-            while j < bytes.len() && is_ident_char_at(src, j) {
-                j += src[j..].chars().next().map_or(1, char::len_utf8);
-            }
-            let word = &src[start..j];
-            let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
-            if !preceded_by_dot {
-                if let Some(prefix) = aliases.get(word) {
-                    let mut k = j;
-                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if k < bytes.len() && bytes[k] == b'.' {
-                        out.push_str(prefix);
-                        i = k + 1;
-                        continue;
-                    }
-                }
-            }
-            out.push_str(word);
-            i = j;
-            continue;
-        }
-        out.push(c);
-        i += c.len_utf8();
-    }
-    out
 }
 
 /// Copy a template literal, renaming inside `${...}` interpolations only.
@@ -6305,6 +6437,7 @@ fn analyze_dynamic_class(
     ambient_vars: &HashMap<String, String>,
     ambient_types: &HashMap<String, String>,
     type_mode: morpher::TypeMode,
+    namespace_aliases: &HashMap<String, String>,
     extra_headers: &mut Vec<String>,
 ) -> Vec<crate::node::IRConditionalClassEffect> {
     let mut effects = Vec::new();
@@ -6361,6 +6494,7 @@ fn analyze_dynamic_class(
         options.type_mode = type_mode;
         options.state_vars = ambient_vars.clone();
         options.state_types = ambient_types.clone();
+        options.namespace_aliases = namespace_aliases.clone();
         let cond_cpp = morpher::translate_snippet(cond_src, "snippet.ts", options)
             .ok()
             .map(|out| {

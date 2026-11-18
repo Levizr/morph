@@ -106,7 +106,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5A** | Rest parameters and general spread | 0 | call/expression emitter | ✅ Shipped: rest parameters on top-level helpers/constructors pack one `JsArray`; plain/spread tails and handler refs lower, unsupported positions rejected |
 | **5B** | TypeScript enums | 0 | enum emitter | ✅ Shipped: numeric and string enum members inline to their JS values; `const enum` lowers the same; unsupported forms rejected |
 | **5C** | `typeof`/`instanceof` | 0 | operator emitter | ✅ Shipped: runtime tags classify primitives/objects/functions; RTTI-free class tokens cover inheritance, imports, and barrel re-exports; unsupported operands rejected |
-| **5D** | Namespace imports | module-bindings design | module graph | `import * as ns` resolves and compiles |
+| **5D** | Namespace imports | 0 | module graph | ✅ Shipped: `import * as ns` resolves values, calls, rest calls, classes, statics/accessors, enum members, `typeof`, and `instanceof` through the module namespace; re-exports followed, unsupported shapes rejected |
 | **5E** | Function values in object literals | 0 | closure storage | `{ f: () => 1 }` stores and calls a closure |
 | **5F** | Tagged templates and `arguments` | 0 | expression emitter | Both lower with JS call/argument semantics |
 | **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | `delete`/`void`/`>>>`; `import.meta.env` build-time constants |
@@ -438,7 +438,7 @@ Every Part 5 item is committed. The decisions that previously offered “impleme
 
 **Shipped:** a rest parameter lowers to one trailing `JsArray` on top-level module function declarations and class constructors. Fixed parameters may precede the rest element; the constructor body can read both fixed and rest parameters by their source names. Calls and `new` expressions pack the entire tail after the fixed arguments into one `JsArray` via `morph::js_array_pack`, including an empty tail, plain values, spreads, and mixed sequences. The tail is built from a braced initializer list so plain and spread elements evaluate left to right; fixed arguments keep their normal evaluation. Imported rest signatures are resolved through the module graph for both `morph build` and `morph check`, and the lint cache fingerprint includes them so a changed target module cannot leave stale diagnostics. Rest callables are callable directly, through `on*` JSX handler refs, and inside handler arrows. Event handlers carry their own rest-shape metadata because codegen translates stored handler text after the IR pass.
 
-`morph check` rejects rest parameters in arrows, methods, nested functions, function expressions, and components; destructuring rest patterns (`...[a, b]`); fixed-position spreads (`f(...a, b)`); spread into fixed-arity functions or constructors; calls missing fixed arguments; a rest callable used as a first-class value (assignment, argument, return, class value, or JSX spread prop); and rest calls inside raw JSX render expressions (text, conditions, list sources, non-event attributes). All rejections report `mx-js-syntax`.
+`morph check` rejects rest parameters in arrows, methods, nested functions, function expressions, and components; destructuring rest patterns (`...[a, b]`); fixed-position spreads (`f(...a, b)`); spread into fixed-arity functions or constructors; calls missing fixed arguments; and a rest callable used as a first-class value (assignment, argument, return, class value, or JSX spread prop). All rejections report `mx-js-syntax`. Rest shape metadata travels on every IR node and event, so calls in JSX text, conditions, list sources, non-event attributes, and handlers pack their tails exactly like module snippets.
 
 **Exit:** ✅ `tests/runtime/conformance/pass-rest-spread` plus `tests/translate/test_rest_spread.py` cover zero/plain/spread/mixed tails, fixed+rest parameters, rest-only constructors, fixed constructor parameters in the body, left-to-right tail evaluation, and handler refs/arrows; 9 `fail-rest-*` fixtures and 15 `check-parity.py` cases cover the rejected shapes.
 
@@ -462,7 +462,20 @@ Every Part 5 item is committed. The decisions that previously offered “impleme
 
 ### 5D — Namespace imports
 
-`import * as ns` resolves through the module graph and compiles to the defining namespace. Depends on the module-bindings design.
+**Shipped:** `import * as ns from './lib.ts'` is a first-class binding resolved through the module graph. Every exported name of the target is seeded under a dotted metadata key (`ns.value`, `ns.fn`, `ns.Class`, `ns.Enum`), so namespace members resolve exactly like named imports without rewriting source text:
+
+- values and consts (`ns.token`), function calls (`ns.greet("x")`), default exports (`ns.default(...)`), and shared signals;
+- rest-parameter functions and constructors pack their call tails into one `JsArray`, including plain/spread/mixed tails;
+- classes support `new ns.Class(...)`, methods, static fields, static methods, and static getters/setters; imported aliases keep their field/accessor/constructor metadata so `instanceof` and construction agree;
+- enum members inline to their JavaScript values (`ns.Kind.Red`, `ns.Kind.Green`);
+- `typeof ns.fn`/`typeof ns.Class` classify as `"function"` and `instanceof ns.Class` uses the class token, including inheritance;
+- `export { X as Y } from` and `export *` re-export chains are followed, and namespace member type inference (`ns.obj.field`) keeps dot/bracket access correct.
+
+Namespace members work in module initializers, JSX text, conditions, list sources, non-event attributes, and event handlers. Codegen threads each node/handler's namespace aliases plus class-accessor and rest metadata, because those JSX expressions are translated after the IR pass.
+
+`morph check` rejects namespace imports from non-source modules (`morph`/runtime modules), bare namespace values (only member access has a C++ meaning), writes and updates to namespace members (`ns.x = …`, `ns.x++`), namespaced JSX tags (`<ns.Card />`, reported as `mx-tag`), `typeof ns.Enum` (enums have no runtime object), and `instanceof` against a namespace member that is not a class. All except the JSX-tag form report `mx-js-op`; runtime-module imports report `mx-js-syntax`.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-namespace-import` covers module values, default exports, rest calls, enums, classes, inheritance, statics/accessors, `typeof`, `instanceof`, `export *`/renamed re-exports, and JSX text/handlers/list/conditional paths; `check-parity.py` builds the `namespace_import` case; linter unit tests cover supported members and every rejected shape.
 
 ### 5E — Function values in object literals
 
@@ -532,8 +545,7 @@ Part 0 (contract gate)
 ├─ 3A ──> 3B
 ├─ 3C, 3D, 3E, 3F
 ├─ 4A, 4B, 4C, 4D, 4E
-├─ 5A, 5B, 5C, 5E, 5F, 5G
-├─ 5D (after module-bindings design)
+├─ 5A, 5B, 5C, 5D, 5E, 5F, 5G
 └─ 6A, 6B, 6C, 6D, 6E, 6G
    └─ 6F (after component prop analysis)
 ```
