@@ -36,8 +36,18 @@ The current set is:
 - class expressions outside a module-scope direct `const`/`let` initializer
   (module-scope initializers lower to a named class; function-local and
   every other position are rejected)
-- function-valued object properties (`{ handler: save }` — `JsObject`
-  fields cannot store closures)
+- async function-valued object properties (`{ cleanup: async () => … }` —
+  stored functions are called synchronously and cannot return a `Task`)
+- rest-parameter or generic function-valued object properties
+  (`{ f: (...xs: number[]) => … }`, `{ f<T>(x: T) { … } }`)
+- references to functions without typed parameters when stored as object
+  values (`const f = (x) => x; const o = { f }`) — annotate the parameters
+  or inline the closure at the property
+- module-scope object properties that reference a function without a
+  declared return type (`function f() { … } const o = { f }`) — global
+  initializers run before the definition, so annotate the return type
+- conditionally or logically selected function values
+  (`{ f: cond ? a : b }`) — there is no single C++ callable type
 - `for...in` with a destructuring binding (bind the key with a plain name,
   then destructure the value inside the loop body)
 - Promise `.then` / `.catch` chains outside the supported statement-level

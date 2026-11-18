@@ -120,7 +120,7 @@ Inside a component body, statements written between the declarations (branches, 
 
 ### Expressions
 
-Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), unary (`!`, `-`, `++`, `--`), ternary (`? :`), template literals, array/object literals (including object spread `{ ...base }` and computed keys `{ [key]: value }`), `new`, member access, function calls, rest-argument spread tails (`f(1, ...xs)` on rest callables), optional chaining / nullish coalescing, and logical assignments `&&=`, `||=`, `??=`. Object literals hold data values only — keep functions as separate consts (`{ handler: save }` is [mx-js-syntax](../errors/mx-js-syntax.md)).
+Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), unary (`!`, `-`, `++`, `--`), ternary (`? :`), template literals, array/object literals (including object spread `{ ...base }` and computed keys `{ [key]: value }`), `new`, member access, function calls, rest-argument spread tails (`f(1, ...xs)` on rest callables), optional chaining / nullish coalescing, and logical assignments `&&=`, `||=`, `??=`. Object literals can store functions (`{ handler: save }`, `{ greet() { return this.name } }`): values become callable carriers, so captures, arguments, and method `this` survive storage and invocation. Inline arrows/function expressions and method shorthand work directly; referenced functions need typed parameters (and a declared return type at module scope), while async, rest-parameter, generic, and conditionally selected function values are rejected with [mx-js-syntax](../errors/mx-js-syntax.md).
 
 ### JS Runtime Semantics
 

@@ -3,7 +3,11 @@
 #include <string>
 #include <string_view>
 #include <functional>
+#include <memory>
+#include <tuple>
 #include <type_traits>
+#include <utility>
+#include <vector>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -20,7 +24,30 @@
 // ── Helper types ──
 
 struct JsValue;
-using JsFunction = JsValue(*)(JsValue);
+
+// JS function values are type-erased shared callables. A shared
+// implementation pointer keeps captures alive through copies (object
+// fields, array elements, spreads) and needs no RTTI. Calls pass the JS
+// `this` value separately from the argument list: arrows ignore it,
+// function expressions and object methods bind it to `_jsThis`.
+class JsFunction {
+public:
+    using Args = std::vector<JsValue>;
+    using Callable = std::function<JsValue(const JsValue&, const Args&)>;
+
+    JsFunction() = default;
+    explicit JsFunction(Callable fn);
+
+    JsValue call(const JsValue& thisArg, const Args& args) const;
+
+    /// Copies share the implementation pointer, matching JS function
+    /// identity (`f === f`).
+    const void* identity() const { return callable_.get(); }
+    explicit operator bool() const { return callable_ && *callable_; }
+
+private:
+    std::shared_ptr<Callable> callable_;
+};
 
 struct JsUndefined {
     bool operator==(const JsUndefined&) const { return true; }
@@ -197,6 +224,10 @@ struct JsValue {
             return std::get<JsArray>(inner).elements
                 == std::get<JsArray>(o.inner).elements;
         }
+        if (is_function() && o.is_function()) {
+            return std::get<JsFunction>(inner).identity()
+                == std::get<JsFunction>(o.inner).identity();
+        }
         if (is_constructor() && o.is_constructor()) {
             return std::get<JsConstructor>(inner) == std::get<JsConstructor>(o.inner);
         }
@@ -270,10 +301,9 @@ struct JsValue {
 
     // ── Function call ──
 
-    JsValue operator()(JsValue thisArg) const {
-        if (is_function()) return std::get<JsFunction>(inner)(thisArg);
-        return JsValue(JsUndefined{});
-    }
+    JsValue operator()(JsValue thisArg) const;
+    template <typename... Args>
+    JsValue operator()(const JsValue& thisArg, Args&&... args) const;
 
     // ── Length ──
 
@@ -428,6 +458,19 @@ public:
         return {};
     }
 };
+
+inline JsFunction::JsFunction(Callable fn)
+    : callable_(std::make_shared<Callable>(std::move(fn))) {}
+
+inline JsValue JsFunction::call(const JsValue& thisArg, const Args& args) const {
+    if (!callable_ || !*callable_) return JsValue(JsUndefined{});
+    return (*callable_)(thisArg, args);
+}
+
+inline JsValue JsValue::operator()(JsValue thisArg) const {
+    if (is_function()) return std::get<JsFunction>(inner).call(thisArg, {});
+    return JsValue(JsUndefined{});
+}
 
 /// JS-visible window handle. A `Window` is a number WID at the native
 /// boundary, but user code can observe it as a value: `let win;` reads
@@ -1629,6 +1672,7 @@ namespace morph {
     inline JsValue js_value_from(const JsArray& value) { return JsValue(value); }
     inline JsValue js_value_from(const JsObject& value) { return JsValue(value); }
     inline JsValue js_value_from(const std::string& value) { return JsValue(value); }
+    inline JsValue js_value_from(std::string_view value) { return JsValue(std::string(value)); }
     inline JsValue js_value_from(const char* value) { return JsValue(value); }
     inline JsValue js_value_from(bool value) { return JsValue(value); }
     inline JsValue js_value_from(int value) { return JsValue(value); }
@@ -1896,5 +1940,191 @@ namespace morph {
         }
         throw_js_type_error("Object.fromEntries requires an array of entries");
     }
+
+    // ── Function value conversion (Part 5E) ──
+
+    namespace fn_detail {
+
+    template <typename T>
+    inline constexpr bool always_false_v = false;
+
+    template <typename F, typename = void>
+    struct callable_traits {
+        static constexpr bool valid = false;
+    };
+
+    template <typename R, typename... Args>
+    struct callable_traits<R(Args...)> {
+        static constexpr bool valid = true;
+        using return_type = R;
+        static constexpr std::size_t arity = sizeof...(Args);
+        using args = std::tuple<Args...>;
+    };
+
+    template <typename R, typename... Args>
+    struct callable_traits<R (*)(Args...)> : callable_traits<R(Args...)> {};
+
+    template <typename C, typename R, typename... Args>
+    struct callable_traits<R (C::*)(Args...) const> : callable_traits<R(Args...)> {};
+
+    template <typename C, typename R, typename... Args>
+    struct callable_traits<R (C::*)(Args...)> : callable_traits<R(Args...)> {};
+
+    template <typename F>
+    struct callable_traits<F, std::void_t<decltype(&F::operator())>>
+        : callable_traits<decltype(&F::operator())> {};
+
+    inline const JsValue& arg_at(const std::vector<JsValue>& args, std::size_t index)
+    {
+        static const JsValue undefined;
+        return index < args.size() ? args[index] : undefined;
+    }
+
+    /// Native parameter value for one dynamic JS argument. String views
+    /// are returned as owning `std::string` values: the temporary lives
+    /// through the call, so the callee never sees a dangling view.
+    template <typename T>
+    using arg_value_t = std::remove_cv_t<std::remove_reference_t<T>>;
+
+    template <typename T>
+    using js_arg_t = std::conditional_t<
+        std::is_same_v<arg_value_t<T>, std::string_view>,
+        std::string,
+        arg_value_t<T>>;
+
+    template <typename T>
+    js_arg_t<T> from_js(const JsValue& value)
+    {
+        using U = arg_value_t<T>;
+        if constexpr (std::is_same_v<U, JsValue>) {
+            return value;
+        } else if constexpr (std::is_same_v<U, JsString>) {
+            if (value.is_string()) return std::get<JsString>(value.inner);
+            return JsString(_js_to_string(value));
+        } else if constexpr (
+            std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+            return std::string(_js_to_string(value));
+        } else if constexpr (std::is_same_v<U, JsArray>) {
+            return value.as_array();
+        } else if constexpr (std::is_same_v<U, JsObject>) {
+            return value.as_object();
+        } else if constexpr (std::is_same_v<U, JsNumber>) {
+            if (value.is_number()) return std::get<JsNumber>(value.inner);
+            return JsNumber(value.as_double());
+        } else if constexpr (std::is_same_v<U, JsBoolean>) {
+            return JsBoolean(value.truthy());
+        } else if constexpr (std::is_same_v<U, JsUndefined>) {
+            return JsUndefined{};
+        } else if constexpr (std::is_same_v<U, JsNull>) {
+            return JsNull{};
+        } else if constexpr (std::is_same_v<U, bool>) {
+            return value.truthy();
+        } else if constexpr (std::is_integral_v<U>) {
+            return static_cast<U>(value.as_int());
+        } else if constexpr (std::is_floating_point_v<U>) {
+            return static_cast<U>(value.as_double());
+        } else {
+            static_assert(
+                always_false_v<U>,
+                "Morph: this function-value parameter type cannot be built from a JS value");
+        }
+    }
+
+    template <typename F, typename Tuple, std::size_t... I>
+    JsValue invoke(F& fn, const std::vector<JsValue>& args, std::index_sequence<I...>)
+    {
+        using R = typename callable_traits<F>::return_type;
+        if constexpr (std::is_void_v<R>) {
+            fn(from_js<std::tuple_element_t<I, Tuple>>(arg_at(args, I))...);
+            return JsValue(JsUndefined{});
+        } else {
+            return js_value_from(fn(from_js<std::tuple_element_t<I, Tuple>>(arg_at(args, I))...));
+        }
+    }
+
+    template <typename F, typename Tuple, std::size_t... I>
+    JsValue invoke_method(
+        F& fn,
+        const JsValue& thisArg,
+        const std::vector<JsValue>& args,
+        std::index_sequence<I...>)
+    {
+        using R = typename callable_traits<F>::return_type;
+        using ThisArg = std::tuple_element_t<sizeof...(I), Tuple>;
+        if constexpr (std::is_void_v<R>) {
+            fn(from_js<std::tuple_element_t<I, Tuple>>(arg_at(args, I))...,
+               from_js<ThisArg>(thisArg));
+            return JsValue(JsUndefined{});
+        } else {
+            return js_value_from(fn(
+                from_js<std::tuple_element_t<I, Tuple>>(arg_at(args, I))...,
+                from_js<ThisArg>(thisArg)));
+        }
+    }
+
+    } // namespace fn_detail
+
+    /// Store an arrow/ordinary closure as a JS function value. Arrows keep
+    /// their lexical `this`; this wrapper never passes the call-site
+    /// receiver into the native callable.
+    template <typename F>
+    JsFunction js_function(F&& fn)
+    {
+        using G = std::decay_t<F>;
+        using Traits = fn_detail::callable_traits<G>;
+        G callable(std::forward<F>(fn));
+        if constexpr (Traits::valid) {
+            return JsFunction(
+                [callable = std::move(callable)](
+                    const JsValue&, const JsFunction::Args& args) mutable -> JsValue {
+                    return fn_detail::invoke<G, typename Traits::args>(
+                        callable, args, std::make_index_sequence<Traits::arity>{});
+                });
+        } else {
+            // Zero-parameter generic lambda: the only untyped shape codegen
+            // can still call without knowing its parameter list.
+            return JsFunction(
+                [callable = std::move(callable)](
+                    const JsValue&, const JsFunction::Args&) mutable -> JsValue {
+                    if constexpr (std::is_void_v<decltype(callable())>) {
+                        callable();
+                        return JsValue(JsUndefined{});
+                    } else {
+                        return js_value_from(callable());
+                    }
+                });
+        }
+    }
+
+    /// Store a function expression or object method. The native callable
+    /// carries `_jsThis` as its last parameter; the call-site receiver is
+    /// converted to that parameter's type.
+    template <typename F>
+    JsFunction js_method(F&& fn)
+    {
+        using G = std::decay_t<F>;
+        using Traits = fn_detail::callable_traits<G>;
+        static_assert(Traits::valid, "Morph: object method signature is not inspectable");
+        static_assert(Traits::arity >= 1, "Morph: object method must declare `_jsThis`");
+        G callable(std::forward<F>(fn));
+        return JsFunction(
+            [callable = std::move(callable)](
+                const JsValue& thisArg, const JsFunction::Args& args) mutable -> JsValue {
+                return fn_detail::invoke_method<G, typename Traits::args>(
+                    callable,
+                    thisArg,
+                    args,
+                    std::make_index_sequence<Traits::arity - 1>{});
+            });
+    }
+}
+
+template <typename... Args>
+inline JsValue JsValue::operator()(const JsValue& thisArg, Args&&... args) const {
+    if (is_function()) {
+        std::vector<JsValue> values{morph::js_value_from(std::forward<Args>(args))...};
+        return std::get<JsFunction>(inner).call(thisArg, values);
+    }
+    return JsValue(JsUndefined{});
 }
 // Codegen adds <format> only when `${}` is used.

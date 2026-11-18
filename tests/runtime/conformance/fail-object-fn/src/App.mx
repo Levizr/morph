@@ -3,10 +3,9 @@ import { morphEffect } from 'morph'
 export const windowConfig = { title: "fail-object-fn", width: 800, height: 600 }
 
 export default function App() {
-  const cleanup = () => console.log("cleanup")
-  // JsObject fields cannot store closures; this passes parsing but cannot
-  // compile, so check rejects it before codegen.
-  const handlers = { cleanup }
+  // Stored functions are synchronous callables; an async closure has a
+  // Task result the carrier cannot represent.
+  const handlers = { cleanup: async () => console.log("cleanup") }
   morphEffect(handlers.cleanup, [])
-  return (<body><text>function-valued object</text></body>)
+  return (<body><text>async function-valued object</text></body>)
 }

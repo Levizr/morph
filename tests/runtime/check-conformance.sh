@@ -62,6 +62,7 @@ run_pass pass-js-types
 run_pass pass-arrow-default
 run_pass pass-export-spellings
 run_pass pass-const-inits
+run_pass pass-object-fn
 run_pass pass-async
 run_pass pass-obj-spread
 run_pass pass-destructuring

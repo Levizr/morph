@@ -106,7 +106,6 @@ EXPECTED_REJECTIONS = {
     "for_in_pattern_body": {"mx-js-syntax"},
     "forEach_body": {"mx-js-method"},
     "map_non_jsx": {"mx-js-method"},
-    "object_method": {"mx-js-method"},
     "pow_op": {"mx-js-op"},
     "reduce_non_jsx": {"mx-js-method"},
     "regex_literal": {"mx-js-syntax"},
@@ -229,6 +228,16 @@ case(
     export default function App() {
       const user = { name: "ada", greet() { return "hi " + this.name } }
       return (<body><text>{user.greet()}</text></body>)
+    }
+    """,
+)
+case(
+    "object_fn_capture",
+    """
+    function greet(name: string): string { return "hi " + name }
+    const handlers = { label: greet, add: (a: number, b: number) => a + b }
+    export default function App() {
+      return (<body><text>{handlers.label("ada")} {handlers.add(2, 3)}</text></body>)
     }
     """,
 )

@@ -107,7 +107,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5B** | TypeScript enums | 0 | enum emitter | ✅ Shipped: numeric and string enum members inline to their JS values; `const enum` lowers the same; unsupported forms rejected |
 | **5C** | `typeof`/`instanceof` | 0 | operator emitter | ✅ Shipped: runtime tags classify primitives/objects/functions; RTTI-free class tokens cover inheritance, imports, and barrel re-exports; unsupported operands rejected |
 | **5D** | Namespace imports | 0 | module graph | ✅ Shipped: `import * as ns` resolves values, calls, rest calls, classes, statics/accessors, enum members, `typeof`, and `instanceof` through the module namespace; re-exports followed, unsupported shapes rejected |
-| **5E** | Function values in object literals | 0 | closure storage | `{ f: () => 1 }` stores and calls a closure |
+| **5E** | Function values in object literals | 0 | closure storage | ✅ Shipped: `{ f: () => 1 }` stores a callable carrier; captures, arguments, method `this`, `typeof`, identity, spread/computed keys, and direct/extracted calls lower; async/rest/generic/untyped-reference shapes rejected |
 | **5F** | Tagged templates and `arguments` | 0 | expression emitter | Both lower with JS call/argument semantics |
 | **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | `delete`/`void`/`>>>`; `import.meta.env` build-time constants |
 | **6A** | Persistent storage | 0 | platform API | File-backed storage; `localStorage` alias only if semantics match |
@@ -481,7 +481,11 @@ Namespace members work in module initializers, JSX text, conditions, list source
 
 **Decision:** implement `{ f: () => 1 }` with explicit closure storage rather than leaving the construct rejected. Data-only objects keep `JsObject`; function-valued properties use a callable carrier so captures and `this` semantics survive storage and invocation. Never pass a closure through as a method name.
 
-**Exit:** `{ f: () => 1 }` stores a closure, `obj.f()` calls it, and captured state is preserved.
+**Shipped:** function values use a shared, type-erased `JsFunction` carrier (`runtime/cpp/types/js_value.h`). Arrows wrap with `morph::js_function`; function expressions and method shorthand wrap with `morph::js_method`, which appends the call-site receiver as `_jsThis`. Copies share the implementation pointer, so `o.f === o.f` holds and `typeof o.f` reports `"function"`. Calls on a `JsObject`/`JsValue` receiver pass that receiver as `this`; extracting a member into a local and calling it passes `undefined`, matching JS non-strict behavior. Object spread and computed keys route through the same property emitter, so nested objects and merged function fields keep their carriers.
+
+Inline arrows/function expressions and method shorthand work without annotations; unannotated parameters become `JsValue` because stored closures receive dynamic arguments. Referenced identifiers (local function declarations, arrow/function consts, and module functions) resolve through callable traits. `morph check` rejects async function values (stored calls cannot await a `Task`), rest-parameter and generic closures (the adapter cannot recover their signatures), references to functions with unannotated parameters, module-scope references to functions without a declared return type (global initializers run before the definition), and conditional/logical function values (no single callable type). Calling a fresh object literal's method stays rejected because the receiver would be evaluated twice.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-object-fn` stores arrows, method shorthand, nested objects, shorthand references, captures, and spread/computed fields, then verifies arguments, `this`, `typeof`, identity, extracted calls, and computed receiver calls at runtime; `fail-object-fn` covers the async rejection; `check-parity.py` builds `object_method` and `object_fn_capture`; codegen and linter unit tests cover wrapping, receiver calls, and each rejected shape.
 
 ### 5F — Tagged templates and `arguments`
 
@@ -640,7 +644,14 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 4A — `Date` subset | ✅ Shipped |
 | Part 4B — `RegExp` literals + `.test`/`.exec` | ✅ Shipped; no flags or `i`, array-like exec results |
 | Part 4C — `Map`/`Set` | ✅ Shipped; insertion order, SameValueZero keys, array snapshots, gated generic positions |
-| Parts 4D–5G — JavaScript language and standard library | 🚧 Committed — all JS-only gaps are in scope for implementation |
+| Part 4D — `Object`/`Array` statics | ✅ Shipped |
+| Part 4E — String/Number/URL/object methods | ✅ Shipped |
+| Part 5A — Rest parameters and general spread | ✅ Shipped |
+| Part 5B — TypeScript enums | ✅ Shipped |
+| Part 5C — `typeof`/`instanceof` | ✅ Shipped |
+| Part 5D — Namespace imports | ✅ Shipped |
+| Part 5E — Function values in object literals | ✅ Shipped; callable carriers preserve captures, arguments, method `this`, identity, and `typeof` |
+| Parts 5F–5G — JavaScript language and standard library | 🚧 Committed — remaining JS-only gaps are in scope for implementation |
 | Parts 6A–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 

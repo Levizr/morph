@@ -90,6 +90,11 @@ pub struct Ctx {
     pub fn_expr_depth: usize,
     pub fn_body_depth: usize,
     pub arrow_depth: usize,
+    /// Set while emitting the signature of a closure stored as a JS
+    /// function value: unannotated parameters become `JsValue` so the
+    /// runtime call adapter can pass dynamic arguments without a generic
+    /// lambda. Consumed once by `format_params`.
+    pub force_js_value_params: bool,
     pub is_async_fn: usize,
     pub has_infinite_loop: bool,
     pub drop_return_value: bool,
@@ -143,6 +148,7 @@ impl Default for Ctx {
             fn_expr_depth: 0,
             fn_body_depth: 0,
             arrow_depth: 0,
+            force_js_value_params: false,
             is_async_fn: 0,
             has_infinite_loop: false,
             drop_return_value: false,

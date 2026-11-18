@@ -171,6 +171,15 @@ pub struct CppTranslator<'a> {
     /// Resolved reference facts per symbol, used to decide whether a
     /// hoisted `var` must start as `undefined`.
     var_symbol_info: HashMap<SymbolId, VarSymbolInfo>,
+    /// Identifier spans that resolve to a function-valued binding
+    /// (function declaration or arrow/function-expression initializer).
+    /// Object literals use this to store a callable carrier instead of a
+    /// raw function pointer.
+    function_reference_starts: HashSet<u32>,
+    /// Every identifier span the semantic pass resolved to a symbol.
+    /// Unresolved spans in snippet translations fall back to ambient
+    /// function signatures by name.
+    resolved_reference_starts: HashSet<u32>,
     /// Active function/program `var` scopes. Nested functions push their
     /// own entry so declaration sites resolve to the innermost binding.
     hoist_stack: Vec<HoistScope>,
@@ -806,6 +815,20 @@ fn is_nested_var_scope(
     false
 }
 
+/// Strip TypeScript/parenthesis wrappers that do not change the runtime
+/// value. Mirrors the parser linter's helper so both passes agree on which
+/// expressions are function values.
+fn unwrap_ts_expression<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
+    match expr {
+        Expression::ParenthesizedExpression(p) => unwrap_ts_expression(&p.expression),
+        Expression::TSAsExpression(e) => unwrap_ts_expression(&e.expression),
+        Expression::TSSatisfiesExpression(e) => unwrap_ts_expression(&e.expression),
+        Expression::TSNonNullExpression(e) => unwrap_ts_expression(&e.expression),
+        Expression::TSTypeAssertion(e) => unwrap_ts_expression(&e.expression),
+        _ => expr,
+    }
+}
+
 /// A supported `.then`/`.catch` callback: a non-async arrow with zero or
 /// one plain identifier parameter. Function-expression callbacks are
 /// rejected because their dynamic `this` has no inline lowering.
@@ -996,6 +1019,8 @@ impl<'a> CppTranslator<'a> {
             loop_continue_actions: Vec::new(),
             box_loop_bindings: false,
             var_symbol_info: HashMap::new(),
+            function_reference_starts: HashSet::new(),
+            resolved_reference_starts: HashSet::new(),
             hoist_stack: Vec::new(),
             hoist_program_vars: true,
         };
@@ -1109,9 +1134,37 @@ impl<'a> CppTranslator<'a> {
     /// tell an early read (or a closure reference) from an ordinary
     /// declaration-order use.
     fn collect_var_symbol_info(&mut self, program: &Program<'a>) {
+        struct FunctionValueScan {
+            out: HashSet<SymbolId>,
+        }
+        impl<'a> Visit<'a> for FunctionValueScan {
+            fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+                if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init)
+                    && matches!(
+                        unwrap_ts_expression(init),
+                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    )
+                    && let Some(symbol_id) = id.symbol_id.get()
+                {
+                    self.out.insert(symbol_id);
+                }
+                oxc_ast_visit::walk::walk_variable_declarator(self, d);
+            }
+
+            fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+                if let Some(id) = &f.id
+                    && let Some(symbol_id) = id.symbol_id.get()
+                {
+                    self.out.insert(symbol_id);
+                }
+                oxc_ast_visit::walk::walk_function(self, f, flags);
+            }
+        }
+
         let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
         let scoping = semantic.scoping();
         let mut info = HashMap::new();
+        let mut resolved = HashSet::new();
         for symbol_id in scoping.symbol_ids() {
             let decl_scope = scoping.symbol_scope_id(symbol_id);
             let decl_start = scoping.symbol_span(symbol_id).start;
@@ -1119,6 +1172,7 @@ impl<'a> CppTranslator<'a> {
             for &reference_id in scoping.get_resolved_reference_ids(symbol_id) {
                 let reference = scoping.get_reference(reference_id);
                 let span = semantic.nodes().get_node(reference.node_id()).span();
+                resolved.insert(span.start);
                 if reference.is_read() && span.start < decl_start {
                     late = true;
                 }
@@ -1132,6 +1186,19 @@ impl<'a> CppTranslator<'a> {
             info.insert(symbol_id, VarSymbolInfo { late });
         }
         self.var_symbol_info = info;
+        self.resolved_reference_starts = resolved;
+
+        let mut functions = FunctionValueScan { out: HashSet::new() };
+        functions.visit_program(program);
+        let mut starts = HashSet::new();
+        for symbol_id in &functions.out {
+            for &reference_id in scoping.get_resolved_reference_ids(*symbol_id) {
+                let reference = scoping.get_reference(reference_id);
+                let span = semantic.nodes().get_node(reference.node_id()).span();
+                starts.insert(span.start);
+            }
+        }
+        self.function_reference_starts = starts;
     }
 
     /// Record names assigned later in the program.
@@ -5544,7 +5611,8 @@ impl<'a> CppTranslator<'a> {
     }
 
     fn format_params(&mut self, params: &FormalParameters<'a>) -> String {
-        self.format_params_impl(params, true)
+        let force_js_value = std::mem::take(&mut self.ctx.force_js_value_params);
+        self.format_params_impl(params, true, force_js_value)
     }
 
     /// Record only what call-site rest packing needs. Fixed parameters keep
@@ -5554,13 +5622,15 @@ impl<'a> CppTranslator<'a> {
     }
 
     fn format_params_no_defaults(&mut self, params: &FormalParameters<'a>) -> String {
-        self.format_params_impl(params, false)
+        let force_js_value = std::mem::take(&mut self.ctx.force_js_value_params);
+        self.format_params_impl(params, false, force_js_value)
     }
 
     fn format_params_impl(
         &mut self,
         params: &FormalParameters<'a>,
         include_defaults: bool,
+        force_js_value: bool,
     ) -> String {
         let mut parts = Vec::new();
         for (index, p) in params.items.iter().enumerate() {
@@ -5575,7 +5645,11 @@ impl<'a> CppTranslator<'a> {
             // Respect explicit type annotations regardless of mode; an
             // unannotated param can still be typed by its call site
             // (`.then((response) => ...)` fixes `response`'s C++ type).
-            let cpp_type = if let Some(ta) = &p.type_annotation {
+            // A closure stored as a JS function value takes dynamic
+            // arguments, so unannotated parameters become `JsValue`.
+            let cpp_type = if force_js_value && p.type_annotation.is_none() {
+                "JsValue".to_string()
+            } else if let Some(ta) = &p.type_annotation {
                 resolve_type_annotation(
                     Some(ta),
                     "auto",
@@ -7233,6 +7307,60 @@ impl<'a> CppTranslator<'a> {
         lines.join("\n")
     }
 
+    /// True when the expression statically denotes a function binding:
+    /// an inline arrow/function, or a reference to a declaration /
+    /// arrow-initialized const collected during analysis.
+    fn expression_is_function_value(&self, expr: &Expression<'a>) -> bool {
+        match unwrap_ts_expression(expr) {
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+            Expression::Identifier(id) => {
+                self.function_reference_starts.contains(&id.span.start)
+                    || (!self.resolved_reference_starts.contains(&id.span.start)
+                        && self.ctx.fn_signatures.contains_key(id.name.as_str()))
+            }
+            _ => false,
+        }
+    }
+
+    /// Emit one object-literal property value. Function values become a
+    /// callable `JsFunction` carrier: data-only objects keep `JsObject` and
+    /// raw function pointers never enter a `JsValue` slot.
+    fn emit_object_property_value(&mut self, p: &ObjectProperty<'a>) -> String {
+        let value = unwrap_ts_expression(&p.value);
+        if p.method
+            && let Expression::FunctionExpression(f) = value
+        {
+            self.ctx.need("JsValue");
+            self.ctx.force_js_value_params = true;
+            let lambda = {
+                let capture = self.lambda_capture(&f.params);
+                self.emit_function_lambda(f, &capture)
+            };
+            return format!("morph::js_method({lambda})");
+        }
+        match value {
+            Expression::ArrowFunctionExpression(f) => {
+                self.ctx.need("JsValue");
+                self.ctx.force_js_value_params = true;
+                let arrow = self.emit_arrow(f);
+                format!("morph::js_function({arrow})")
+            }
+            Expression::FunctionExpression(f) => {
+                self.ctx.need("JsValue");
+                self.ctx.force_js_value_params = true;
+                let capture = self.lambda_capture(&f.params);
+                let lambda = self.emit_function_lambda(f, &capture);
+                format!("morph::js_method({lambda})")
+            }
+            Expression::Identifier(_) if self.expression_is_function_value(value) => {
+                self.ctx.need("JsValue");
+                let function = self.emit_expression(value);
+                format!("morph::js_function({function})")
+            }
+            _ => self.emit_expression(&p.value),
+        }
+    }
+
     fn emit_object(&mut self, obj: &ObjectExpression<'a>) -> String {
         if obj.properties.is_empty() {
             self.ctx.need("JsObject");
@@ -7250,7 +7378,7 @@ impl<'a> CppTranslator<'a> {
                     continue;
                 };
                 if let Some(key) = self.property_key_to_string(&p.key) {
-                    let val = self.emit_expression(&p.value);
+                    let val = self.emit_object_property_value(p);
                     pairs.push(format!("{{{}, {}}}", cpp_string_literal(&key), val));
                 }
             }
@@ -7271,7 +7399,7 @@ impl<'a> CppTranslator<'a> {
                     } else {
                         continue;
                     };
-                    let val = self.emit_expression(&p.value);
+                    let val = self.emit_object_property_value(p);
                     lines.push(format!("    __o.set({key}, {val});"));
                 }
                 ObjectPropertyKind::SpreadProperty(s) => {
@@ -10128,6 +10256,33 @@ impl<'a> CppTranslator<'a> {
                 );
             }
         }
+        // Computed member call on a JsObject (`obj[key]()`): the receiver is
+        // the object, and `obj`/`key` are emitted once each for repeatable
+        // receivers. Fresh literals would evaluate twice, so they stay out.
+        if let Expression::ComputedMemberExpression(m) = &call.callee {
+            if !m.optional && self.is_js_object_type(&m.object) {
+                let obj_str = self.emit_expression(&m.object);
+                let key_str = self.emit_expression(&m.expression);
+                return format!(
+                    "{}[{}]{}({}{})",
+                    obj_str,
+                    key_str,
+                    type_args_str,
+                    obj_str,
+                    if args.is_empty() { String::new() } else { format!(", {}", args.join(", ")) }
+                );
+            }
+        }
+        // Calling a stored JS function value directly (`const f = o.f; f()`):
+        // JS invokes it with `this = undefined`.
+        if self.infer_type_from_init(&call.callee).as_deref() == Some("JsValue") {
+            let args = if args.is_empty() {
+                "JsValue(JsUndefined{})".to_string()
+            } else {
+                format!("JsValue(JsUndefined{{}}), {}", args.join(", "))
+            };
+            return format!("{callee_str}({args})");
+        }
         format!("{}{}({})", callee_str, type_args_str, args.join(", "))
     }
 
@@ -10297,18 +10452,41 @@ impl<'a> CppTranslator<'a> {
         self.emit_expression(init)
     }
 
-    fn is_js_object_type(&self, obj: &Expression<'a>) -> bool {
-        if let Expression::Identifier(id) = obj {
-            return self
-                .ctx
-                .var_types
-                .get(id.name.as_str())
-                .map(|t| t == "JsObject")
-                .unwrap_or(false);
+    /// Whether a receiver expression can be emitted twice without changing
+    /// semantics. The member-call path emits the callee (which contains the
+    /// receiver) and the synthetic `this` argument separately, so only
+    /// stable references take it. Calls on fresh object literals or call
+    /// results would evaluate the receiver twice.
+    fn receiver_is_repeatable(expr: &Expression<'a>) -> bool {
+        match unwrap_ts_expression(expr) {
+            Expression::Identifier(_) | Expression::ThisExpression(_) => true,
+            Expression::StaticMemberExpression(m) => Self::receiver_is_repeatable(&m.object),
+            Expression::ComputedMemberExpression(m) => {
+                Self::receiver_is_repeatable(&m.object)
+                    && matches!(
+                        unwrap_ts_expression(&m.expression),
+                        Expression::Identifier(_)
+                            | Expression::StringLiteral(_)
+                            | Expression::NumericLiteral(_)
+                    )
+            }
+            _ => false,
         }
-        // For `a.b` or `a[i]` where `a` is JsObject, check via var_types or obj_str
-        // Don't return true for generic ComputedMemberExpression like `vector[0]` which is JsString
-        false
+    }
+
+    fn is_js_object_type(&self, obj: &Expression<'a>) -> bool {
+        if !Self::receiver_is_repeatable(obj) {
+            return false;
+        }
+        // Inside a function expression `this` is the dynamic `_jsThis`
+        // object argument.
+        if matches!(obj, Expression::ThisExpression(_)) && self.ctx.fn_expr_depth > 0 {
+            return true;
+        }
+        matches!(
+            self.infer_type_from_init(obj).as_deref(),
+            Some("JsObject" | "JsValue" | "JsLateValue")
+        )
     }
 
     /// Local namespace alias at the root of a member path: `lib` for
@@ -11526,6 +11704,18 @@ impl<'a> CppTranslator<'a> {
     }
 
     fn emit_function_expression(&mut self, f: &Function<'a>) -> String {
+        let capture = self.lambda_capture(&f.params);
+        let lambda = self.emit_function_lambda(f, &capture);
+        if capture == "[]" {
+            // Captureless lambdas decay to a plain function pointer, which
+            // native callback slots accept directly.
+            format!("+{lambda}")
+        } else {
+            lambda
+        }
+    }
+
+    fn emit_function_lambda(&mut self, f: &Function<'a>, capture: &str) -> String {
         self.ctx.fn_expr_depth += 1;
         // Function expressions own their `new.target`: Morph has no `new`
         // lowering for them, so the target is always undefined here.
@@ -11588,11 +11778,7 @@ impl<'a> CppTranslator<'a> {
         } else {
             format!("{}, JsValue _jsThis", params)
         };
-        if is_async {
-            format!("+[]({}) -> {} {}", lambda_params, ret, body)
-        } else {
-            format!("+[]({}) -> {} {}", lambda_params, ret, body)
-        }
+        format!("{capture}({lambda_params}) -> {ret} {body}")
     }
 
     fn extract_template_parts(&mut self, t: &TemplateLiteral<'a>) -> (String, Vec<String>) {
@@ -11663,6 +11849,42 @@ mod tests {
             }
         }
         out.join("\n")
+    }
+
+    #[test]
+    fn object_function_values_become_callable_carriers() {
+        let out = translate_analyzed(
+            "function demo() {\n\
+               const cleanup = () => 1;\n\
+               const handlers = {\n\
+                 cleanup,\n\
+                 add: (a, b) => a + b,\n\
+                 twice: (n: number) => n * 2,\n\
+                 bump() { return this.n + 1 },\n\
+                 nested: { go: () => 7 },\n\
+               };\n\
+             }",
+        );
+        assert!(out.contains("morph::js_function(cleanup)"), "{out}");
+        assert!(out.contains("morph::js_function([&](JsValue a, JsValue b)"), "{out}");
+        assert!(out.contains("morph::js_function([&](JsNumber n)"), "{out}");
+        assert!(out.contains("morph::js_method([&](JsValue _jsThis)"), "{out}");
+        assert!(out.contains("morph::js_function([&]()"), "{out}");
+    }
+
+    #[test]
+    fn stored_function_member_calls_pass_the_receiver() {
+        let out = translate_stmts(
+            "const handlers = { inc: () => 1 };\n\
+             const value = handlers.inc();",
+        );
+        assert!(out.contains("handlers[\"inc\"](handlers)"), "{out}");
+
+        let out = translate_stmts(
+            "const handlers = { add: (a: number, b: number) => a + b };\n\
+             const value = handlers.add(1, 2);",
+        );
+        assert!(out.contains("handlers[\"add\"](handlers, 1, 2)"), "{out}");
     }
 
     #[test]

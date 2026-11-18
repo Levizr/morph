@@ -1237,6 +1237,9 @@ struct JsSyntaxVisitor<'s> {
     // (span start, construct text, hint)
     out: Vec<(u32, &'static str, &'static str)>,
     function_symbols: &'s HashSet<SymbolId>,
+    /// Declaration shapes for function-valued bindings referenced by
+    /// object literal properties.
+    function_shapes: &'s HashMap<SymbolId, FunctionShape>,
     scoping: &'s Scoping,
     /// Class expressions directly assigned to a `const`/`let` binding;
     /// those lower to a named class declaration.
@@ -1265,6 +1268,10 @@ struct JsSyntaxVisitor<'s> {
     /// a snippet that keeps the full callable metadata, so rest calls are
     /// allowed there.
     jsx_attr_depth: usize,
+    /// Function nesting depth. Module-scope global initializers are
+    /// emitted before function definitions, so a stored function reference
+    /// there needs a declared return type.
+    function_depth: usize,
 }
 
 /// Collect class expressions that appear directly as a `const`/`let`
@@ -2384,7 +2391,14 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
             ));
             return;
         }
+        self.function_depth += 1;
         oxc_ast_visit::walk::walk_function(self, f, flags);
+        self.function_depth -= 1;
+    }
+    fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        self.function_depth += 1;
+        oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
+        self.function_depth -= 1;
     }
     fn visit_with_statement(&mut self, e: &WithStatement<'a>) {
         self.out.push((
@@ -2414,12 +2428,8 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
     fn visit_object_expression(&mut self, e: &ObjectExpression<'a>) {
         for prop in &e.properties {
             if let ObjectPropertyKind::ObjectProperty(p) = prop {
-                if self.property_value_is_function(p) {
-                    self.out.push((
-                        p.span.start,
-                        "function-valued object property",
-                        "Keep functions as separate consts; JsObject fields cannot store closures",
-                    ));
+                if let Some((what, hint)) = self.function_value_issue(p) {
+                    self.out.push((p.span.start, what, hint));
                 }
             }
         }
@@ -2518,13 +2528,105 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
 }
 
 impl JsSyntaxVisitor<'_> {
-    fn property_value_is_function(&self, property: &ObjectProperty<'_>) -> bool {
+    /// Rejection for an object property whose value is a function the
+    /// codegen cannot preserve. Supported shapes: inline arrows, function
+    /// expressions, method shorthand, and references to typed local
+    /// functions. Unsupported semantics are rejected instead of emitting a
+    /// callable that loses `this`, captures, or argument behavior.
+    fn function_value_issue(
+        &self,
+        property: &ObjectProperty<'_>,
+    ) -> Option<(&'static str, &'static str)> {
         if property.method {
-            return true;
+            let value = unwrap_ts_expr(&property.value);
+            return match value {
+                Expression::FunctionExpression(f) => {
+                    Self::function_shape_issue(function_shape_of_function(f), false)
+                }
+                _ => None,
+            };
         }
-        match unwrap_ts_expr(&property.value) {
+        let value = unwrap_ts_expr(&property.value);
+        match value {
+            Expression::ArrowFunctionExpression(f) => {
+                Self::function_shape_issue(function_shape_of_arrow(f), true)
+            }
+            Expression::FunctionExpression(f) => {
+                Self::function_shape_issue(function_shape_of_function(f), true)
+            }
+            Expression::Identifier(id) => {
+                let symbol = self.reference_symbol(id)?;
+                let shape = self.function_shapes.get(&symbol).copied()?;
+                Self::function_shape_issue(shape, false).or_else(|| {
+                    (self.function_depth == 0 && !shape.has_return_type).then_some((
+                        "module-scope function-valued object property without a return type",
+                        "Annotate the stored function's return type; global initializers run before its definition",
+                    ))
+                })
+            }
+            Expression::ConditionalExpression(_)
+            | Expression::LogicalExpression(_)
+            | Expression::SequenceExpression(_)
+                if self.expression_contains_function(value) =>
+            {
+                Some((
+                    "computed function-valued object property",
+                    "Store one function directly; branching between closures has no single C++ callable type",
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn function_shape_issue(
+        shape: FunctionShape,
+        inline: bool,
+    ) -> Option<(&'static str, &'static str)> {
+        if shape.is_async {
+            return Some((
+                "async function-valued object property",
+                "Remove `async`; stored functions are called synchronously",
+            ));
+        }
+        if shape.generic {
+            return Some((
+                "generic function-valued object property",
+                "Remove type parameters; stored functions receive dynamic JS arguments",
+            ));
+        }
+        if shape.has_rest {
+            return Some((
+                "rest-parameter function-valued object property",
+                "Use a fixed-arity function; rest parameters are not supported in stored closures",
+            ));
+        }
+        if !inline && shape.untyped_params > 0 {
+            return Some((
+                "untyped function-valued object property",
+                "Annotate the stored function's parameters, or inline the closure at the property",
+            ));
+        }
+        None
+    }
+
+    /// True when an expression may evaluate to a function at runtime. Used
+    /// to reject conditional/logical function values, which have no single
+    /// C++ callable type.
+    fn expression_contains_function(&self, expr: &Expression<'_>) -> bool {
+        match unwrap_ts_expr(expr) {
             Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
             Expression::Identifier(id) => self.reference_is_function(id),
+            Expression::ConditionalExpression(c) => {
+                self.expression_contains_function(&c.consequent)
+                    || self.expression_contains_function(&c.alternate)
+            }
+            Expression::LogicalExpression(l) => {
+                self.expression_contains_function(&l.left)
+                    || self.expression_contains_function(&l.right)
+            }
+            Expression::SequenceExpression(s) => {
+                s.expressions.last().is_some_and(|e| self.expression_contains_function(e))
+            }
             _ => false,
         }
     }
@@ -2588,17 +2690,56 @@ fn unwrap_ts_expr<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
     }
 }
 
-fn expression_is_function(expr: &Expression<'_>) -> bool {
-    matches!(
-        unwrap_ts_expr(expr),
-        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-    )
-}
-
 /// Symbols bound to a function value so object literals can reject
 /// `{ handler: save }` before codegen emits a `JsObject` it cannot build.
+#[derive(Clone, Copy, Default)]
+struct FunctionShape {
+    is_async: bool,
+    has_rest: bool,
+    generic: bool,
+    /// Explicit return annotation. Module-scope global initializers run
+    /// before function definitions, so storing a function reference needs
+    /// a return type the prototype can carry.
+    has_return_type: bool,
+    /// Plain identifier parameters without an annotation. Identifier
+    /// references to these become generic C++ lambdas, which the runtime
+    /// call adapter cannot inspect.
+    untyped_params: usize,
+}
+
+fn function_shape_of_arrow(f: &ArrowFunctionExpression<'_>) -> FunctionShape {
+    function_shape(&f.params, f.r#async, f.type_parameters.is_some(), f.return_type.is_some())
+}
+
+fn function_shape_of_function(f: &Function<'_>) -> FunctionShape {
+    function_shape(&f.params, f.r#async, f.type_parameters.is_some(), f.return_type.is_some())
+}
+
+fn function_shape(
+    params: &FormalParameters<'_>,
+    is_async: bool,
+    generic: bool,
+    has_return_type: bool,
+) -> FunctionShape {
+    FunctionShape {
+        is_async,
+        has_rest: params.rest.is_some(),
+        generic,
+        has_return_type,
+        untyped_params: params
+            .items
+            .iter()
+            .filter(|p| {
+                p.type_annotation.is_none()
+                    && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+            })
+            .count(),
+    }
+}
+
 struct FunctionSymbolCollector {
     out: HashSet<SymbolId>,
+    shapes: HashMap<SymbolId, FunctionShape>,
 }
 
 impl<'a> Visit<'a> for FunctionSymbolCollector {
@@ -2606,9 +2747,15 @@ impl<'a> Visit<'a> for FunctionSymbolCollector {
         if let (BindingPattern::BindingIdentifier(id), Some(init)) =
             (&declarator.id, &declarator.init)
         {
-            if expression_is_function(init) {
+            let shape = match unwrap_ts_expr(init) {
+                Expression::ArrowFunctionExpression(f) => Some(function_shape_of_arrow(f)),
+                Expression::FunctionExpression(f) => Some(function_shape_of_function(f)),
+                _ => None,
+            };
+            if let Some(shape) = shape {
                 if let Some(symbol_id) = id.symbol_id.get() {
                     self.out.insert(symbol_id);
+                    self.shapes.insert(symbol_id, shape);
                 }
             }
         }
@@ -2619,6 +2766,7 @@ impl<'a> Visit<'a> for FunctionSymbolCollector {
         if let Some(id) = &function.id {
             if let Some(symbol_id) = id.symbol_id.get() {
                 self.out.insert(symbol_id);
+                self.shapes.insert(symbol_id, function_shape_of_function(function));
             }
         }
         oxc_ast_visit::walk::walk_function(self, function, flags);
@@ -3456,7 +3604,7 @@ fn check_js_syntax(
     imported: &ImportedRestSignatures,
 ) -> Vec<LintError> {
     let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
-    let mut functions = FunctionSymbolCollector { out: HashSet::new() };
+    let mut functions = FunctionSymbolCollector { out: HashSet::new(), shapes: HashMap::new() };
     functions.visit_program(program);
     let mut allowed_classes = AllowedClassExpressions { starts: HashSet::new(), function_depth: 0 };
     allowed_classes.visit_program(program);
@@ -3469,6 +3617,7 @@ fn check_js_syntax(
     let mut st = JsSyntaxVisitor {
         out: Vec::new(),
         function_symbols: &functions.out,
+        function_shapes: &functions.shapes,
         scoping: semantic.scoping(),
         class_expression_starts: &allowed_classes.starts,
         allowed_then_chains: &allowed_chains.starts,
@@ -3479,6 +3628,7 @@ fn check_js_syntax(
         consumed_rest_refs: HashSet::new(),
         raw_jsx_depth: 0,
         jsx_attr_depth: 0,
+        function_depth: 0,
     };
     st.visit_program(program);
     st.out
@@ -8860,6 +9010,108 @@ fn check_js_method_calls(
     file_path: &str,
     offsets: &[usize],
 ) -> Vec<LintError> {
+    /// Function-valued fields of one object-literal binding. `unknown`
+    /// marks computed keys or spreads that could add any callable name, so
+    /// the checker cannot prove a call is impossible.
+    #[derive(Default)]
+    struct ObjectFields {
+        functions: HashSet<String>,
+        unknown: bool,
+    }
+
+    fn property_name(key: &PropertyKey<'_>) -> Option<String> {
+        match key {
+            PropertyKey::StaticIdentifier(id) => Some(id.name.to_string()),
+            PropertyKey::StringLiteral(s) => Some(s.value.to_string()),
+            PropertyKey::NumericLiteral(n) => n.raw.as_ref().map(|raw| raw.as_str().to_string()),
+            _ => None,
+        }
+    }
+
+    /// Object-literal bindings whose stored functions `obj.f()` may call.
+    /// Nested objects are separate receivers, resolved by their own names.
+    struct FieldCollector<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        function_symbols: &'s HashSet<SymbolId>,
+        out: HashMap<String, ObjectFields>,
+    }
+
+    impl FieldCollector<'_> {
+        fn field_is_function(&self, property: &ObjectProperty<'_>) -> bool {
+            if property.method {
+                return true;
+            }
+            match unwrap_ts_expr(&property.value) {
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+                Expression::Identifier(id) => id
+                    .reference_id
+                    .get()
+                    .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                    .is_some_and(|symbol| self.function_symbols.contains(&symbol)),
+                _ => false,
+            }
+        }
+
+        fn collect(&mut self, object: &ObjectExpression<'_>, depth: usize) -> ObjectFields {
+            let mut fields = ObjectFields::default();
+            if depth > 8 {
+                fields.unknown = true;
+                return fields;
+            }
+            for property in &object.properties {
+                match property {
+                    ObjectPropertyKind::SpreadProperty(spread) => {
+                        let Expression::Identifier(source) = unwrap_ts_expr(&spread.argument)
+                        else {
+                            fields.unknown = true;
+                            continue;
+                        };
+                        match self.out.get(source.name.as_str()) {
+                            Some(known) => {
+                                fields.functions.extend(known.functions.iter().cloned());
+                                fields.unknown |= known.unknown;
+                            }
+                            None => fields.unknown = true,
+                        }
+                    }
+                    ObjectPropertyKind::ObjectProperty(p) => {
+                        let Some(name) = property_name(&p.key) else {
+                            if self.field_is_function(p) {
+                                fields.unknown = true;
+                            }
+                            continue;
+                        };
+                        if self.field_is_function(p) {
+                            fields.functions.insert(name);
+                        }
+                    }
+                }
+            }
+            fields
+        }
+    }
+
+    impl<'a> Visit<'a> for FieldCollector<'_> {
+        fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+            if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) {
+                if let Expression::ObjectExpression(object) = unwrap_ts_expr(init) {
+                    let fields = self.collect(object, 0);
+                    self.out.insert(id.name.to_string(), fields);
+                }
+            }
+            oxc_ast_visit::walk::walk_variable_declarator(self, d);
+        }
+    }
+
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+    let mut functions = FunctionSymbolCollector { out: HashSet::new(), shapes: HashMap::new() };
+    functions.visit_program(program);
+    let mut field_collector =
+        FieldCollector { scoping, function_symbols: &functions.out, out: HashMap::new() };
+    field_collector.visit_program(program);
+    let object_fields = field_collector.out;
+
     fn recv_of<'a>(
         expr: &'a Expression<'a>,
         states: &HashMap<String, RecvKind>,
@@ -8935,10 +9187,23 @@ fn check_js_method_calls(
     }
     struct Visitor<'a> {
         states: &'a HashMap<String, RecvKind>,
+        /// Function-valued fields per object binding, so stored callables
+        /// are not mistaken for unimplemented runtime methods.
+        object_fields: &'a HashMap<String, ObjectFields>,
         /// Spans of `.map` calls that are direct JSX children (list
         /// position): the only place list rendering lowers them.
         list_maps: HashSet<u32>,
         out: Vec<(u32, u32, String, String, &'static str)>,
+    }
+    /// Root binding of a receiver expression (`obj` in `obj.a.b()`), for
+    /// looking up object-literal function fields.
+    fn root_identifier<'a>(expr: &'a Expression<'a>) -> Option<&'a str> {
+        match unwrap_ts_expr(expr) {
+            Expression::Identifier(id) => Some(id.name.as_str()),
+            Expression::StaticMemberExpression(m) => root_identifier(&m.object),
+            Expression::ComputedMemberExpression(m) => root_identifier(&m.object),
+            _ => None,
+        }
     }
     /// `arr.map(item => <jsx/>)` directly inside JSX children lowers
     /// through the list machinery (see the walker's `try_list_from_map`),
@@ -9028,8 +9293,20 @@ fn check_js_method_calls(
                     let jsx_map_outside_list = method == "map"
                         && is_list_map_call(e)
                         && !self.list_maps.contains(&e.span.start);
+                    let object_field_call = kind == RecvKind::Obj
+                        && match me {
+                            MemberExpression::StaticMemberExpression(s) => {
+                                root_identifier(&s.object)
+                            }
+                            MemberExpression::ComputedMemberExpression(c) => {
+                                root_identifier(&c.object)
+                            }
+                            MemberExpression::PrivateFieldExpression(_) => None,
+                        }
+                        .and_then(|name| self.object_fields.get(name))
+                        .is_some_and(|fields| fields.unknown || fields.functions.contains(&method));
                     let supported = supported_methods(kind).contains(&method.as_str());
-                    if jsx_map_outside_list || !supported {
+                    if jsx_map_outside_list || (!supported && !object_field_call) {
                         self.out.push((
                             me.span().start,
                             me.span().end,
@@ -9089,7 +9366,12 @@ fn check_js_method_calls(
         }
     }
     let states = collect_state_kinds(program, content);
-    let mut visitor = Visitor { states: &states, list_maps: HashSet::new(), out: Vec::new() };
+    let mut visitor = Visitor {
+        states: &states,
+        object_fields: &object_fields,
+        list_maps: HashSet::new(),
+        out: Vec::new(),
+    };
     visitor.visit_program(program);
     let mut out = Vec::new();
     for (start, _end, message, suggestion, code) in &visitor.out {
@@ -15108,12 +15390,35 @@ mod tests {
     }
 
     #[test]
-    fn function_valued_object_props_error() {
+    fn function_valued_object_props_supported_and_rejected() {
+        // Inline arrows, function expressions, method shorthand, shorthand
+        // identifiers, and nested objects all lower to callable carriers.
         for body in [
             "const handlers = { cleanup: () => 1 };",
+            "const handlers = { cleanup: (x: number) => x + 1 };",
+            "const handlers = { cleanup: function() { return 1 } };",
             "const cleanup = () => 1; const handlers = { cleanup };",
             "const handlers = { cleanup() { return 1 } };",
             "const handlers = { nested: { cleanup: () => 1 } };",
+        ] {
+            let content = format!(
+                "import {{ morphState }} from 'morph'\nexport default function App() {{\n  {body}\n  return (<div/>)\n}}\n"
+            );
+            let errs = check(&content, "App.mx");
+            assert!(!codes(&errs).contains(&"mx-js-syntax"), "{body}: {errs:?}");
+        }
+
+        // Shapes whose JS semantics need async/rest/generic handling that
+        // the callable carrier cannot preserve stay rejected.
+        for (body, message) in [
+            ("const handlers = { cleanup: async () => 1 };", "async"),
+            ("const handlers = { cleanup: (...args: number[]) => 1 };", "rest"),
+            ("const handlers = { cleanup<T>(x: T) { return x } };", "generic"),
+            ("const cleanup = (x) => x; const handlers = { cleanup };", "untyped"),
+            (
+                "const a = () => 1; const b = () => 2; const handlers = { cleanup: a ? a : b };",
+                "computed",
+            ),
         ] {
             let content = format!(
                 "import {{ morphState }} from 'morph'\nexport default function App() {{\n  {body}\n  return (<div/>)\n}}\n"
@@ -15123,8 +15428,21 @@ mod tests {
                 .iter()
                 .find(|e| e.code == "mx-js-syntax")
                 .unwrap_or_else(|| panic!("{body} should be rejected: {errs:?}"));
-            assert!(err.message.contains("function-valued object property"), "{err:?}");
+            assert!(err.message.contains(message), "{body}: {err:?}");
         }
+
+        // Module-scope globals initialize before function definitions, so a
+        // stored reference needs the prototype's declared return type.
+        let unannotated = "import { morphState } from 'morph'\nfunction greet(name: string) { return \"hi \" + name }\nconst handlers = { label: greet };\nexport default function App() {\n  return (<div>{handlers.label(\"x\")}</div>)\n}\n";
+        let errs = check(unannotated, "App.mx");
+        assert!(
+            errs.iter().any(|e| e.code == "mx-js-syntax"
+                && e.message.contains("module-scope function-valued object property")),
+            "{errs:?}"
+        );
+        let annotated = "import { morphState } from 'morph'\nfunction greet(name: string): string { return \"hi \" + name }\nconst handlers = { label: greet };\nexport default function App() {\n  return (<div>{handlers.label(\"x\")}</div>)\n}\n";
+        let errs = check(annotated, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
 
         let errs = check(
             "import { morphState } from 'morph'\nexport default function App() {\n  const handlers = { name: \"a\", nested: { count: 1 } };\n  return (<div>{handlers.name}</div>)\n}\n",

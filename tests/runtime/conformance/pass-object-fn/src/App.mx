@@ -1,0 +1,69 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-object-fn", width: 800, height: 600 }
+
+function greet(name: string): string {
+  return "hi " + name
+}
+
+// Function-valued properties keep their JS semantics: arrows and method
+// shorthand are stored as callable carriers, so captures, arguments, and
+// `this` survive storage in a JsObject.
+const moduleHandlers = {
+  label: greet,
+  add: (a: number, b: number) => a + b,
+  nested: { go: (x: number) => x * 2 },
+  bump() { return this.n + 1 },
+}
+
+function run() {
+  let calls = 0
+  const local = {
+    next: () => {
+      calls += 1
+      return calls
+    },
+    doubled: function (n: number) { return n * 2 },
+  }
+  moduleHandlers.n = 41
+  console.log(
+    "ofn-values",
+    moduleHandlers.label("ada"),
+    moduleHandlers.add(2, 3),
+    moduleHandlers.nested.go(4),
+  )
+  const first = local.next()
+  const second = local.next()
+  console.log("ofn-capture", first, second, calls)
+  console.log("ofn-this", moduleHandlers.bump())
+  console.log(
+    "ofn-typeof",
+    typeof moduleHandlers.label,
+    typeof moduleHandlers.add,
+    typeof moduleHandlers.nested.go,
+  )
+  console.log("ofn-identity", moduleHandlers.add === moduleHandlers.add)
+  const extracted = moduleHandlers.add
+  console.log("ofn-extracted", extracted(10, 5))
+  const key = "times"
+  const base = { label: moduleHandlers.label }
+  const combined = { ...base, [key]: (n: number) => n * 3, plain: 3 }
+  console.log("ofn-spread", combined.label("bo"), combined.times(7), combined.plain)
+  console.log("ofn-computed-call", combined[key](5))
+}
+
+run()
+
+export default function App() {
+  const [count, setCount] = morphState(0)
+  const handlers = {
+    inc: () => setCount(count + 1),
+    label: () => "count " + count,
+  }
+  return (
+    <body>
+      <button onClick={handlers.inc}>add</button>
+      <text>{handlers.label()} {typeof handlers.inc}</text>
+    </body>
+  )
+}
