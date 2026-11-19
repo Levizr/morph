@@ -83,6 +83,7 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
         entry: entry_file.clone(),
         type_mode,
         app_window: (config.window.title.clone(), config.window.width, config.window.height),
+        env: config.env.clone(),
         runtime_dir,
         cache_dir: cwd.join(".morph").join("cache"),
         output_dir: cwd.join(&config.output),
@@ -201,6 +202,7 @@ struct Session {
     entry: String,
     type_mode: morpher::TypeMode,
     app_window: (String, u32, u32),
+    env: HashMap<String, String>,
     runtime_dir: PathBuf,
     cache_dir: PathBuf,
     output_dir: PathBuf,
@@ -382,7 +384,7 @@ fn push_windows(
     windows: &[morph_ir::IRWindow],
 ) -> Result<String> {
     let started = Instant::now();
-    let logic = morph_codegen::logic_emitter::emit_logic(windows);
+    let logic = morph_codegen::logic_emitter::emit_logic_with_env(windows, &cmd.env);
     if let Some(header) = logic.state_header.as_deref() {
         std::fs::create_dir_all(&cmd.cache_dir)
             .with_context(|| format!("creating logic cache {}", cmd.cache_dir.display()))?;
@@ -454,6 +456,7 @@ fn build_windows(cmd: &Session) -> Result<Vec<morph_ir::IRWindow>> {
     let builder = morph_ir::IRBuilder::new()
         .with_type_mode(cmd.type_mode)
         .with_project_root(cmd.cwd.clone())
+        .with_env(cmd.env.clone())
         .with_app_window(cmd.app_window.0.clone(), cmd.app_window.1, cmd.app_window.2);
     let windows = builder.build_with_graph(&cmd.graph, &css_rules, &css_keyframes)?;
     if windows.is_empty() {

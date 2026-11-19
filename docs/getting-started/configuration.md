@@ -16,6 +16,7 @@ All project settings live in `morph.config.json` at the project root.
   },
   "renderer": "flash",
   "types": "infer",
+  "env": {},
   "runtime": {
     "type": "cpp",
     "version": "0.1.0"
@@ -55,6 +56,7 @@ All project settings live in `morph.config.json` at the project root.
 | `window` | object | (see below) | Native window settings. |
 | `renderer` | string | `"flash"` | Renderer backend: `"flash"` (default, lightweight) or `"forge"` (retained surfaces, opt-in). |
 | `types` | string | `"infer"` | Type mode for translated logic, same as `morph --types`: `"infer"` (default, analyze code) or `"strict"` (respect annotations). CLI `--types` overrides it. |
+| `env` | object | `{}` | Build-time constants exposed as `import.meta.env.KEY`. Values must be strings; unknown keys evaluate to `undefined`. |
 | `runtime` | object | (see below) | Runtime type and version to download/use. |
 | `dependencies` | object | `{}` | Package dependencies (reserved for future package manager). |
 | `cpp_sources` | array | `[]` | C++ source files to include in the build. |
@@ -85,6 +87,31 @@ export const windowConfig = {
   maxHeight: 500,
 }
 ```
+
+## `env`
+
+Build-time constants for `import.meta.env`. Keys and values are strings and
+are inlined during translation, so they cost nothing at runtime and cannot
+be changed by the app.
+
+```json
+{
+  "env": {
+    "APP_VERSION": "1.2.3",
+    "API_BASE": "https://api.example.com"
+  }
+}
+```
+
+```tsx
+const version = import.meta.env.APP_VERSION // "1.2.3"
+const missing = import.meta.env.DOES_NOT_EXIST // undefined
+```
+
+Static `.KEY` access inlines the configured value. Using bare
+`import.meta.env` as a value builds an object of every configured key.
+Other `import.meta` fields and writes to `import.meta.env` are rejected by
+`morph check`.
 
 ## `runtime`
 
@@ -237,7 +264,7 @@ Example:
 | `mx-js-global` | Browser/JS globals with no native counterpart (`document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `history`, `screen`, `alert`, `prompt`, `confirm`, `requestAnimationFrame`) | error |
 | `mx-js-member` | Member access on unsupported JS builtins (`Math.*`, `JSON.*`, `Date.*`, `RegExp.*`, `console.*` other than log/warn/error/info) | error |
 | `mx-js-method` | Methods the runtime types don't implement (`.map()`/`.split()`/`.toUpperCase()` on state values or string literals, …) | error |
-| `mx-js-op` | Operators the C++ translator can't emit (`typeof`, `instanceof`, `delete`, `>>>`, `>>>=`, `void`) | error |
+| `mx-js-op` | Operator shapes the C++ translator can't emit (unsupported `typeof`/`instanceof` operands and `delete` receivers; `void`, `>>>`/`>>>=`, and plain-object `delete` are supported) | error |
 | `mx-js-syntax` | JS constructs the translator can't handle (`?.`, destructuring, generators/`yield`, `for...in`/`for...of`, object spread, spread in call args, object methods/getters) | error |
 | `mx-list-key` | `.map()` item root has a `key` | warning |
 

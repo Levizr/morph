@@ -1,0 +1,9 @@
+export const windowConfig = { title: "fail-js-delete-unknown", width: 800, height: 600 }
+
+function strip(target: any) {
+  return delete target.a
+}
+
+export default function App() {
+  return (<body><text>{strip({ a: 1 })}</text></body>)
+}

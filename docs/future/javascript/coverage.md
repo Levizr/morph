@@ -109,7 +109,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5D** | Namespace imports | 0 | module graph | ✅ Shipped: `import * as ns` resolves values, calls, rest calls, classes, statics/accessors, enum members, `typeof`, and `instanceof` through the module namespace; re-exports followed, unsupported shapes rejected |
 | **5E** | Function values in object literals | 0 | closure storage | ✅ Shipped: `{ f: () => 1 }` stores a callable carrier; captures, arguments, method `this`, `typeof`, identity, spread/computed keys, and direct/extracted calls lower; async/rest/generic/untyped-reference shapes rejected |
 | **5F** | Tagged templates and `arguments` | 0 | expression emitter | ✅ Shipped: tags evaluate before strings/substitutions; cooked + `.raw` segments; rest/fixed tags; `arguments` packs call values in rest functions/constructors and is captured by arrows |
-| **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | `delete`/`void`/`>>>`; `import.meta.env` build-time constants |
+| **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | ✅ Shipped: `void`, `>>>`/`>>>=`, `delete` on plain objects, and `import.meta.env` constants from `morph.config.json` |
 | **6A** | Persistent storage | 0 | platform API | File-backed storage; `localStorage` alias only if semantics match |
 | **6B** | Clipboard | 0 | platform API | Read/write text through a documented API |
 | **6C** | `requestAnimationFrame` | 0 | platform API | Next-frame coroutine |
@@ -501,7 +501,13 @@ Declared `string[]`/`Array<string>` values (parameters, rest parameters, `.raw` 
 
 ### 5G — Lower-priority operators and build-time constants
 
-`delete`, `void`, and `>>>`; `import.meta.env` build-time constants (or a documented alternative). The deployment guide now uses an explicit version constant instead of `import.meta.env.APP_VERSION`; a real build-time mechanism is still a requirement.
+`void expr` evaluates its operand once and yields `undefined`. `>>>` and `>>>=` lower through `morph::js_unsigned_right_shift`, which applies ToUint32 to both operands and returns a non-negative number in `0..2^32-1`; native numeric assignment targets narrow explicitly.
+
+`delete obj.key` and `delete obj[key]` lower to `morph::js_delete_property` when the receiver is a binding initialized with an object literal (or annotated `{}` / `object`) and never reassigned. The linter rejects arrays (no holes), class/unknown receivers, nested member chains, bare variables, and reassigned bindings with precise `mx-js-op` messages.
+
+`import.meta.env` reads build-time constants from the `env` map in `morph.config.json`. Static `.KEY` access inlines the configured string or `undefined`; the bare `import.meta.env` object builds a sorted `JsObject`; JSX text and event-handler snippets receive the same map. Other `import.meta` fields, dynamic access, and writes/updates are rejected by `morph check`.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-js-5g` covers `void` effects, shift edge cases and `>>>=`, static/computed/missing-key deletion, known/missing/bare env values, and JSX/handler env reads. `fail-js-delete-*` (4 fixtures) cover rejected delete shapes; `check-parity.py` builds `delete_op`, `unsigned_shift`, `void_op`, and `import_meta_env`, and expects `delete_array_op`, `delete_nested_op`, `delete_reassigned_op`, and `import_meta_url` to reject. Linter and codegen unit tests cover the accepted shapes and emissions.
 
 ## Part 6 — Platform and JSX
 
@@ -537,7 +543,7 @@ Component `children` are rejected in v1. Either implement the slot model or keep
 
 Docs ship with the feature, not after it:
 
-- `docs/guides/deployment.md` — ✅ the `.then`/`import.meta.env` updater example now uses `async`/`await`, bracket JSON access, and an explicit version constant.
+- `docs/guides/deployment.md` — ✅ the updater example uses `async`/`await`, and `import.meta.env.APP_VERSION` is now a real build-time constant configured in `morph.config.json` (Part 5G).
 - `docs/javascript/async.md` — ✅ documents `fetch` request options, synchronous `response.json()` with bracket access, timer argument limits, and the unsupported Promise forms.
 - `docs/javascript/overview.md` — ✅ “What’s Not Supported Yet” is accurate and links to this plan for known contract gaps.
 - `docs/errors/*` — add or update the error page for every new rejection.

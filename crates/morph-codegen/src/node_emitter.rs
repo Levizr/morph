@@ -14,6 +14,24 @@ thread_local! {
     /// The collector is thread-local: one emitter runs per thread and each
     /// resets the set before emitting its unit.
     static SNIPPET_INCLUDES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Build-time `import.meta.env` constants for JSX/handler snippets.
+    static SNIPPET_ENV: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Install the app's build-time env for subsequent snippet translations.
+pub(crate) fn set_snippet_env(env: &std::collections::HashMap<String, String>) {
+    SNIPPET_ENV.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        slot.clear();
+        let mut pairs: Vec<(String, String)> =
+            env.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+        pairs.sort();
+        slot.extend(pairs);
+    });
+}
+
+fn snippet_env() -> std::collections::HashMap<String, String> {
+    SNIPPET_ENV.with(|slot| slot.borrow().iter().cloned().collect())
 }
 
 /// Start a fresh snippet-include collection for one emitted translation unit.
@@ -113,6 +131,7 @@ fn translate_handler_target(
             class_accessors,
         ),
         namespace_aliases: namespace_aliases.clone(),
+        env: snippet_env(),
         ..Default::default()
     };
     translate_snippet(body, "snippet.ts", options)
@@ -181,6 +200,7 @@ fn translate_text_expr<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
         state_types: state_types.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         classes,
         namespace_aliases: namespace_aliases.clone(),
+        env: snippet_env(),
         ..Default::default()
     };
     if let Some(out) = translate_snippet(js, "snippet.ts", options) {

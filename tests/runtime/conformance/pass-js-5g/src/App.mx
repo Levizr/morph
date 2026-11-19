@@ -1,0 +1,72 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-js-5g", width: 800, height: 600 }
+
+// Part 5G: `void` preserves operand effects, unsigned shifts use ToUint32
+// semantics, `delete` works on plain object bindings, and `import.meta.env`
+// inlines configured build-time constants.
+
+const calls = [0]
+
+function bump() {
+  calls[0] = calls[0] + 1
+  return 42
+}
+
+class Counter {
+  private _value: number = -1
+  get value(): number {
+    return this._value
+  }
+  set value(next: number) {
+    this._value = next
+  }
+}
+
+function run() {
+  const ignored = void bump()
+  console.log("void", ignored, calls[0])
+
+  console.log("shift", -1 >>> 0, -1 >>> 1, 8 >>> 2, 1 >>> 33, 4294967296 >>> 0)
+  let flags = -1
+  flags >>>= 1
+  console.log("shift-assign", flags)
+  const counter = new Counter()
+  counter.value >>>= 1
+  console.log("shift-accessor", counter.value)
+
+  const obj = { a: 1, b: 2, c: 3 }
+  const removedA = delete obj.a
+  console.log("delete-static", removedA, "a" in obj, obj.b)
+  const key = "b"
+  const removedB = delete obj[key]
+  console.log("delete-computed", removedB, "b" in obj, obj.c)
+  console.log("delete-missing", delete obj.missing)
+
+  console.log("env-known", import.meta.env.APP_VERSION, import.meta.env.API_BASE)
+  console.log("env-missing", import.meta.env.DOES_NOT_EXIST)
+  const env = import.meta.env
+  console.log("env-object", env.APP_VERSION, env.MISSING)
+}
+
+run()
+
+export default function App() {
+  const [n, setN] = morphState(0)
+  const [bits, setBits] = morphState(-1)
+  const add = () => {
+    console.log("env-handler", import.meta.env.APP_VERSION)
+    setN(n + 1)
+  }
+  const shiftBits = () => {
+    bits >>>= 1
+    console.log("shift-signal", bits)
+  }
+  return (
+    <body>
+      <button onClick={add}>add</button>
+      <button onClick={shiftBits}>shift</button>
+      <text>{n} {bits} {import.meta.env.APP_VERSION}</text>
+    </body>
+  )
+}

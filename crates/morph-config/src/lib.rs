@@ -235,6 +235,10 @@ pub struct MorphConfig {
     pub runtime: RuntimeConfig,
     #[serde(default)]
     pub navigation: NavigationConfig,
+    /// Build-time `import.meta.env` constants. Keys are exposed as
+    /// `import.meta.env.KEY` strings; unknown keys are `undefined`.
+    #[serde(default)]
+    pub env: std::collections::HashMap<String, String>,
 }
 
 fn default_name() -> String {
@@ -334,6 +338,7 @@ impl Default for MorphConfig {
             lint: LintConfig::default(),
             runtime: RuntimeConfig::default(),
             navigation: NavigationConfig::default(),
+            env: HashMap::default(),
         }
     }
 }

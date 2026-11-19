@@ -94,7 +94,10 @@ EXPECTED_REJECTIONS = {
     "array_extras_arity": {"mx-js-syntax"},
     "cpp_keyword_fn": {"mx-js-syntax"},
     "cpp_keyword_name": {"mx-js-syntax"},
-    "delete_op": {"mx-js-op"},
+    "delete_array_op": {"mx-js-op"},
+    "delete_nested_op": {"mx-js-op"},
+    "delete_reassigned_op": {"mx-js-op"},
+    "import_meta_url": {"mx-js-syntax"},
     "enum_reverse": {"mx-js-syntax"},
     "enum_unknown_member": {"mx-js-syntax"},
     "enum_value": {"mx-js-syntax"},
@@ -645,7 +648,81 @@ case(
     export default function App() {
       const o = { a: 1, b: 2 }
       delete o.a
+      const key = "b"
+      delete o[key]
       return (<body><text>{Object.keys(o).length}</text></body>)
+    }
+    """,
+)
+case(
+    "delete_array_op",
+    """
+    export default function App() {
+      const xs = [1, 2]
+      delete xs[0]
+      return (<body><text>{xs.length}</text></body>)
+    }
+    """,
+)
+case(
+    "delete_nested_op",
+    """
+    export default function App() {
+      const o = { inner: { a: 1 } }
+      delete o.inner.a
+      return (<body><text>{o.inner.a}</text></body>)
+    }
+    """,
+)
+case(
+    "delete_reassigned_op",
+    """
+    export default function App() {
+      let o = { a: 1 }
+      o = { a: 2 }
+      delete o.a
+      return (<body><text>{o.a}</text></body>)
+    }
+    """,
+)
+case(
+    "unsigned_shift",
+    """
+    export default function App() {
+      const x = -1 >>> 0
+      const y = -1 >>> 1
+      let z = -1
+      z >>>= 0
+      return (<body><text>{x} {y} {z} {8 >>> 2}</text></body>)
+    }
+    """,
+)
+case(
+    "void_op",
+    """
+    let calls = 0
+    function bump() { calls = calls + 1; return 42 }
+    export default function App() {
+      const ignored = void bump()
+      return (<body><text>{calls} {ignored === undefined}</text></body>)
+    }
+    """,
+)
+case(
+    "import_meta_env",
+    """
+    export default function App() {
+      const v = import.meta.env.MISSING
+      return (<body><text>{v === undefined}</text></body>)
+    }
+    """,
+)
+case(
+    "import_meta_url",
+    """
+    export default function App() {
+      const v = import.meta.url
+      return (<body><text>{v}</text></body>)
     }
     """,
 )

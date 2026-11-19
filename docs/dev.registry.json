@@ -134,9 +134,11 @@
           "morph MxSource",
           "morph MxWalker",
           "morph module graph",
-          "morph linter codes"
+          "morph linter codes",
+          "morph delete receiver analysis",
+          "morph import.meta.env"
         ],
-        "lastUpdated": "2026-11-17",
+        "lastUpdated": "2026-11-18",
         "publishedAt": "2026-09-19",
         "priority": 0.7,
         "changefreq": "monthly"

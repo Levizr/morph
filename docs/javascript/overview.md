@@ -178,6 +178,9 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - Array `for...in` enumerates own index keys as strings (`for (const i in [10, 20])` yields `"0"`, `"1"`); object `for...in` keeps enumerating object keys.
 - `new.target` inside a constructor resolves to the most-derived constructor (so a base constructor sees the subclass target), including parameter defaults, initializer lists, and arrows lexically nested in the constructor. Field initializers, methods, function expressions, and plain functions see `undefined`; class identifiers compare as constructor values.
 - `typeof` and `instanceof`: `typeof` yields the JavaScript tag for literals, numbers, strings, booleans, `undefined`, `null`, arrays, objects, functions, classes and builtin constructors (`"function"`), class instances and window handles (`"object"`), and dynamic values through the runtime tag helper. `instanceof` checks builtin constructors (`Object`, `Array`, `Function`, `String`, `Number`, `Boolean`, `Date`, `RegExp`, `Map`, `Set`, `URL`, `URLSearchParams`) and declared or imported classes, including inheritance and barrel re-exports. Both lower in expressions, JSX text, conditions, and event handlers; type-only operands, unsupported constructors, and non-identifier right-hand sides are rejected by `morph check`.
+- `void expr` evaluates the operand for effects and yields `undefined`; `>>>`/`>>>=` use ToUint32 and produce a number in `0..2^32-1`, including for negative and out-of-range inputs.
+- `delete obj.key` / `delete obj[key]` on a plain object binding (object literal or `{}`/`object` annotation, never reassigned). Array-element and unknown/class receivers are rejected (see [mx-js-op](../errors/mx-js-op.md)).
+- `import.meta.env`: read build-time constants configured under `env` in `morph.config.json`. Known keys inline as strings; unknown keys are `undefined`. `import.meta.env` used as a value builds a `JsObject` of the configured keys. Other `import.meta` fields and writes are rejected.
 
 ## What's Not Supported Yet
 
@@ -222,7 +225,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   string-named or C++-keyword members, reverse mapping (`Color[0]`),
   computed/dynamic access, unknown members, assignment to a member, and
   using the enum name as a value (rejected by `morph check`)
-- `import.meta` (build-time `import.meta.env` constants are covered separately)
+- `import.meta` forms other than `import.meta.env` / `import.meta.env.KEY`, including assignments to env constants
 - Browser globals (`document`, `window`, `localStorage`, …)
 - Class expressions outside a module-scope direct `const`/`let` initializer
   (module-scope initializers lower to a named class; function-local and

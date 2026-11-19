@@ -3594,6 +3594,11 @@ impl<'a> CppTranslator<'a> {
             Expression::UnaryExpression(u) if u.operator.as_str() == "typeof" => {
                 Some("std::string".to_string())
             }
+            // `void expr` evaluates the operand for effects and yields
+            // the JS undefined value.
+            Expression::UnaryExpression(u) if u.operator.as_str() == "void" => {
+                Some("JsUndefined".to_string())
+            }
             Expression::StringLiteral(_) => Some("std::string".to_string()),
             Expression::TemplateLiteral(_) => Some("std::string".to_string()),
             Expression::RegExpLiteral(_) => Some("morph::RegExp".to_string()),
@@ -3659,6 +3664,12 @@ impl<'a> CppTranslator<'a> {
                 None
             }
             Expression::StaticMemberExpression(m) => {
+                if Self::import_meta_env_key(m).is_some() {
+                    return Some("std::string".to_string());
+                }
+                if Self::is_import_meta_env_object(node) {
+                    return Some("JsObject".to_string());
+                }
                 if let Some(key) = self.namespace_member_key(node)
                     && let Some(ty) = self.ctx.var_types.get(&key)
                 {
@@ -7351,9 +7362,17 @@ impl<'a> CppTranslator<'a> {
                     }
                     return format!("!{}", argument);
                 }
+                if u.operator.as_str() == "void" {
+                    let argument = self.emit_expression(&u.argument);
+                    self.ctx.need("JsUndefined");
+                    return format!("((void)({argument}), JsUndefined{{}})");
+                }
+                if u.operator.as_str() == "delete" {
+                    return self.emit_delete(&u.argument);
+                }
                 let op = u.operator.as_str();
                 let argument = self.emit_expression(&u.argument);
-                let needs_space = matches!(op, "delete" | "typeof" | "void" | "await");
+                let needs_space = matches!(op, "typeof" | "await");
                 if needs_space {
                     format!("{} {}", op, argument)
                 } else {
@@ -7837,6 +7856,32 @@ impl<'a> CppTranslator<'a> {
         lines.join("\n")
     }
 
+    /// Key of an `import.meta.env.KEY` member.
+    fn import_meta_env_key<'b>(member: &'b StaticMemberExpression<'a>) -> Option<&'b str> {
+        let Expression::StaticMemberExpression(env) = Self::unwrap_expr(&member.object) else {
+            return None;
+        };
+        if env.property.name.as_str() != "env"
+            || !matches!(Self::unwrap_expr(&env.object), Expression::ImportMeta(_))
+        {
+            return None;
+        }
+        Some(member.property.name.as_str())
+    }
+
+    /// True when `member` is the `import.meta.env` object itself.
+    fn is_import_meta_env_member(member: &StaticMemberExpression<'a>) -> bool {
+        member.property.name.as_str() == "env"
+            && matches!(Self::unwrap_expr(&member.object), Expression::ImportMeta(_))
+    }
+
+    fn is_import_meta_env_object(expr: &Expression<'a>) -> bool {
+        let Expression::StaticMemberExpression(env) = Self::unwrap_expr(expr) else {
+            return false;
+        };
+        Self::is_import_meta_env_member(env)
+    }
+
     /// `new Window` config object with ownership keys pre-lowered.
     /// `parent`/`modal`/`role` become int-yielding C++ expressions so no
     /// strings reach the runtime; every other key emits normally. Type
@@ -8050,6 +8095,8 @@ impl<'a> CppTranslator<'a> {
                     OperandClass::Boolean
                 } else if binary.operator.as_str() == "**" {
                     OperandClass::Float
+                } else if binary.operator.as_str() == ">>>" {
+                    OperandClass::JsValue
                 } else {
                     let left_class = self.operand_class_of(&binary.left);
                     let right_class = self.operand_class_of(&binary.right);
@@ -8861,6 +8908,29 @@ impl<'a> CppTranslator<'a> {
         None
     }
 
+    /// `delete obj.key` / `delete obj[key]`. The linter only admits plain
+    /// object bindings; unsupported shapes fail the C++ build loudly here.
+    fn emit_delete(&mut self, argument: &Expression<'a>) -> String {
+        match Self::unwrap_expr(argument) {
+            Expression::StaticMemberExpression(m) => {
+                self.ctx.need("JsObject");
+                let obj = self.emit_expression(&m.object);
+                let key = cpp_string_literal(m.property.name.as_str());
+                format!("morph::js_delete_property({obj}, JsValue({key}))")
+            }
+            Expression::ComputedMemberExpression(m) => {
+                self.ctx.need("JsObject");
+                let obj = self.emit_expression(&m.object);
+                let key = self.emit_expression(&m.expression);
+                format!("morph::js_delete_property({obj}, JsValue({key}))")
+            }
+            _ => "([]() -> bool { static_assert(sizeof(void*) == 0, \
+                  \"`delete` is only supported on plain object properties\"); \
+                  return false; })()"
+                .to_string(),
+        }
+    }
+
     fn emit_instanceof(&mut self, b: &BinaryExpression<'a>) -> String {
         let right = unwrap_syntax_expr(&b.right);
         let right_name = match right {
@@ -8927,6 +8997,14 @@ impl<'a> CppTranslator<'a> {
             let right = self.emit_expression(&b.right);
             self.ctx.need("JsObject");
             return format!("morph::js_has_property({}, {})", right, left);
+        }
+        // Unsigned right shift uses ToUint32 on both sides and always
+        // yields a JS number in 0..2^32-1, so the helper owns coercion.
+        if op == ">>>" {
+            self.ctx.need("JsValue");
+            let left = self.emit_expression(&b.left);
+            let right = self.emit_expression(&b.right);
+            return format!("morph::js_unsigned_right_shift({left}, {right})");
         }
 
         // A declared `string[]` element keeps JS concatenation: `+` must
@@ -9032,7 +9110,6 @@ impl<'a> CppTranslator<'a> {
         let op_mapped = match op {
             "===" => "==",
             "!==" => "!=",
-            ">>>" => "/* >>> */",
             _ => op,
         };
         if op == "??" {
@@ -9374,6 +9451,16 @@ impl<'a> CppTranslator<'a> {
                 let value = self.emit_pow(&format!("({read})"), &right);
                 return format!("{set_head}({value})");
             }
+            if op == ">>>=" {
+                self.ctx.need("JsValue");
+                let read =
+                    self.ctx.state_vars.get(left_id.name.as_str()).cloned().unwrap_or_default();
+                let value = format!("morph::js_unsigned_right_shift(({read}), ({right}))");
+                let target_type = self.ctx.var_types.get(left_id.name.as_str()).cloned();
+                let value =
+                    Self::convert_assignment_source(target_type.as_deref(), "JsValue", &value);
+                return format!("{set_head}({value})");
+            }
             if matches!(op, "&&=" | "||=" | "??=") {
                 let read =
                     self.ctx.state_vars.get(left_id.name.as_str()).cloned().unwrap_or_default();
@@ -9441,6 +9528,17 @@ impl<'a> CppTranslator<'a> {
                     }
                 }
             }
+        }
+        // Unsigned shift-assign routes through ToUint32. The helper yields
+        // a JsValue, so native numeric targets narrow explicitly.
+        if a.operator == AssignmentOperator::ShiftRightZeroFill {
+            self.ctx.need("JsValue");
+            let left = self.emit_assignment_target(&a.left);
+            let right = self.emit_expression(&a.right);
+            let value = format!("morph::js_unsigned_right_shift({left}, {right})");
+            let target_type = self.assignment_target_type(&a.left);
+            let value = Self::convert_assignment_source(target_type.as_deref(), "JsValue", &value);
+            return format!("({left} = {value})");
         }
         // Exponentiation and logical assignment keep JS value semantics:
         // the right side is only evaluated when the condition selects it.
@@ -9575,6 +9673,12 @@ impl<'a> CppTranslator<'a> {
         }
         let value = if op == "**=" {
             self.emit_pow(&read, &rhs)
+        } else if op == ">>>=" {
+            self.ctx.need("JsValue");
+            let value = format!("morph::js_unsigned_right_shift({read}, {rhs})");
+            let target_type =
+                self.ctx.class_field_types.get(&class).and_then(|fields| fields.get(&prop));
+            Self::convert_assignment_source(target_type.map(String::as_str), "JsValue", &value)
         } else if let Some(bin) = compound_assign_binop(op) {
             format!("({read}) {bin} ({rhs})")
         } else {
@@ -11238,6 +11342,40 @@ impl<'a> CppTranslator<'a> {
 
     fn emit_static_member(&mut self, m: &StaticMemberExpression<'a>) -> String {
         let prop = m.property.name.to_string();
+        // `import.meta.env.KEY` lowers to a configured build-time string;
+        // a missing key is JS `undefined` (same contract as Vite).
+        if let Some(key) = Self::import_meta_env_key(m) {
+            self.ctx.need("JsValue");
+            return match self.ctx.env.get(key) {
+                Some(value) => cpp_string_literal(value),
+                None => "JsValue()".to_string(),
+            };
+        }
+        if Self::is_import_meta_env_member(m) {
+            self.ctx.need("JsObject");
+            let mut keys: Vec<&String> = self.ctx.env.keys().collect();
+            keys.sort();
+            if keys.is_empty() {
+                return "JsObject{}".to_string();
+            }
+            let pairs: Vec<String> = keys
+                .into_iter()
+                .map(|key| {
+                    format!(
+                        "{{{}, {}}}",
+                        cpp_string_literal(key),
+                        cpp_string_literal(&self.ctx.env[key])
+                    )
+                })
+                .collect();
+            return format!("JsObject{{{}}}", pairs.join(", "));
+        }
+        if matches!(Self::unwrap_expr(&m.object), Expression::ImportMeta(_)) {
+            return "([]() -> JsValue { static_assert(sizeof(void*) == 0, \
+                    \"only `import.meta.env` is supported\"); \
+                    return JsValue(); })()"
+                .to_string();
+        }
         // `ns.Enum.Member` inlines to the member value; enum objects have
         // no runtime representation.
         if let Some(key) = self.namespace_dotted_name(&m.object)
@@ -12545,6 +12683,81 @@ mod tests {
         // assignments must still run in the constructor body.
         assert!(out.contains("(this->count = (int)(arguments.size()));"), "{out}");
         assert!(out.contains("(this->first = label + arguments[1]);"), "{out}");
+    }
+
+    fn translate_with_env(source: &str, env: &[(&str, &str)]) -> String {
+        use oxc_allocator::Allocator;
+        use oxc_parser::Parser;
+        use oxc_span::SourceType;
+        let allocator = Allocator::default();
+        let source_type =
+            SourceType::from_path("file.ts").unwrap_or_default().with_typescript(true);
+        let parsed = Parser::new(&allocator, source, source_type).parse();
+        assert!(parsed.diagnostics.is_empty());
+        let mut t = CppTranslator::new(source, 0, TypeMode::Infer, None);
+        for (key, value) in env {
+            t.ctx.env.insert((*key).to_string(), (*value).to_string());
+        }
+        t.analyze_program(&parsed.program);
+        let mut out = Vec::new();
+        for stmt in &parsed.program.body {
+            if let Some(code) = t.emit_statement(stmt) {
+                out.push(code);
+            }
+        }
+        out.join("\n")
+    }
+
+    #[test]
+    fn void_evaluates_the_operand_and_yields_undefined() {
+        let out = translate_analyzed(
+            "let calls = 0;\n\
+             function bump() { calls = calls + 1; return 42 }\n\
+             const ignored = void bump();",
+        );
+        assert!(out.contains("(void)(bump())"), "{out}");
+        assert!(out.contains("JsUndefined{}"), "{out}");
+        assert!(out.contains("JsUndefined ignored"), "{out}");
+    }
+
+    #[test]
+    fn unsigned_shift_uses_touint32_semantics() {
+        let out = translate_analyzed(
+            "const x = -1 >>> 0;\n\
+             const y = 8 >>> 2;\n\
+             let flags = -1;\n\
+             flags >>>= 1;",
+        );
+        assert!(out.contains("morph::js_unsigned_right_shift(-1, 0)"), "{out}");
+        assert!(out.contains("morph::js_unsigned_right_shift(8, 2)"), "{out}");
+        assert!(out.contains("morph::js_unsigned_right_shift(flags, 1)"), "{out}");
+        assert!(!out.contains("/* >>> */"), "{out}");
+    }
+
+    #[test]
+    fn delete_lowers_through_the_plain_object_helper() {
+        let out = translate_analyzed(
+            "const obj = { a: 1 };\n\
+             const key = \"a\";\n\
+             const one = delete obj.a;\n\
+             const two = delete obj[key];",
+        );
+        assert!(out.contains("morph::js_delete_property(obj, JsValue(\"a\"))"), "{out}");
+        assert!(out.contains("morph::js_delete_property(obj, JsValue(key))"), "{out}");
+    }
+
+    #[test]
+    fn import_meta_env_inlines_configured_constants() {
+        let out = translate_with_env(
+            "const known = import.meta.env.APP_VERSION;\n\
+             const missing = import.meta.env.NOPE;\n\
+             const env = import.meta.env;",
+            &[("APP_VERSION", "1.2.3")],
+        );
+        assert!(out.contains("\"1.2.3\""), "{out}");
+        assert!(!out.contains("NOPE"), "{out}");
+        assert!(out.contains("JsObject env"), "{out}");
+        assert!(out.contains("{\"APP_VERSION\", \"1.2.3\"}"), "{out}");
     }
 
     #[test]

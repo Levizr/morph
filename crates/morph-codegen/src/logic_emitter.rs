@@ -107,6 +107,7 @@ const DEV_FEATURES: &[&str] = &[
 struct AmbientMaps {
     vars: HashMap<String, String>,
     types: HashMap<String, String>,
+    env: HashMap<String, String>,
 }
 
 fn shared_static(accessor: &str) -> String {
@@ -178,7 +179,7 @@ fn emit_shared_entries(lines: &mut Vec<String>, decls: Vec<(String, String)>) {
     }
 }
 
-fn ambient_maps(windows: &[IRWindow]) -> AmbientMaps {
+fn ambient_maps(windows: &[IRWindow], env: &HashMap<String, String>) -> AmbientMaps {
     let mut vars = HashMap::new();
     let mut types = HashMap::new();
     for w in windows {
@@ -253,7 +254,7 @@ fn ambient_maps(windows: &[IRWindow]) -> AmbientMaps {
             }
         }
     }
-    AmbientMaps { vars, types }
+    AmbientMaps { vars, types, env: env.clone() }
 }
 
 pub(crate) fn infer_state_type(init: &str) -> Option<String> {
@@ -295,6 +296,7 @@ fn translate_expr_with_classes(
     options.state_types.clone_from(&maps.types);
     options.classes.clone_from(classes);
     options.namespace_aliases.clone_from(namespace_aliases);
+    options.env.clone_from(&maps.env);
     if let Some(out) = translate_snippet(js, "snippet.ts", options) {
         let body = out.body.trim().trim_end_matches(';').trim().to_string();
         if !body.is_empty() {
@@ -371,6 +373,7 @@ fn translate_handler(
             .filter(|(k, _)| !shadowed.contains(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        env: maps.env.clone(),
     };
     let cpp = translate_expr_with_classes(
         &body,
@@ -1807,9 +1810,14 @@ fn emit_native_block(
 }
 
 pub fn emit_logic(windows: &[IRWindow]) -> LogicOutput {
+    emit_logic_with_env(windows, &HashMap::new())
+}
+
+/// [`emit_logic`] with build-time `import.meta.env` constants.
+pub fn emit_logic_with_env(windows: &[IRWindow], env: &HashMap<String, String>) -> LogicOutput {
     super::node_emitter::reset_snippet_includes();
     let mut lines = vec![LOGIC_PREHEADER.to_string()];
-    let maps = ambient_maps(windows);
+    let maps = ambient_maps(windows, env);
     // Bare getter names for effect-dep guarding (`count`, not `__st_count`).
     let state_getters: HashSet<String> = windows
         .iter()

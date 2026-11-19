@@ -1505,6 +1505,18 @@ namespace morph {
         return ::js_has_property(obj, key);
     }
 
+    // ── `delete obj.key` on a plain object ──
+    // Keys stringify like property access. Deleting a missing key is a
+    // no-op that still reports success, matching JS for plain objects.
+    inline bool js_delete_property(JsObject& obj, const JsValue& key) {
+        obj.properties->erase(key.as_string());
+        return true;
+    }
+    inline bool js_delete_property(const JsObject& obj, const JsValue& key) {
+        obj.properties->erase(key.as_string());
+        return true;
+    }
+
     // ── Destructuring helpers ──
     // Object rest: copy own enumerable keys except the destructured ones.
     inline JsObject js_object_rest(

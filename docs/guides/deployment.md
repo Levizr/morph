@@ -230,8 +230,11 @@ Morph doesn't include a built-in updater, but you can integrate:
 Example version check in app:
 
 ```tsx
+// morph.config.json
+// { "env": { "APP_VERSION": "1.2.3" } }
+
 // src/App.mx — inside your App component
-const APP_VERSION = "1.2.3" // replace with your generated version constant
+const APP_VERSION = import.meta.env.APP_VERSION
 
 async function checkForUpdate() {
   const response = await fetch("https://api.github.com/repos/you/your-app/releases/latest")

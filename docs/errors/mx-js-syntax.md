@@ -15,7 +15,9 @@ The current set is:
 - generators / `yield`
 - the `with` statement
 - labeled `break` / `continue`
-- `import.meta` and dynamic `import()`
+- `import.meta` outside `import.meta.env` / `import.meta.env.KEY`, and
+  dynamic `import()`. `import.meta.env` is a build-time constant object from
+  `morph.config.json`; writes and updates to it are rejected.
 - `namespace` blocks
 - decorators
 - regular expression literals (`/ab+c/`)
@@ -132,8 +134,9 @@ out of scope.
 
 Each rejected construct needs hidden runtime machinery Morph omits on
 purpose: generators need resumable frames; `with` needs dynamic scope;
-labeled jumps have no C++ equivalent; `import.meta` / dynamic `import()`
-need a module loader; namespaces
+labeled jumps have no C++ equivalent; `import.meta` fields other than the
+build-time `env` map, and dynamic `import()`, need a runtime module loader;
+namespaces
 and decorators vanish in translation; regex literals have no
 lowering yet. Enums are supported only when every member is a value the
 build can evaluate and inline; a runtime enum object would need reverse
@@ -232,7 +235,7 @@ const load = async () => Promise.resolve(1)
 | generator / `yield` | a state machine with `morphState` |
 | `with (o) { ... }` | explicit `o.` qualification |
 | labeled `break`/`continue` | a flag variable or early return |
-| `import.meta` / `import()` | static imports and constants |
+| `import.meta` (non-`env`) / `import()` | static imports and constants; use `import.meta.env.KEY` for configured build-time values |
 | `namespace N { ... }` | exported functions and constants |
 | a C++ keyword binding or member (`double`, `template`, `delete`, …) | rename the binding/field/method |
 | decorators | inline the decorator's effect |

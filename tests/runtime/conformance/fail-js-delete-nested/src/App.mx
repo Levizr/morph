@@ -1,0 +1,7 @@
+export const windowConfig = { title: "fail-js-delete-nested", width: 800, height: 600 }
+
+export default function App() {
+  const obj = { inner: { a: 1 } }
+  const removed = delete obj.inner.a
+  return (<body><text>{removed}</text></body>)
+}

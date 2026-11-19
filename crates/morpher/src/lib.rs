@@ -125,6 +125,10 @@ pub struct TranslateOptions {
     /// scope, where an assignment statement is invalid. Late module vars
     /// are moved into the module initializer instead.
     pub hoist_program_vars: bool,
+    /// Build-time `import.meta.env` constants from `morph.config.json`.
+    /// Known keys lower to their configured string; unknown keys lower to
+    /// `undefined` (matching Vite's behavior).
+    pub env: HashMap<String, String>,
 }
 
 impl Default for TranslateOptions {
@@ -139,6 +143,7 @@ impl Default for TranslateOptions {
             classes: ClassMetadata::default(),
             omit_param_defaults: false,
             hoist_program_vars: true,
+            env: HashMap::new(),
         }
     }
 }

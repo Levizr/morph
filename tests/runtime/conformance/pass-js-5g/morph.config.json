@@ -1,0 +1,9 @@
+{
+  "name": "pass-js-5g",
+  "version": "0.1.0",
+  "entry": "src/App.mx",
+  "env": {
+    "APP_VERSION": "1.2.3",
+    "API_BASE": "https://api.example.test"
+  }
+}

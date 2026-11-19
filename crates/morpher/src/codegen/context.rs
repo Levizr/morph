@@ -127,6 +127,8 @@ pub struct Ctx {
     /// `return Promise.resolve(value)` uses it to pick the matching
     /// `Result<T>::resolved(...)` form in sync functions.
     pub current_return_type: Option<String>,
+    /// Build-time `import.meta.env` constants (`morph.config.json` keys).
+    pub env: HashMap<String, String>,
 }
 
 impl Default for Ctx {
@@ -170,6 +172,7 @@ impl Default for Ctx {
             fn_return_types: HashMap::new(),
             current_fn: None,
             current_return_type: None,
+            env: HashMap::new(),
         }
     }
 }
@@ -217,6 +220,7 @@ impl Ctx {
             fn_return_types: self.fn_return_types.clone(),
             current_fn: self.current_fn.clone(),
             current_return_type: self.current_return_type.clone(),
+            env: self.env.clone(),
             ..Default::default()
         };
         // Preserve indent_level correctly: sub indent = parent+1

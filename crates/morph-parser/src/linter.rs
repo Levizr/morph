@@ -9,6 +9,7 @@ use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_semantic::{AstNodes, ScopeId, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, LabeledSpan};
+use oxc_syntax::reference::ReferenceFlags;
 use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 
@@ -728,6 +729,35 @@ const TYPEOF_SUPPORTED_GLOBALS: &[&str] = &[
     "parseFloat",
 ];
 
+/// What the declarations prove about a `delete` receiver's runtime shape.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeleteReceiverKind {
+    PlainObject,
+    Array,
+    Other,
+}
+
+/// Classify a binding from its initializer and annotation. Object literals
+/// and `{}` / `object` annotations lower to `JsObject`; everything else is
+/// unproven (params, class instances, records, reassigned bindings).
+fn delete_receiver_kind(d: &VariableDeclarator<'_>) -> DeleteReceiverKind {
+    if let Some(init) = &d.init {
+        match unwrap_ts_expr(init) {
+            Expression::ObjectExpression(_) => return DeleteReceiverKind::PlainObject,
+            Expression::ArrayExpression(_) => return DeleteReceiverKind::Array,
+            _ => {}
+        }
+    }
+    let Some(annotation) = &d.type_annotation else {
+        return DeleteReceiverKind::Other;
+    };
+    match &annotation.type_annotation {
+        TSType::TSTypeLiteral(_) | TSType::TSObjectKeyword(_) => DeleteReceiverKind::PlainObject,
+        TSType::TSArrayType(_) => DeleteReceiverKind::Array,
+        _ => DeleteReceiverKind::Other,
+    }
+}
+
 fn check_js_operators(
     program: &Program,
     file_path: &str,
@@ -846,7 +876,47 @@ fn check_js_operators(
             oxc_ast_visit::walk::walk_jsx_member_expression(self, m);
         }
     }
-    oxc_ast_visit::Visit::visit_program(&mut RootCollector { out: &mut member_roots }, program);
+    Visit::visit_program(&mut RootCollector { out: &mut member_roots }, program);
+    // `delete` is only sound on plain objects: arrays cannot represent
+    // holes, and class/unknown receivers may not even be JsObject. Record
+    // what each binding's declarations prove, plus bindings reassigned
+    // anywhere (whose later shape we cannot see).
+    let mut delete_receivers: HashMap<SymbolId, DeleteReceiverKind> = HashMap::new();
+    let mut written_receivers: HashSet<SymbolId> = HashSet::new();
+    struct DeleteReceiverScan<'s> {
+        scoping: &'s Scoping,
+        kinds: &'s mut HashMap<SymbolId, DeleteReceiverKind>,
+        written: &'s mut HashSet<SymbolId>,
+    }
+    impl<'a> Visit<'a> for DeleteReceiverScan<'_> {
+        fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+            if let BindingPattern::BindingIdentifier(id) = &d.id {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.kinds.entry(symbol).or_insert_with(|| delete_receiver_kind(d));
+                }
+            }
+            oxc_ast_visit::walk::walk_variable_declarator(self, d);
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if let Some(symbol) = symbol_of(self.scoping, id) {
+                if let Some(reference) = id.reference_id.get() {
+                    if self.scoping.get_reference(reference).flags().contains(ReferenceFlags::Write)
+                    {
+                        self.written.insert(symbol);
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_identifier_reference(self, id);
+        }
+    }
+    Visit::visit_program(
+        &mut DeleteReceiverScan {
+            scoping: &scoping,
+            kinds: &mut delete_receivers,
+            written: &mut written_receivers,
+        },
+        program,
+    );
 
     struct Visitor<'s> {
         scoping: &'s Scoping,
@@ -854,12 +924,91 @@ fn check_js_operators(
         imported_enums: &'s HashMap<String, MxEnum>,
         namespaces: &'s HashMap<SymbolId, String>,
         member_roots: &'s HashSet<u32>,
+        delete_receivers: &'s HashMap<SymbolId, DeleteReceiverKind>,
+        written_receivers: &'s HashSet<SymbolId>,
         // (span start, message, hint)
         out: Vec<(u32, String, String)>,
     }
     impl<'a> Visitor<'_> {
         fn push(&mut self, start: u32, message: impl Into<String>, hint: impl Into<String>) {
             self.out.push((start, message.into(), hint.into()));
+        }
+
+        /// `delete` is sound only for `obj.key` / `obj[key]` where `obj` is
+        /// a binding proven to hold a plain object and never reassigned.
+        fn check_delete(&mut self, e: &UnaryExpression<'a>) {
+            let target = strip(&e.argument);
+            let key_desc = match target {
+                Expression::StaticMemberExpression(m) => m.property.name.to_string(),
+                Expression::ComputedMemberExpression(_) => "[…]".to_string(),
+                _ => String::new(),
+            };
+            let receiver = match target {
+                Expression::StaticMemberExpression(m) => &m.object,
+                Expression::ComputedMemberExpression(m) => &m.object,
+                Expression::Identifier(_) => {
+                    self.push(
+                        e.span.start,
+                        "`delete` on a variable binding is not supported",
+                        "Only object properties can be deleted (`delete obj.key`)",
+                    );
+                    return;
+                }
+                _ => {
+                    self.push(
+                        e.span.start,
+                        "`delete` supports only `obj.key` or `obj[key]` on a plain object binding",
+                        "Assign the object to a const first, then delete its properties",
+                    );
+                    return;
+                }
+            };
+            let Expression::Identifier(id) = strip(receiver) else {
+                self.push(
+                    e.span.start,
+                    "`delete` requires the property to be read directly from an object binding",
+                    "Delete the property in a separate statement (`delete obj.key`)",
+                );
+                return;
+            };
+            let Some(symbol) = symbol_of(self.scoping, id) else {
+                self.push(
+                    e.span.start,
+                    format!(
+                        "`delete {}.{}` is not supported: `{}` is not a plain object binding",
+                        id.name, key_desc, id.name
+                    ),
+                    "Initialize it with an object literal (`const obj = { ... }`) first",
+                );
+                return;
+            };
+            if self.written_receivers.contains(&symbol) {
+                self.push(
+                    e.span.start,
+                    format!(
+                        "`delete` requires `{}` to be a binding that is never reassigned",
+                        id.name
+                    ),
+                    "Declare a dedicated const object for the property, or annotate it `{}` / `object`",
+                );
+                return;
+            }
+            match self.delete_receivers.get(&symbol) {
+                Some(DeleteReceiverKind::PlainObject) => {}
+                Some(DeleteReceiverKind::Array) => self.push(
+                    e.span.start,
+                    format!(
+                        "`delete` on an array element is not supported: `{}` is an array and Morph arrays have no holes",
+                        id.name
+                    ),
+                    "Use `arr.splice(index, 1)` to remove an element, or `arr.filter(...)` to build a new one",
+                ),
+                Some(DeleteReceiverKind::Other) | None => self.push(
+                    e.span.start,
+                    format!("`delete` requires `{}` to be a plain object binding", id.name),
+                    "Initialize it with an object literal (`const obj = { ... }`) or annotate it `{}` / `object`",
+                ),
+            }
         }
 
         fn check_instanceof_namespace(&mut self, rhs: &Expression<'a>, start: u32) {
@@ -1029,13 +1178,6 @@ fn check_js_operators(
     }
     impl<'a> Visit<'a> for Visitor<'_> {
         fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
-            if e.operator == BinaryOperator::ShiftRightZeroFill {
-                self.push(
-                    e.span.start,
-                    "Operator `>>>` cannot be emitted to C++",
-                    "Use `>>` for non-negative values, or a `.cpp` helper",
-                );
-            }
             if e.operator == BinaryOperator::Instanceof {
                 let right = strip(&e.right);
                 match right {
@@ -1053,13 +1195,6 @@ fn check_js_operators(
             oxc_ast_visit::walk::walk_binary_expression(self, e);
         }
         fn visit_assignment_expression(&mut self, e: &AssignmentExpression<'a>) {
-            if e.operator == AssignmentOperator::ShiftRightZeroFill {
-                self.push(
-                    e.span.start,
-                    "Operator `>>>=` cannot be emitted to C++",
-                    "Unsigned shift-assign has no counterpart — use `>>=` for non-negative values",
-                );
-            }
             self.check_namespace_write(e.left.as_simple_assignment_target(), e.span.start);
             oxc_ast_visit::walk::walk_assignment_expression(self, e);
         }
@@ -1086,16 +1221,7 @@ fn check_js_operators(
         fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
             match e.operator {
                 UnaryOperator::Typeof => self.check_typeof_operand(&e.argument, e.span.start),
-                UnaryOperator::Void => self.push(
-                    e.span.start,
-                    "Operator `void` cannot be emitted to C++",
-                    "Drop `void` — the bare expression evaluates the same",
-                ),
-                UnaryOperator::Delete => self.push(
-                    e.span.start,
-                    "Operator `delete` cannot be emitted to C++",
-                    "Assign `undefined` instead of deleting the property",
-                ),
+                UnaryOperator::Delete => self.check_delete(e),
                 _ => {}
             }
             oxc_ast_visit::walk::walk_unary_expression(self, e);
@@ -1107,6 +1233,8 @@ fn check_js_operators(
         imported_enums,
         namespaces: &namespaces,
         member_roots: &member_roots,
+        delete_receivers: &delete_receivers,
+        written_receivers: &written_receivers,
         out: Vec::new(),
     };
     visitor.visit_program(program);
@@ -1282,6 +1410,9 @@ struct JsSyntaxVisitor<'s> {
     /// While walking `super(...)` arguments, which lower into the C++
     /// constructor initializer list before the body's `arguments` exists.
     super_call_depth: usize,
+    /// `import.meta` occurrences that are the base of `.env`, the only
+    /// supported build-time form.
+    allowed_import_meta: &'s HashSet<u32>,
 }
 
 /// Collect class expressions that appear directly as a `const`/`let`
@@ -1333,6 +1464,23 @@ impl<'a> Visit<'a> for AllowedClassExpressions {
             }
         }
         oxc_ast_visit::walk::walk_variable_declaration(self, decl);
+    }
+}
+
+/// `import.meta` is only supported as the base of `import.meta.env` (and
+/// `import.meta.env.KEY`). Every other form stays rejected at lint time.
+struct AllowedImportMeta {
+    spans: HashSet<u32>,
+}
+
+impl<'a> Visit<'a> for AllowedImportMeta {
+    fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+        if m.property.name.as_str() == "env" {
+            if let Expression::ImportMeta(meta) = unwrap_ts_expr(&m.object) {
+                self.spans.insert(meta.span.start);
+            }
+        }
+        oxc_ast_visit::walk::walk_static_member_expression(self, m);
     }
 }
 
@@ -2385,11 +2533,13 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
                 ));
             }
             Expression::ImportMeta(m) => {
-                self.out.push((
-                    m.span.start,
-                    "`import.meta`",
-                    "Pass build-time values in through imports or constants",
-                ));
+                if !self.allowed_import_meta.contains(&m.span.start) {
+                    self.out.push((
+                        m.span.start,
+                        "`import.meta` (only `import.meta.env.KEY` is supported)",
+                        "Configure env values in morph.config.json, or pass values in through imports or constants",
+                    ));
+                }
             }
             Expression::ClassExpression(c)
                 if !self.class_expression_starts.contains(&c.span.start) =>
@@ -2403,6 +2553,28 @@ impl<'a> Visit<'a> for JsSyntaxVisitor<'_> {
             _ => {}
         }
         oxc_ast_visit::walk::walk_expression(self, e);
+    }
+    fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+        if let Some(target) = a.left.as_simple_assignment_target() {
+            if target_roots_at_import_meta(target) {
+                self.out.push((
+                    a.span.start,
+                    "`import.meta.env` assignment (build-time constants are read-only)",
+                    "Remove the assignment; env values are configured in morph.config.json",
+                ));
+            }
+        }
+        oxc_ast_visit::walk::walk_assignment_expression(self, a);
+    }
+    fn visit_update_expression(&mut self, u: &UpdateExpression<'a>) {
+        if target_roots_at_import_meta(&u.argument) {
+            self.out.push((
+                u.span.start,
+                "`import.meta.env` update (build-time constants are read-only)",
+                "Remove the update; env values are configured in morph.config.json",
+            ));
+        }
+        oxc_ast_visit::walk::walk_update_expression(self, u);
     }
     fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
         if f.generator {
@@ -2904,6 +3076,25 @@ impl JsSyntaxVisitor<'_> {
                 "Rename the field or method — C++ reserves this word",
             ));
         }
+    }
+}
+
+/// True when the expression is rooted at `import.meta` (possibly through
+/// member access, e.g. `import.meta.env`).
+fn import_meta_rooted(expr: &Expression<'_>) -> bool {
+    match unwrap_ts_expr(expr) {
+        Expression::ImportMeta(_) => true,
+        Expression::StaticMemberExpression(m) => import_meta_rooted(&m.object),
+        Expression::ComputedMemberExpression(m) => import_meta_rooted(&m.object),
+        _ => false,
+    }
+}
+
+fn target_roots_at_import_meta(target: &SimpleAssignmentTarget<'_>) -> bool {
+    match target {
+        SimpleAssignmentTarget::StaticMemberExpression(m) => import_meta_rooted(&m.object),
+        SimpleAssignmentTarget::ComputedMemberExpression(m) => import_meta_rooted(&m.object),
+        _ => false,
     }
 }
 
@@ -3973,6 +4164,8 @@ fn check_js_syntax(
     allowed_chains.visit_program(program);
     let mut allowed_values = AllowedRestValueSpans::default();
     allowed_values.visit_program(program);
+    let mut allowed_import_meta = AllowedImportMeta { spans: HashSet::new() };
+    allowed_import_meta.visit_program(program);
     let rest_calls = RestCallableScan::scan(program, imported);
     let mut st = JsSyntaxVisitor {
         out: Vec::new(),
@@ -3992,6 +4185,7 @@ fn check_js_syntax(
         arguments_frames: Vec::new(),
         parameter_depth: 0,
         super_call_depth: 0,
+        allowed_import_meta: &allowed_import_meta.spans,
     };
     st.visit_program(program);
     st.out
@@ -15189,26 +15383,71 @@ mod tests {
     }
 
     #[test]
-    fn unemittable_operators_error_with_fixes() {
+    fn supported_js_operators_stay_quiet() {
+        let content = "import { morphState } from 'morph'\n\
+             const a = 1; let n = 1; n >>>= 1;\n\
+             const shift = a >>> 1;\n\
+             const ignored = void a;\n\
+             const obj = { x: 1 };\n\
+             const key = 'x';\n\
+             delete obj.x;\n\
+             delete obj[key];\n\
+             const version = import.meta.env.APP_VERSION;\n\
+             const env = import.meta.env;\n\
+             export default function App() { return (<div>{shift}{ignored}{version}{env}</div>) }\n";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-js-op"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+    }
+
+    #[test]
+    fn delete_on_non_plain_receivers_errors() {
         let cases = [
-            ("a >>> 1", ">>>", "non-negative"),
-            ("void a", "void", "Drop `void`"),
-            ("delete a.x", "delete", "undefined"),
-            ("n >>>= 1", ">>>=", "non-negative"),
+            ("const xs = [1, 2]; const v = delete xs[0];", "array element", "splice"),
+            (
+                "function strip(target: any) { return delete target.x } const v = strip({ x: 1 });",
+                "plain object binding",
+                "object literal",
+            ),
+            (
+                "const obj = { inner: { x: 1 } }; const v = delete obj.inner.x;",
+                "read directly from an object binding",
+                "separate statement",
+            ),
+            (
+                "let obj = { x: 1 }; obj = { x: 2 }; const v = delete obj.x;",
+                "never reassigned",
+                "const",
+            ),
         ];
-        for (expr, op, hint) in cases {
+        for (stmts, message, hint) in cases {
             let content = format!(
-                "import {{ morphState }} from 'morph'\nconst a = 1; let n = 1; const v = {expr};\nexport default function App() {{ return (<div>{{v}}</div>) }}\n"
+                "import {{ morphState }} from 'morph'\n{stmts}\nexport default function App() {{ return (<div>{{v}}</div>) }}\n"
             );
             let errs = check(&content, "App.mx");
             let err = errs
                 .iter()
                 .find(|e| e.code == "mx-js-op")
-                .unwrap_or_else(|| panic!("{expr} fires mx-js-op, got {errs:?}"));
-            assert_eq!(err.severity, "error");
-            assert!(err.message.contains(&format!("Operator `{op}`")), "{err:?}");
+                .unwrap_or_else(|| panic!("{stmts} fires mx-js-op, got {errs:?}"));
+            assert!(err.message.contains(message), "{err:?}");
             assert!(err.suggestion.as_deref().unwrap().contains(hint), "{err:?}");
         }
+    }
+
+    #[test]
+    fn import_meta_non_env_forms_error() {
+        let url = "import { morphState } from 'morph'\nconst u = import.meta.url;\nexport default function App() { return (<div>{u}</div>) }\n";
+        let errs = check(url, "App.mx");
+        assert!(
+            errs.iter().any(|e| e.code == "mx-js-syntax" && e.message.contains("import.meta")),
+            "{errs:?}"
+        );
+        let write = "import { morphState } from 'morph'\nimport.meta.env.APP_VERSION = 'x';\nexport default function App() { return (<div>x</div>) }\n";
+        let errs = check(write, "App.mx");
+        assert!(
+            errs.iter().any(|e| e.code == "mx-js-syntax" && e.message.contains("read-only")),
+            "{errs:?}"
+        );
     }
 
     #[test]

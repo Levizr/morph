@@ -39,6 +39,8 @@ pub struct CppEmitter<'a> {
     app_ownership: (String, bool, i64),
     /// Compile in the headless self-test (`--morph-self-test`).
     self_test: bool,
+    /// Build-time `import.meta.env` constants for JSX/handler snippets.
+    env: std::collections::HashMap<String, String>,
 }
 
 impl<'a> CppEmitter<'a> {
@@ -51,7 +53,15 @@ impl<'a> CppEmitter<'a> {
             page_cache: 0,
             app_ownership: (String::new(), false, 0),
             self_test: false,
+            env: std::collections::HashMap::new(),
         }
+    }
+
+    /// Build-time `import.meta.env` constants for JSX/handler snippets.
+    /// Chained before `emit`.
+    pub fn with_env(mut self, env: std::collections::HashMap<String, String>) -> Self {
+        self.env = env;
+        self
     }
 
     /// Attach the route manifest (RID table). Chained before `emit`.
@@ -100,6 +110,7 @@ impl<'a> CppEmitter<'a> {
         // JSX expressions and handlers translate during emission; collect
         // the runtime headers their snippets need for the include block.
         node_emitter::reset_snippet_includes();
+        node_emitter::set_snippet_env(&self.env);
 
         let mut fs = FeatureSet::new();
         fs.scan(self.windows);

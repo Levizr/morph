@@ -2,14 +2,16 @@
 
 **Severity:** error | **Blocks `morph build`:** yes
 
-> **Status:** reported by `morph check`. `in`, `**`/`**=`, and `&&=`/`||=`/`??=` lower to runtime helpers and stay allowed. `typeof` and `instanceof` lower for representable operands; unsupported operands, plus `delete`, `>>>`, `>>>=`, and `void`, error here.
+> **Status:** reported by `morph check`. `in`, `**`/`**=`, `&&=`/`||=`/`??=`, `>>>`/`>>>=`, and `void` lower to runtime helpers and stay allowed. `delete` is allowed on plain object properties with a provable receiver. `typeof` and `instanceof` lower for representable operands; unsupported operands and unsupported `delete` receivers error here.
 
 ## What this error means
 
 Your code uses an operator shape the C++ translator cannot emit with
 JavaScript semantics:
 
-- `delete`, `>>>`, `>>>=`, or `void`;
+- `delete` on an array element, a bare variable, a nested member chain, an
+  object literal, or a receiver that is not a provably plain, never-reassigned
+  object binding;
 - `typeof` on a name that has no runtime value (an interface, type alias,
   type-only import, bare namespace object, enum, or unsupported JS global);
 - `typeof ns.Enum` on a namespace enum or writes/updates to namespace
@@ -57,6 +59,19 @@ no `typeof` tag.
 Both operators lower in expressions, JSX text, conditions, list sources,
 and event handlers.
 
+`void expr` evaluates its operand exactly once for its side effects and
+yields `undefined`; the value is usable in a binding, argument, or JSX
+expression.
+
+`>>>` and `>>>=` apply ToUint32 to both sides and yield a non-negative
+number in `0..2^32-1`, matching JavaScript for negative, fractional, and
+out-of-range inputs. Native numeric targets narrow the result explicitly.
+
+`delete obj.key` and `delete obj[key]` work when `obj` is a `const`/`let`
+binding initialised with an object literal (or annotated `{}` / `object`)
+and never reassigned. Deletion reports `true`, including for a missing key.
+Array elements stay rejected because Morph arrays cannot represent holes.
+
 ## Why rejected shapes stay rejected
 
 - A TypeScript interface, type alias, type-only import, or enum name has no
@@ -65,11 +80,13 @@ and event handlers.
 - `instanceof` needs a constructor identity. A value binding or an
   unsupported constructor such as `Promise` has no class token to compare
   against, so there is no correct native answer.
-- `delete` assumes garbage-collected object graphs; Morph uses explicit
-  ownership.
-- `>>>` and `>>>=` operate on unsigned 32-bit values. Morph's `>>` is
-  signed, so the same expression would produce different results for
-  negative inputs.
+- `delete` needs a receiver whose C++ type is known to be a plain `JsObject`
+  for the whole lifetime of the binding. Arrays cannot represent holes,
+  class instances may not expose a removable property map, and a reassigned
+  binding could hold a different shape later.
+- Property deletion is not a memory operation in Morph: plain objects own a
+  key/value map, while classes, arrays, collections, and native types have
+  their own ownership rules.
 
 Refusing is safer than approximating: numeric and identity bugs from
 approximated operators would be nearly impossible to trace.
@@ -86,6 +103,9 @@ export default function App() {
   const kind = typeof Shape;
   // ❌ Promise has no runtime constructor identity — mx-js-op
   const ok = 1 instanceof Promise;
+  // ❌ Arrays have no holes — mx-js-op
+  const xs = [1, 2, 3];
+  delete xs[0];
   return <div>{kind}</div>;
 }
 ```
@@ -97,9 +117,9 @@ export default function App() {
 | `typeof SomeInterface` / `typeof SomeType` | test a real value, or use a discriminant field |
 | `typeof SomeEnum` | use a member value (`SomeEnum.Member`) or a separate string discriminant |
 | `x instanceof UnsupportedCtor` | a discriminant field / explicit kind flag |
-| `delete obj.k` | set to a default / restructure state |
-| `>>>` / `>>>=` | explicit unsigned arithmetic in `.cpp` |
-| `void expr` | drop the `void` — expression statements need no coercion |
+| `delete xs[i]` | `xs.splice(i, 1)`, or `xs.filter((_, j) => j !== i)` |
+| `delete obj.inner.k` | delete from a dedicated object binding (`const inner = obj.inner; delete inner.k`) |
+| `delete target.k` on an unknown/class receiver | restructure state, or assign a sentinel value |
 
 ```tsx
 // ✅ Discriminant instead of instanceof
@@ -114,14 +134,15 @@ export default function App({ shape }: { shape: Shape }) {
 Steps:
 
 1. Find the flagged operator and pick the rewrite from the table.
-2. For unsigned bit tricks, put the operation in a `.cpp` helper.
+2. For array removal, use `splice`/`filter`; for plain objects, delete a
+   property on a dedicated object binding.
 3. Re-run `morph check`.
 
 ## Tuning this rule
 
 Do not disable this rule. The rejected shapes have no correct native
-emission; `typeof`/`instanceof` operands are checked precisely so supported
-values and classes are never blocked.
+emission; `typeof`/`instanceof` operands and `delete` receivers are checked
+precisely so supported values, classes, and plain objects are never blocked.
 
 ## See also
 

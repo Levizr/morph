@@ -98,11 +98,16 @@ run_pass pass-typeof-instanceof
 run_pass pass-namespace-import
 run_pass pass-tagged-template
 run_pass pass-arguments
+run_pass pass-js-5g
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
 run_fail fail-typeof-op mx-js-op
 run_fail fail-instanceof-op mx-js-op
+run_fail fail-js-delete-array mx-js-op
+run_fail fail-js-delete-unknown mx-js-op
+run_fail fail-js-delete-nested mx-js-op
+run_fail fail-js-delete-reassigned mx-js-op
 run_fail fail-generator mx-js-syntax
 run_fail fail-with-stmt mx-js-syntax
 run_fail fail-labeled-break mx-js-syntax

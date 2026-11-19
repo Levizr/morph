@@ -199,6 +199,24 @@ inline int64_t js_to_integer(const JsValue& v) {
     return (int64_t)d;
 }
 
+// ── ToUint32 (`>>>` and `>>>=`): truncate, wrap modulo 2^32 ──
+
+inline uint32_t js_to_uint32(const JsValue& v) {
+    double d = js_to_number(v).as_double();
+    if (d != d || d == 0.0 || std::isinf(d)) return 0;
+    double truncated = std::trunc(d);
+    double wrapped = std::fmod(truncated, 4294967296.0);
+    if (wrapped < 0.0) wrapped += 4294967296.0;
+    return static_cast<uint32_t>(wrapped);
+}
+
+/// JS `a >>> b`: the result is a non-negative integer in 0..2^32-1.
+inline JsValue js_unsigned_right_shift(const JsValue& a, const JsValue& b) {
+    uint32_t left = js_to_uint32(a);
+    uint32_t shift = js_to_uint32(b) & 31u;
+    return JsValue(JsNumber(static_cast<int64_t>(left >> shift)));
+}
+
 // ── Boolean(x): truthiness ──
 
 inline bool js_to_boolean(const JsValue& v) { return v.truthy(); }

@@ -2417,6 +2417,8 @@ impl EscapeAnalyzer {
                     OperandClass::Boolean
                 } else if binary.operator.as_str() == "**" {
                     OperandClass::Float
+                } else if binary.operator.as_str() == ">>>" {
+                    OperandClass::JsValue
                 } else {
                     let left_class = self.infer_expression_class(&binary.left);
                     let right_class = self.infer_expression_class(&binary.right);

@@ -71,15 +71,17 @@
         "file": "getting-started/configuration",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to configure a Morph project: edit morph.config.json to set the entry file, window title and size, renderer, types (infer or strict), CSS, and compiler build options in one place.",
+        "description": "How to configure a Morph project: edit morph.config.json to set the entry file, window title and size, renderer, types (infer or strict), build-time env constants for import.meta.env, CSS, and compiler build options in one place.",
         "keywords": [
           "morph.config.json",
           "morph project config",
           "configure morph renderer",
           "morph build options",
-          "morph config reference"
+          "morph config reference",
+          "morph import.meta.env",
+          "morph env constants"
         ],
-        "lastUpdated": "2026-10-27",
+        "lastUpdated": "2026-11-18",
         "publishedAt": "2026-08-19",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -111,7 +113,7 @@
         "file": "guides/deployment",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to distribute Morph apps as standalone binaries and platform packages: AppImage, Flatpak, Snap, macOS .app/DMG, Windows MSI, code signing, and CI/CD.",
+        "description": "How to distribute Morph apps as standalone binaries and platform packages: AppImage, Flatpak, Snap, macOS .app/DMG, Windows MSI, code signing, CI/CD, and build-time version constants for updater checks.",
         "keywords": [
           "morph deployment",
           "morph packaging",
@@ -119,9 +121,10 @@
           "morph dmg",
           "morph msi",
           "morph code signing",
-          "morph distribution"
+          "morph distribution",
+          "morph app version constant"
         ],
-        "lastUpdated": "2026-09-05",
+        "lastUpdated": "2026-11-18",
         "publishedAt": "2026-09-05",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -544,7 +547,7 @@
         "file": "javascript/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, tagged templates with cooked/raw segments, the `arguments` object, TypeScript enums, namespace imports (`import * as ns`), function-valued object literals with closure-preserving callable carriers, runtime `typeof` tags and RTTI-free `instanceof` class checks, destructured parameters, class fields, and late-assigned values.",
+        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, tagged templates with cooked/raw segments, the `arguments` object, TypeScript enums, namespace imports (`import * as ns`), function-valued object literals with closure-preserving callable carriers, runtime `typeof` tags and RTTI-free `instanceof` class checks, `void` and unsigned-shift operators, `delete` on plain objects, `import.meta.env` build-time constants, destructured parameters, class fields, and late-assigned values.",
         "keywords": [
           "morph javascript to c++",
           "morph typescript compile",
@@ -561,6 +564,10 @@
           "morph instanceof",
           "morph runtime type tags",
           "morph class identity",
+          "morph delete operator",
+          "morph unsigned shift",
+          "morph void operator",
+          "morph import.meta.env",
           "morph namespace imports",
           "morph import star as",
           "morph object function values",
@@ -2119,15 +2126,17 @@
         "file": "errors/mx-js-op",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-js-op: unsupported delete/unsigned-shift/void operators, namespace member writes, and typeof/instanceof operands that have no runtime counterpart.",
+        "description": "Fix mx-js-op: unsupported delete receivers, namespace member writes, and typeof/instanceof operands that have no runtime counterpart. Plain-object delete, void, and unsigned shifts are supported.",
         "keywords": [
           "mx-js-op",
           "morph typeof",
           "morph instanceof",
           "morph operator not supported",
-          "morph unsigned shift"
+          "morph delete operator",
+          "morph unsigned shift",
+          "morph void operator"
         ],
-        "lastUpdated": "2026-11-17",
+        "lastUpdated": "2026-11-18",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -2139,9 +2148,11 @@
         "file": "errors/mx-js-syntax",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, runtime-module namespace imports, function-valued object property shapes, tagged-template tags, `arguments` misuse, generators, rest-parameter limits, Promise static shapes, and C++ keyword bindings.",
+        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, runtime-module namespace imports, function-valued object property shapes, tagged-template tags, `arguments` misuse, generators, rest-parameter limits, Promise static shapes, non-env `import.meta` fields, and C++ keyword bindings. `import.meta.env` constants are supported.",
         "keywords": [
           "mx-js-syntax",
+          "morph import.meta",
+          "morph import.meta.env",
           "morph enum error",
           "morph enum reverse mapping",
           "morph enum computed value",
@@ -2690,7 +2701,7 @@
         "file": "future/javascript/coverage",
         "status": "development",
         "author": "PIYUSH",
-        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, tagged templates and `arguments`, namespace imports, function-valued object literals with closure-preserving callable carriers, and runtime `typeof`/`instanceof` subsets with their value-position gates, standard library, language surface, platform services, JSX, and docs truth-up.",
+        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, tagged templates and `arguments`, namespace imports, function-valued object literals with closure-preserving callable carriers, runtime `typeof`/`instanceof` subsets with their value-position gates, `void`/unsigned-shift/`delete` operators, `import.meta.env` build-time constants, standard library, language surface, platform services, JSX, and docs truth-up.",
         "keywords": [
           "morph typescript coverage",
           "morph javascript translator",
@@ -2721,6 +2732,10 @@
           "morph instanceof",
           "morph runtime type tags",
           "morph class identity",
+          "morph delete operator",
+          "morph unsigned shift",
+          "morph void operator",
+          "morph import.meta.env",
           "morph getters setters",
           "morph promise all",
           "morph date regex map set",

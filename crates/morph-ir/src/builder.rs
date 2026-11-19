@@ -19,6 +19,8 @@ pub struct IRBuilder {
     app_window: Option<(String, u32, u32)>,
     app_renderer: Option<String>,
     project_root: Option<PathBuf>,
+    /// Build-time `import.meta.env` constants from `morph.config.json`.
+    env: HashMap<String, String>,
 }
 
 impl IRBuilder {
@@ -30,7 +32,16 @@ impl IRBuilder {
             app_window: None,
             app_renderer: None,
             project_root: None,
+            env: HashMap::new(),
         }
+    }
+
+    /// Build-time `import.meta.env` constants threaded into embedded
+    /// handlers, effects, and module initializers.
+    #[must_use]
+    pub fn with_env(mut self, env: HashMap<String, String>) -> Self {
+        self.env = env;
+        self
     }
 
     /// App-wide window defaults from `[window]` config: title/width/height
@@ -451,6 +462,7 @@ impl IRBuilder {
             omit_param_defaults,
             indent,
             hoist_program_vars,
+            env: self.env.clone(),
             ..Default::default()
         };
         let rebased = rewrite_event_emits(source, events);
@@ -481,6 +493,7 @@ impl IRBuilder {
             state_types: ambient_types.clone(),
             namespace_aliases: namespace_aliases.clone(),
             classes: classes.clone(),
+            env: self.env.clone(),
             ..Default::default()
         };
         let rebased = rewrite_event_emits(source, events);
@@ -1085,6 +1098,7 @@ impl IRBuilder {
             namespace_aliases: frame.namespace_aliases.clone(),
             classes: frame.classes.clone(),
             indent: 0,
+            env: self.env.clone(),
             ..Default::default()
         };
         let rebased = rewrite_event_emits(&init_src, &frame.events);
@@ -3866,6 +3880,7 @@ impl IRBuilder {
                                 &frame.types,
                                 self.type_mode,
                                 &frame.namespace_aliases,
+                                &self.env,
                                 extra_headers,
                             );
                             node.class_conditional_effects.append(&mut fx);
@@ -6438,6 +6453,7 @@ fn analyze_dynamic_class(
     ambient_types: &HashMap<String, String>,
     type_mode: morpher::TypeMode,
     namespace_aliases: &HashMap<String, String>,
+    env: &HashMap<String, String>,
     extra_headers: &mut Vec<String>,
 ) -> Vec<crate::node::IRConditionalClassEffect> {
     let mut effects = Vec::new();
@@ -6495,6 +6511,7 @@ fn analyze_dynamic_class(
         options.state_vars = ambient_vars.clone();
         options.state_types = ambient_types.clone();
         options.namespace_aliases = namespace_aliases.clone();
+        options.env = env.clone();
         let cond_cpp = morpher::translate_snippet(cond_src, "snippet.ts", options)
             .ok()
             .map(|out| {
