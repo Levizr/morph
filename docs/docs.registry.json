@@ -813,7 +813,7 @@
         "file": "api/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, scope rules, and the module-path identity model.",
+        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, scope rules, and the module-path identity model.",
         "keywords": [
           "morph api reference",
           "morphState morphShared morphEvent",
@@ -919,6 +919,27 @@
         "changefreq": "monthly"
       },
       {
+        "title": "morphStorage API Reference",
+        "sidebarTitle": "morphStorage",
+        "slug": "api/morph-storage",
+        "file": "api/morphStorage",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "morphStorage API: synchronous per-app persistent string storage with getItem, setItem, removeItem, clear, key, and length; method-only, atomic writes, and a 1 MiB cap.",
+        "keywords": [
+          "morphStorage api",
+          "morph persistent storage",
+          "morphStorage vs localStorage",
+          "morph save settings",
+          "morph file storage",
+          "morph key value storage"
+        ],
+        "lastUpdated": "2026-11-19",
+        "publishedAt": "2026-11-19",
+        "priority": 0.9,
+        "changefreq": "monthly"
+      },
+      {
         "title": "DOM Events Reference",
         "sidebarTitle": "DOM Events",
         "slug": "api/events",
@@ -974,13 +995,14 @@
         "file": "api/faq/choosing",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Which Morph API to use: choosing between morphState, morphShared, morphEvent, and morphEffect with examples.",
+        "description": "Which Morph API to use: choosing between morphState, morphShared, morphEvent, morphEffect, and morphStorage with examples.",
         "keywords": [
           "which morph api",
           "morphState vs morphShared",
-          "morphEvent vs shared state"
+          "morphEvent vs shared state",
+          "morphStorage vs morphShared"
         ],
-        "lastUpdated": "2026-10-27",
+        "lastUpdated": "2026-11-19",
         "publishedAt": "2026-09-16",
         "priority": "0.9",
         "changefreq": "monthly"

@@ -223,6 +223,7 @@ pub(crate) fn run(
         .with_type_mode(type_mode)
         .with_project_root(cwd.clone())
         .with_env(config.env.clone())
+        .with_app_id(clean_name.clone())
         .with_app_renderer(config.renderer.clone())
         .with_app_window(config.window.title.clone(), config.window.width, config.window.height);
     if config.renderer != "flash" && config.renderer != "forge" {
@@ -395,6 +396,7 @@ pub(crate) fn run(
                     .as_int() as i64,
             )
             .with_env(config.env.clone())
+            .with_app_id(clean_name.clone())
             .with_self_test(self_test);
         emitter.emit(&output_dir)?;
         write_routes_dts(&cwd, &routes);
@@ -412,6 +414,7 @@ pub(crate) fn run(
                 let mut options = morpher::TranslateOptions {
                     type_mode,
                     env: config.env.clone(),
+                    app_id: clean_name.clone(),
                     ..Default::default()
                 };
                 let code = morpher::translate_fragment(ts_source, filename, options)

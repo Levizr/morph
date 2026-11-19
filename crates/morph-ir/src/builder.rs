@@ -21,6 +21,8 @@ pub struct IRBuilder {
     project_root: Option<PathBuf>,
     /// Build-time `import.meta.env` constants from `morph.config.json`.
     env: HashMap<String, String>,
+    /// Cleaned app name for file-backed platform APIs (`morphStorage`).
+    app_id: String,
 }
 
 impl IRBuilder {
@@ -33,6 +35,7 @@ impl IRBuilder {
             app_renderer: None,
             project_root: None,
             env: HashMap::new(),
+            app_id: "app".to_string(),
         }
     }
 
@@ -41,6 +44,14 @@ impl IRBuilder {
     #[must_use]
     pub fn with_env(mut self, env: HashMap<String, String>) -> Self {
         self.env = env;
+        self
+    }
+
+    /// Per-app identity for file-backed platform APIs (`morphStorage`).
+    /// Cleaned from `name` in `morph.config.json`; defaults to `"app"`.
+    #[must_use]
+    pub fn with_app_id(mut self, app_id: String) -> Self {
+        self.app_id = app_id;
         self
     }
 
@@ -463,6 +474,7 @@ impl IRBuilder {
             indent,
             hoist_program_vars,
             env: self.env.clone(),
+            app_id: self.app_id.clone(),
             ..Default::default()
         };
         let rebased = rewrite_event_emits(source, events);
@@ -494,6 +506,7 @@ impl IRBuilder {
             namespace_aliases: namespace_aliases.clone(),
             classes: classes.clone(),
             env: self.env.clone(),
+            app_id: self.app_id.clone(),
             ..Default::default()
         };
         let rebased = rewrite_event_emits(source, events);
@@ -1099,6 +1112,7 @@ impl IRBuilder {
             classes: frame.classes.clone(),
             indent: 0,
             env: self.env.clone(),
+            app_id: self.app_id.clone(),
             ..Default::default()
         };
         let rebased = rewrite_event_emits(&init_src, &frame.events);

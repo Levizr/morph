@@ -129,6 +129,8 @@ pub struct Ctx {
     pub current_return_type: Option<String>,
     /// Build-time `import.meta.env` constants (`morph.config.json` keys).
     pub env: HashMap<String, String>,
+    /// Per-app identity for file-backed platform APIs (`morphStorage`).
+    pub app_id: String,
 }
 
 impl Default for Ctx {
@@ -173,6 +175,7 @@ impl Default for Ctx {
             current_fn: None,
             current_return_type: None,
             env: HashMap::new(),
+            app_id: "app".to_string(),
         }
     }
 }
@@ -221,6 +224,7 @@ impl Ctx {
             current_fn: self.current_fn.clone(),
             current_return_type: self.current_return_type.clone(),
             env: self.env.clone(),
+            app_id: self.app_id.clone(),
             ..Default::default()
         };
         // Preserve indent_level correctly: sub indent = parent+1

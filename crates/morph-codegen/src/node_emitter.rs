@@ -16,6 +16,8 @@ thread_local! {
     static SNIPPET_INCLUDES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Build-time `import.meta.env` constants for JSX/handler snippets.
     static SNIPPET_ENV: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// Per-app identity for `morphStorage` lowering in JSX/handler snippets.
+    static SNIPPET_APP_ID: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Install the app's build-time env for subsequent snippet translations.
@@ -32,6 +34,22 @@ pub(crate) fn set_snippet_env(env: &std::collections::HashMap<String, String>) {
 
 fn snippet_env() -> std::collections::HashMap<String, String> {
     SNIPPET_ENV.with(|slot| slot.borrow().iter().cloned().collect())
+}
+
+/// Install the app identity used by `morphStorage` in snippets.
+pub(crate) fn set_snippet_app_id(app_id: &str) {
+    SNIPPET_APP_ID.with(|slot| *slot.borrow_mut() = app_id.to_string());
+}
+
+fn snippet_app_id() -> String {
+    SNIPPET_APP_ID.with(|slot| {
+        let app_id = slot.borrow();
+        if app_id.is_empty() {
+            "app".to_string()
+        } else {
+            app_id.clone()
+        }
+    })
 }
 
 /// Start a fresh snippet-include collection for one emitted translation unit.
@@ -132,6 +150,7 @@ fn translate_handler_target(
         ),
         namespace_aliases: namespace_aliases.clone(),
         env: snippet_env(),
+        app_id: snippet_app_id(),
         ..Default::default()
     };
     translate_snippet(body, "snippet.ts", options)
@@ -201,6 +220,7 @@ fn translate_text_expr<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
         classes,
         namespace_aliases: namespace_aliases.clone(),
         env: snippet_env(),
+        app_id: snippet_app_id(),
         ..Default::default()
     };
     if let Some(out) = translate_snippet(js, "snippet.ts", options) {

@@ -41,6 +41,8 @@ pub struct CppEmitter<'a> {
     self_test: bool,
     /// Build-time `import.meta.env` constants for JSX/handler snippets.
     env: std::collections::HashMap<String, String>,
+    /// Cleaned app name for file-backed platform APIs (`morphStorage`).
+    app_id: String,
 }
 
 impl<'a> CppEmitter<'a> {
@@ -54,6 +56,7 @@ impl<'a> CppEmitter<'a> {
             app_ownership: (String::new(), false, 0),
             self_test: false,
             env: std::collections::HashMap::new(),
+            app_id: "app".to_string(),
         }
     }
 
@@ -61,6 +64,13 @@ impl<'a> CppEmitter<'a> {
     /// Chained before `emit`.
     pub fn with_env(mut self, env: std::collections::HashMap<String, String>) -> Self {
         self.env = env;
+        self
+    }
+
+    /// Per-app identity for file-backed platform APIs (`morphStorage`).
+    /// Chained before `emit`.
+    pub fn with_app_id(mut self, app_id: String) -> Self {
+        self.app_id = app_id;
         self
     }
 
@@ -111,6 +121,7 @@ impl<'a> CppEmitter<'a> {
         // the runtime headers their snippets need for the include block.
         node_emitter::reset_snippet_includes();
         node_emitter::set_snippet_env(&self.env);
+        node_emitter::set_snippet_app_id(&self.app_id);
 
         let mut fs = FeatureSet::new();
         fs.scan(self.windows);

@@ -121,6 +121,7 @@ fn preflight(cwd: &Path, entry_path: &Path, graph: &morph_parser::ModuleGraph) -
         .with_type_mode(type_mode)
         .with_project_root(cwd.to_path_buf())
         .with_env(config.env.clone())
+        .with_app_id(morph_config::clean_app_name(&config.name))
         .with_app_renderer(config.renderer.clone())
         .with_app_window(config.window.title.clone(), config.window.width, config.window.height);
     builder.build_with_graph(graph, &css_rules, &css_keyframes)?;

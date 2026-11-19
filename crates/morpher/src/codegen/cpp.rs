@@ -3805,6 +3805,19 @@ impl<'a> CppTranslator<'a> {
                     {
                         return Some("JsNumber".to_string());
                     }
+                    // `morphStorage` methods keep their JS result shapes.
+                    if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "morphStorage")
+                        && self.builtin_name_unshadowed("morphStorage")
+                    {
+                        match member.property.name.as_str() {
+                            "getItem" | "key" | "removeItem" | "clear" => {
+                                return Some("JsValue".to_string());
+                            }
+                            "setItem" => return Some("bool".to_string()),
+                            "length" => return Some("double".to_string()),
+                            _ => {}
+                        }
+                    }
                     // General Array.prototype methods keep their runtime
                     // result shapes so chained calls pick the right lowering.
                     if JS_ARRAY_METHODS.contains(&member.property.name.as_str())
@@ -9273,6 +9286,28 @@ impl<'a> CppTranslator<'a> {
         }
     }
 
+    /// String methods implemented directly on `JsValue` with JS string
+    /// semantics. `JsValue` also has array overloads for `indexOf` /
+    /// `lastIndexOf`, which are deliberately excluded: calling them on a
+    /// string-valued `JsValue` would silently use array semantics.
+    fn js_value_direct_string_method(method: &str) -> bool {
+        matches!(
+            method,
+            "toUpperCase"
+                | "toLowerCase"
+                | "trim"
+                | "charAt"
+                | "substring"
+                | "slice"
+                | "replace"
+                | "startsWith"
+                | "endsWith"
+                | "includes"
+                | "split"
+                | "toString"
+        )
+    }
+
     /// Decide whether a string-method call should use morph::strutil:: helpers (native)
     /// Returns Some(true) = use helper, Some(false) = use direct Js call, None = not applicable
     fn str_helper_decision(&self, recv: &Expression<'a>) -> Option<bool> {
@@ -9976,6 +10011,53 @@ impl<'a> CppTranslator<'a> {
                 let arg =
                     fixed.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
                 Some(format!("morph::json_stringify(JsValue({arg}))"))
+            }
+            ("morphStorage", "getItem" | "setItem" | "removeItem" | "clear" | "key" | "length") => {
+                if spread_count > 0 || !self.builtin_name_unshadowed("morphStorage") {
+                    return None;
+                }
+                self.ctx.needed.insert("\"../../runtime/cpp/core/storage.h\"".to_string());
+                self.ctx.need("JsValue");
+                let app = cpp_string_literal(&self.ctx.app_id);
+                match method {
+                    "getItem" => {
+                        let key = fixed
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                        Some(format!("morph::storage::get_item({app}, JsValue({key}))"))
+                    }
+                    "setItem" => {
+                        let key = fixed
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                        let value = fixed
+                            .get(1)
+                            .cloned()
+                            .unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                        Some(format!(
+                            "morph::storage::set_item({app}, JsValue({key}), JsValue({value}))"
+                        ))
+                    }
+                    "removeItem" => {
+                        let key = fixed
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                        Some(format!("morph::storage::remove_item({app}, JsValue({key}))"))
+                    }
+                    "clear" => Some(format!("morph::storage::clear({app})")),
+                    "key" => {
+                        let index = fixed
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                        Some(format!("morph::storage::key_at({app}, JsValue({index}))"))
+                    }
+                    "length" => Some(format!("morph::storage::length({app})")),
+                    _ => None,
+                }
             }
             ("Number", "isFinite") => Some(self.emit_js_unary("morph::js_is_finite", call)),
             ("Number", "isNaN") => Some(self.emit_js_unary("morph::js_is_nan", call)),
@@ -10856,7 +10938,23 @@ impl<'a> CppTranslator<'a> {
                             false,
                         );
                     }
-                    // use_helper == false -> fall through to direct Js call below
+                    // `use_helper == false` means the receiver is a JS runtime
+                    // value. `JsValue`/`JsLateValue` carry their own string
+                    // methods, so call them directly instead of falling
+                    // through to the generic member-call path, which passes
+                    // the receiver as a `this` argument for object methods.
+                    if !use_helper
+                        && Self::js_value_direct_string_method(method)
+                        && matches!(
+                            self.infer_type_from_init(&m.object).as_deref(),
+                            Some("JsValue" | "JsLateValue")
+                        )
+                    {
+                        let obj_expr = self.emit_expression(&m.object);
+                        let args: Vec<String> =
+                            call.arguments.iter().map(|a| self.emit_argument(a)).collect();
+                        return format!("{}.{}({})", obj_expr, method, args.join(", "));
+                    }
                 }
             }
         }
@@ -13243,6 +13341,8 @@ mod tests {
         assert!(!out.contains("std::get<JsNumber>(n.inner)"), "{out}");
         assert!(!out.contains("std::get<JsNumber>(s.inner)"), "{out}");
         assert!(out.contains("morph::js_late_add(s, JsString(\"!\"))"), "{out}");
+        assert!(out.contains("s.toUpperCase()"), "{out}");
+        assert!(!out.contains("s.toUpperCase(s)"), "{out}");
         assert!(out.contains("morph::js_late_sub(z, 2)"), "{out}");
         assert!(out.contains("obj[\"name\"]"), "{out}");
     }

@@ -129,6 +129,10 @@ pub struct TranslateOptions {
     /// Known keys lower to their configured string; unknown keys lower to
     /// `undefined` (matching Vite's behavior).
     pub env: HashMap<String, String>,
+    /// Per-app identity for file-backed platform APIs (`morphStorage`).
+    /// Cleaned from `name` in `morph.config.json`; `"app"` outside a
+    /// project build.
+    pub app_id: String,
 }
 
 impl Default for TranslateOptions {
@@ -144,6 +148,7 @@ impl Default for TranslateOptions {
             omit_param_defaults: false,
             hoist_program_vars: true,
             env: HashMap::new(),
+            app_id: "app".to_string(),
         }
     }
 }

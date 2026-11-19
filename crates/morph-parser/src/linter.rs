@@ -58,6 +58,7 @@ const NATIVE_GLOBALS: &[&str] = &[
     "Map",
     "Set",
     "arguments",
+    "morphStorage",
 ];
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
@@ -10321,6 +10322,249 @@ fn check_js_globals(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
     out
 }
 
+/// Supported `morphStorage` methods and their exact argument counts.
+fn storage_method_arity(method: &str) -> Option<usize> {
+    match method {
+        "getItem" | "removeItem" | "key" => Some(1),
+        "setItem" => Some(2),
+        "clear" | "length" => Some(0),
+        _ => None,
+    }
+}
+
+struct StorageUsageVisitor<'s> {
+    roots: &'s HashSet<u32>,
+    consumed: HashSet<u32>,
+    out: Vec<(u32, String, String, &'static str)>,
+}
+
+impl StorageUsageVisitor<'_> {
+    fn storage_root(&self, expr: &Expression<'_>) -> Option<u32> {
+        if let Expression::Identifier(id) = expr {
+            if id.name.as_str() == "morphStorage" && self.roots.contains(&id.span.start) {
+                return Some(id.span.start);
+            }
+        }
+        None
+    }
+
+    fn reject(
+        &mut self,
+        span: Span,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+        code: &'static str,
+    ) {
+        self.out.push((span.start, message.into(), hint.into(), code));
+    }
+
+    fn validate_call(&mut self, member: &StaticMemberExpression<'_>, call: &CallExpression<'_>) {
+        let Some(root) = self.storage_root(&member.object) else {
+            return;
+        };
+        self.consumed.insert(root);
+        let method = member.property.name.as_str();
+        let Some(expected) = storage_method_arity(method) else {
+            self.reject(
+                member.span,
+                format!("`morphStorage.{method}` is not supported"),
+                "Use getItem, setItem, removeItem, clear, key, or length()",
+                "mx-js-member",
+            );
+            return;
+        };
+        if call.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_))) {
+            self.reject(
+                call.span,
+                format!("`morphStorage.{method}(...)` does not accept spread arguments"),
+                "Pass the arguments explicitly",
+                "mx-js-syntax",
+            );
+            return;
+        }
+        if call.arguments.len() != expected {
+            let plural = if expected == 1 { "argument" } else { "arguments" };
+            self.reject(
+                call.span,
+                format!("`morphStorage.{method}()` takes exactly {expected} {plural}"),
+                format!("Pass exactly {expected} {plural}"),
+                "mx-js-syntax",
+            );
+        }
+    }
+}
+
+impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
+    fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(m) = &e.callee {
+            if self.storage_root(&m.object).is_some() {
+                self.validate_call(m, e);
+                for arg in &e.arguments {
+                    self.visit_argument(arg);
+                }
+                return;
+            }
+        }
+        if let Expression::ComputedMemberExpression(m) = &e.callee {
+            if let Some(root) = self.storage_root(&m.object) {
+                self.consumed.insert(root);
+                self.reject(
+                    m.span,
+                    "`morphStorage` does not support bracket access",
+                    "Call the method directly: `morphStorage.getItem(key)`",
+                    "mx-js-member",
+                );
+                self.visit_expression(&m.expression);
+                for arg in &e.arguments {
+                    self.visit_argument(arg);
+                }
+                return;
+            }
+        }
+        // Calling the result of a storage method is not representable: a
+        // string/null is not a function.
+        if let Expression::CallExpression(inner) = &e.callee {
+            if let Expression::StaticMemberExpression(m) = &inner.callee {
+                if self.storage_root(&m.object).is_some() {
+                    self.reject(
+                        e.span,
+                        "the result of `morphStorage` is not callable",
+                        "Read or pass the stored string instead",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, e);
+    }
+
+    fn visit_static_member_expression(&mut self, e: &StaticMemberExpression<'a>) {
+        if let Some(root) = self.storage_root(&e.object) {
+            self.consumed.insert(root);
+            let prop = e.property.name.as_str();
+            let message = if prop == "length" {
+                "`morphStorage.length` is a method, not a property".to_string()
+            } else if storage_method_arity(prop).is_some() {
+                format!("`morphStorage.{prop}` cannot be used as a value")
+            } else {
+                format!("`morphStorage.{prop}` is not supported")
+            };
+            let hint = if prop == "length" {
+                "Call it: `morphStorage.length()`"
+            } else if storage_method_arity(prop).is_some() {
+                "Call the method directly"
+            } else {
+                "Use getItem, setItem, removeItem, clear, key, or length()"
+            };
+            self.reject(e.span, message, hint, "mx-js-member");
+            return;
+        }
+        oxc_ast_visit::walk::walk_static_member_expression(self, e);
+    }
+
+    fn visit_computed_member_expression(&mut self, e: &ComputedMemberExpression<'a>) {
+        if let Some(root) = self.storage_root(&e.object) {
+            self.consumed.insert(root);
+            self.reject(
+                e.span,
+                "`morphStorage` does not support bracket access",
+                "Call the method directly: `morphStorage.getItem(key)`",
+                "mx-js-member",
+            );
+            self.visit_expression(&e.expression);
+            return;
+        }
+        oxc_ast_visit::walk::walk_computed_member_expression(self, e);
+    }
+
+    fn visit_new_expression(&mut self, e: &NewExpression<'a>) {
+        if let Some(root) = self.storage_root(&e.callee) {
+            self.consumed.insert(root);
+            self.reject(
+                e.span,
+                "`morphStorage` is not a constructor",
+                "Call one of its methods instead",
+                "mx-js-member",
+            );
+            for arg in &e.arguments {
+                self.visit_argument(arg);
+            }
+            return;
+        }
+        if let Expression::CallExpression(inner) = &e.callee {
+            if let Expression::StaticMemberExpression(m) = &inner.callee {
+                if self.storage_root(&m.object).is_some() {
+                    self.reject(
+                        e.span,
+                        "the result of `morphStorage` is not a constructor",
+                        "Call one of its methods directly",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_new_expression(self, e);
+    }
+}
+
+/// `morphStorage` surface gates: a namespace, not a value. Only direct
+/// calls to `getItem`/`setItem`/`removeItem`/`clear`/`key`/`length` lower;
+/// property syntax, bracket access, unknown members, wrong arity, and
+/// spreads are rejected here so the C++ compiler never sees them.
+fn check_storage_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+    let mut roots = HashSet::new();
+    for (atom, refs) in scoping.root_unresolved_references() {
+        if atom != "morphStorage" {
+            continue;
+        }
+        for ref_id in refs {
+            let node_id = scoping.get_reference(*ref_id).node_id();
+            roots.insert(semantic.nodes().get_node(node_id).span().start);
+        }
+    }
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let skip = collect_skip_spans(program);
+    let mut visitor =
+        StorageUsageVisitor { roots: &roots, consumed: HashSet::new(), out: Vec::new() };
+    visitor.visit_program(program);
+    for start in roots.difference(&visitor.consumed) {
+        if skip.intrinsics.contains(start) || skip.tags.contains(start) {
+            continue;
+        }
+        if skip.type_ranges.iter().any(|(s, e)| *start >= *s && *start < *e) {
+            continue;
+        }
+        visitor.out.push((
+            *start,
+            "`morphStorage` is not a value".to_string(),
+            "Call one of its methods: getItem, setItem, removeItem, clear, key, or length()"
+                .to_string(),
+            "mx-js-member",
+        ));
+    }
+    visitor.out.sort_by_key(|(start, ..)| *start);
+    visitor
+        .out
+        .into_iter()
+        .map(|(start, message, hint, code)| {
+            let (line, col) = offset_to_line_col_fast(offsets, start);
+            LintError {
+                severity: "error".into(),
+                code: code.into(),
+                message,
+                suggestion: Some(hint),
+                file_path: file_path.into(),
+                line,
+                col,
+            }
+        })
+        .collect()
+}
+
 fn build_line_offsets(source: &str) -> Vec<usize> {
     let mut offsets = vec![0];
     for (i, ch) in source.char_indices() {
@@ -10421,6 +10665,8 @@ pub fn check_with_imports_and_enums(
         errors.extend(check_js_members(&ret.program, file_path, &offsets));
         // Browser-only globals, detected from scope references.
         errors.extend(check_js_globals(&ret.program, file_path, &offsets));
+        // `morphStorage` surface: method-only calls with exact arity.
+        errors.extend(check_storage_usage(&ret.program, file_path, &offsets));
         // Unemittable operators (`delete`, `>>>`, unsupported `typeof`/
         // `instanceof` shapes).
         errors.extend(check_js_operators(

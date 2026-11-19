@@ -146,6 +146,12 @@ EXPECTED_REJECTIONS = {
     "arguments_super": {"mx-js-syntax"},
     "arguments_unboxable": {"mx-js-syntax"},
     "some_every": {"mx-js-method"},
+    "storage_member": {"mx-js-member"},
+    "storage_property": {"mx-js-member"},
+    "storage_bracket": {"mx-js-member"},
+    "storage_arity": {"mx-js-syntax"},
+    "storage_spread": {"mx-js-syntax"},
+    "storage_value": {"mx-js-member"},
 }
 
 
@@ -2254,6 +2260,84 @@ module_case(
             """
         ),
     },
+)
+
+
+case(
+    "storage_api",
+    """
+    function probe() {
+      morphStorage.clear()
+      const ok = morphStorage.setItem("k", "v")
+      const value = morphStorage.getItem("k")
+      const first = morphStorage.key(0)
+      const size = morphStorage.length()
+      morphStorage.removeItem("k")
+      return String(ok) + String(value) + String(first) + String(size)
+    }
+    export default function App() {
+      const save = () => {
+        morphStorage.setItem("clicked", "yes")
+        console.log(morphStorage.getItem("clicked"))
+      }
+      return (<body><text>{probe()} {morphStorage.length()}</text><button onClick={save}>save</button></body>)
+    }
+    """,
+)
+case(
+    "storage_member",
+    """
+    export default function App() {
+      const value = morphStorage.getItemX("alpha")
+      return (<body><text>{value}</text></body>)
+    }
+    """,
+)
+case(
+    "storage_property",
+    """
+    export default function App() {
+      const size = morphStorage.length
+      return (<body><text>{size}</text></body>)
+    }
+    """,
+)
+case(
+    "storage_bracket",
+    """
+    export default function App() {
+      const value = morphStorage["getItem"]("alpha")
+      return (<body><text>{value}</text></body>)
+    }
+    """,
+)
+case(
+    "storage_arity",
+    """
+    export default function App() {
+      const value = morphStorage.getItem()
+      return (<body><text>{value}</text></body>)
+    }
+    """,
+)
+case(
+    "storage_spread",
+    """
+    export default function App() {
+      const args = ["alpha", "one"]
+      const ok = morphStorage.setItem(...args)
+      return (<body><text>{ok}</text></body>)
+    }
+    """,
+)
+case(
+    "storage_value",
+    """
+    export default function App() {
+      const store = morphStorage
+      return (<body><text>{store}</text></body>)
+    }
+    """,
 )
 
 

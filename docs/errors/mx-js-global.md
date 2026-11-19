@@ -25,7 +25,7 @@ natively, and anything else drops to C++.
 
 Supported native globals (usable without import): `console`, `fetch`,
 `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `Promise`,
-`Error`, `undefined`, `NaN`, `Infinity`.
+`Error`, `morphStorage`, `undefined`, `NaN`, `Infinity`.
 
 ## Example that triggers it
 
@@ -52,7 +52,7 @@ export default function App() {
 | Instead of | Use |
 |---|---|
 | `document` / `window` queries | Morph layout, state, and refs |
-| `localStorage` / `sessionStorage` | `morphShared` (+ native file I/O via `.cpp` for persistence); `morphStorage` is planned for Part 6A |
+| `localStorage` / `sessionStorage` | [`morphStorage`](../api/morphStorage.md) for synchronous per-app persistence; `morphShared` for in-memory state |
 | `alert` / `prompt` / `confirm` | a Morph dialog component with `morphState` |
 | `requestAnimationFrame` | CSS animations/transitions or `morphEffect` + timers |
 | `location` / `history` | Morph windows and routing |
@@ -74,6 +74,16 @@ export default function App() {
 }
 ```
 
+```tsx
+// ✅ morphStorage when the value must survive app restarts
+export default function App() {
+  const save = () => {
+    morphStorage.setItem("draft", "hello");
+  };
+  return <button onClick={save}>Save</button>;
+}
+```
+
 Steps:
 
 1. Find the flagged global and pick its native replacement from the table.
@@ -90,6 +100,8 @@ Do not disable this rule. These globals cannot exist in the binary.
 
 - [API Naming: Name Follows Behavior](../api/naming.md) — when Morph reuses a
   browser name and when it uses a distinct one
+- [`morphStorage`](../api/morphStorage.md) — the native replacement for
+  `localStorage` persistence
 - [mx-js-member](mx-js-member.md) / [mx-js-method](mx-js-method.md) — unsupported
   members and methods
 - [mx-undefined](mx-undefined.md) — names that are simply unknown

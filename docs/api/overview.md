@@ -1,6 +1,6 @@
 # Morph API Reference
 
-This section documents all core Morph APIs available from the `'morph'` package. API names follow [Name Follows Behavior](naming.md): a borrowed browser or framework name is used only when the contract is identical.
+This section documents all core Morph APIs. Most are imported from the `'morph'` package; `morphStorage` is a native global. API names follow [Name Follows Behavior](naming.md): a borrowed browser or framework name is used only when the contract is identical.
 
 ## Core APIs
 
@@ -10,16 +10,19 @@ This section documents all core Morph APIs available from the `'morph'` package.
 | [`morphShared`](morphShared.md) | Per-window shared module-scoped state | Module scope (top level) |
 | [`morphEvent`](morphEvent.md) | App-global fire-and-forget event channels (cross-window bus) | Module scope (top level) |
 | [`morphEffect`](morphEffect.md) | Side effects with cleanup | Inside component function |
+| [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (native global) |
 | [`Window` / `useWindow`](windows.md) | Runtime windows: open, control, navigate | Component body / event handlers (handles are WID ids) |
 
 ## Importing
 
-All APIs are imported from the `'morph'` package:
+These APIs are imported from the `'morph'` package:
 
 ```tsx
 import { morphState, morphShared, morphEvent, morphEffect } from 'morph'
 import { Window, useWindow } from 'morph'
 ```
+
+`morphStorage` is a native global, not an import: use it directly (for example `morphStorage.getItem("theme")`). `localStorage` remains rejected because its property, event, and origin contract differs; see [`morphStorage`](morphStorage.md).
 
 ## Scope Rules (Enforced by Linter)
 

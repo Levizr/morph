@@ -99,6 +99,7 @@ run_pass pass-namespace-import
 run_pass pass-tagged-template
 run_pass pass-arguments
 run_pass pass-js-5g
+run_pass pass-js-6a
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -264,6 +265,12 @@ run_fail fail-promise-non-array mx-js-syntax
 run_fail fail-promise-arrow-return mx-js-syntax
 run_fail fail-promise-return-empty mx-js-syntax
 run_fail fail-lint-severity mx-key-misuse
+run_fail fail-storage-member mx-js-member
+run_fail fail-storage-property mx-js-member
+run_fail fail-storage-bracket mx-js-member
+run_fail fail-storage-arity mx-js-syntax
+run_fail fail-storage-spread mx-js-syntax
+run_fail fail-storage-value mx-js-member
 
 echo "[conformance] $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

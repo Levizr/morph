@@ -1,0 +1,89 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-js-6a", width: 800, height: 600 }
+
+// Part 6A: `morphStorage` is a synchronous, per-app, string-only store.
+// The module initializer runs before `--morph-self-test`, so a headless run
+// exercises every method and a second run proves the file survived exit.
+
+function report(name: string, ok: boolean) {
+  console.log("storage-check", name, ok)
+}
+
+function run() {
+  // Persistence probe: run 1 prints 1, run 2 prints 2. The counter is
+  // written back after the final clear so the assertions start empty.
+  const previous = morphStorage.getItem("runs")
+  const runs = previous === null ? 0 : parseInt(previous, 10)
+  console.log("storage-runs", runs + 1)
+
+  // Start each assertion pass from a clean slate (the probe is done).
+  morphStorage.clear()
+  report("empty-length", morphStorage.length() === 0)
+  report("missing-null", morphStorage.getItem("missing") === null)
+
+  report("set-returns-true", morphStorage.setItem("alpha", "one") === true)
+  report("get-string", morphStorage.getItem("alpha") === "one")
+  report("length-one", morphStorage.length() === 1)
+  report("key-zero", morphStorage.key(0) === "alpha")
+  report("key-oob-null", morphStorage.key(1) === null)
+  report("key-negative-null", morphStorage.key(-1) === null)
+
+  report("overwrite", morphStorage.setItem("alpha", "two") === true)
+  report("overwrite-get", morphStorage.getItem("alpha") === "two")
+  report("overwrite-length", morphStorage.length() === 1)
+
+  // String() coercion on both arguments, matching the documented contract.
+  report("coerce-set", morphStorage.setItem(7, 42) === true)
+  report("coerce-get", morphStorage.getItem("7") === "42")
+  report("coerce-length", morphStorage.length() === 2)
+  report("key-insertion-order", morphStorage.key(1) === "7")
+
+  // Values keep whitespace and newlines; keys keep spaces.
+  report("newline-set", morphStorage.setItem("key with space", "line1\nline2 3") === true)
+  report("newline-get", morphStorage.getItem("key with space") === "line1\nline2 3")
+  report("empty-set", morphStorage.setItem("", "") === true)
+  report("empty-get", morphStorage.getItem("") === "")
+
+  report("remove-undefined", morphStorage.removeItem("alpha") === undefined)
+  report("remove-get-null", morphStorage.getItem("alpha") === null)
+  report("remove-length", morphStorage.length() === 3)
+
+  // 1 MiB cap: a value that fits round-trips; one that would exceed the
+  // cap is refused and leaves the store unchanged.
+  const large = "x".repeat(1024 * 1024 - 64)
+  report("large-set", morphStorage.setItem("large", large) === true)
+  report("large-get", morphStorage.getItem("large") === large)
+  morphStorage.removeItem("large")
+  report("large-removed", morphStorage.getItem("large") === null)
+  const over = "x".repeat(1024 * 1024)
+  report("cap-refused", morphStorage.setItem("over", over) === false)
+  report("cap-absent", morphStorage.getItem("over") === null)
+  report("cap-length", morphStorage.length() === 3)
+
+  morphStorage.clear()
+  report("clear-length", morphStorage.length() === 0)
+  report("clear-get-null", morphStorage.getItem("key with space") === null)
+  report("clear-key-null", morphStorage.key(0) === null)
+
+  // Written last: proves the file survives process exit without polluting
+  // the assertion pass above.
+  morphStorage.setItem("runs", String(runs + 1))
+}
+
+run()
+
+export default function App() {
+  const [saved, setSaved] = morphState(0)
+  const save = () => {
+    morphStorage.setItem("clicked", String(saved))
+    console.log("storage-handler", morphStorage.getItem("clicked"))
+    setSaved(saved + 1)
+  }
+  return (
+    <body>
+      <text>stored {morphStorage.length()}</text>
+      <button onClick={save}>save</button>
+    </body>
+  )
+}

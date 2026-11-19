@@ -112,7 +112,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5E** | Function values in object literals | 0 | closure storage | ✅ Shipped: `{ f: () => 1 }` stores a callable carrier; captures, arguments, method `this`, `typeof`, identity, spread/computed keys, and direct/extracted calls lower; async/rest/generic/untyped-reference shapes rejected |
 | **5F** | Tagged templates and `arguments` | 0 | expression emitter | ✅ Shipped: tags evaluate before strings/substitutions; cooked + `.raw` segments; rest/fixed tags; `arguments` packs call values in rest functions/constructors and is captured by arrows |
 | **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | ✅ Shipped: `void`, `>>>`/`>>>=`, `delete` on plain objects, and `import.meta.env` constants from `morph.config.json` |
-| **6A** | Persistent storage | 0 | platform API | File-backed `morphStorage`; the `localStorage` name is not reused because the contract differs (Name Follows Behavior) |
+| **6A** | Persistent storage | 0 | platform API | ✅ Shipped: `morphStorage` is a method-only, per-app, file-backed string store with atomic writes, a 1 MiB cap, and corrupt-file recovery; the `localStorage` name is not reused because the contract differs (Name Follows Behavior) |
 | **6B** | Clipboard | 0 | platform API | Read/write text through a documented API |
 | **6C** | `requestAnimationFrame` | 0 | platform API | Next-frame coroutine |
 | **6D** | Native dialogs | 0 | platform API | Open/save/message dialogs |
@@ -121,7 +121,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **6G** | Component children | 0 | JSX contract | Either supported or kept as an explicit v1 rejection with docs |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
-Parts 0–4 plus 6A–6D are the current app-logic path and block the three reference apps. Part 5 and the remaining Part 6 items are compatibility and platform breadth; they do not block the reference apps unless a specific app needs them. Part 7 is continuous.
+Parts 0–5 and 6A are shipped. Parts 6B–6D are the remaining app-logic path and block the three reference apps. 6E onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
 
 ## Part 0 — Contract integrity
 
@@ -515,7 +515,11 @@ Declared `string[]`/`Array<string>` values (parameters, rest parameters, `.raw` 
 
 ### 6A — Persistent storage
 
-File-backed key-value storage behind a Morph-native API. A `localStorage` alias is allowed only if its synchronous semantics and string-only values are honest.
+Shipped as `morphStorage`, a native global. The surface is method-only and string-only: `getItem` (`string | null`), `setItem` (`boolean`), `removeItem`, `clear`, `key(index)` (`string | null`), and `length()`. Keys and values coerce with JavaScript `String()`. `localStorage` remains an `mx-js-global` rejection because property syntax, bracket access, the `storage` event, origin scope, and quota exceptions are part of its contract.
+
+Each app gets one file (`$MORPH_STORAGE_DIR/<app>/storage.dat` in tests, otherwise the platform data directory). Writes are atomic and roll back on failure; a missing file is empty, and a corrupt file degrades to empty instead of aborting. The store is capped at 1 MiB of key + value bytes, and `setItem` returns `false` on cap or write failure rather than throwing. Unsupported members, property/bracket syntax, wrong arity, spreads, constructors, and bare-value use are rejected by `morph check` (`mx-js-member` / `mx-js-syntax`).
+
+**Exit:** ✅ `tests/runtime/conformance/pass-js-6a` covers every method, coercion, insertion order, whitespace/newline values, the cap boundary, and includes a two-run persistence probe (the second headless run prints `storage-runs 2`). `fail-storage-*` (6 fixtures) cover rejected members, property syntax, bracket access, arity, spreads, and bare values. `tests/runtime/check-storage.sh` exercises empty/missing files, reload, corrupt-file recovery, cap refusal, save-failure rollback, and binary-safe values with and without exceptions. `check-parity.py` builds `storage_api` and expects the six rejection cases.
 
 ### 6B — Clipboard
 
@@ -668,8 +672,9 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 5D — Namespace imports | ✅ Shipped |
 | Part 5E — Function values in object literals | ✅ Shipped; callable carriers preserve captures, arguments, method `this`, identity, and `typeof` |
 | Part 5F — Tagged templates and `arguments` | ✅ Shipped; tags evaluate before strings/substitutions, cooked/raw segments, rest/fixed tags, and `arguments` packed from rest calls |
-| Part 5G — Lower-priority operators and build-time constants | 🚧 Committed — remaining JS-only gaps are in scope for implementation |
-| Parts 6A–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
+| Part 5G — Lower-priority operators and build-time constants | ✅ Shipped |
+| Part 6A — Persistent storage (`morphStorage`) | ✅ Shipped; method-only, per-app file, atomic writes, 1 MiB cap |
+| Parts 6B–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page

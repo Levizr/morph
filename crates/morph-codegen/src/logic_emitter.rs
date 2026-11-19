@@ -108,6 +108,7 @@ struct AmbientMaps {
     vars: HashMap<String, String>,
     types: HashMap<String, String>,
     env: HashMap<String, String>,
+    app_id: String,
 }
 
 fn shared_static(accessor: &str) -> String {
@@ -179,7 +180,7 @@ fn emit_shared_entries(lines: &mut Vec<String>, decls: Vec<(String, String)>) {
     }
 }
 
-fn ambient_maps(windows: &[IRWindow], env: &HashMap<String, String>) -> AmbientMaps {
+fn ambient_maps(windows: &[IRWindow], env: &HashMap<String, String>, app_id: &str) -> AmbientMaps {
     let mut vars = HashMap::new();
     let mut types = HashMap::new();
     for w in windows {
@@ -254,7 +255,7 @@ fn ambient_maps(windows: &[IRWindow], env: &HashMap<String, String>) -> AmbientM
             }
         }
     }
-    AmbientMaps { vars, types, env: env.clone() }
+    AmbientMaps { vars, types, env: env.clone(), app_id: app_id.to_string() }
 }
 
 pub(crate) fn infer_state_type(init: &str) -> Option<String> {
@@ -297,6 +298,7 @@ fn translate_expr_with_classes(
     options.classes.clone_from(classes);
     options.namespace_aliases.clone_from(namespace_aliases);
     options.env.clone_from(&maps.env);
+    options.app_id.clone_from(&maps.app_id);
     if let Some(out) = translate_snippet(js, "snippet.ts", options) {
         let body = out.body.trim().trim_end_matches(';').trim().to_string();
         if !body.is_empty() {
@@ -374,6 +376,7 @@ fn translate_handler(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         env: maps.env.clone(),
+        app_id: maps.app_id.clone(),
     };
     let cpp = translate_expr_with_classes(
         &body,
@@ -1815,9 +1818,18 @@ pub fn emit_logic(windows: &[IRWindow]) -> LogicOutput {
 
 /// [`emit_logic`] with build-time `import.meta.env` constants.
 pub fn emit_logic_with_env(windows: &[IRWindow], env: &HashMap<String, String>) -> LogicOutput {
+    emit_logic_with_app(windows, env, "app")
+}
+
+/// [`emit_logic_with_env`] plus the app identity used by `morphStorage`.
+pub fn emit_logic_with_app(
+    windows: &[IRWindow],
+    env: &HashMap<String, String>,
+    app_id: &str,
+) -> LogicOutput {
     super::node_emitter::reset_snippet_includes();
     let mut lines = vec![LOGIC_PREHEADER.to_string()];
-    let maps = ambient_maps(windows, env);
+    let maps = ambient_maps(windows, env, app_id);
     // Bare getter names for effect-dep guarding (`count`, not `__st_count`).
     let state_getters: HashSet<String> = windows
         .iter()

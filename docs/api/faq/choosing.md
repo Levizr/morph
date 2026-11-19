@@ -1,6 +1,6 @@
 # Which API do I need?
 
-A decision guide for the four core APIs. Full references: [`morphState`](../morphState.md), [`morphShared`](../morphShared.md), [`morphEvent`](../morphEvent.md), [`morphEffect`](../morphEffect.md).
+A decision guide for the core state APIs. Full references: [`morphState`](../morphState.md), [`morphShared`](../morphShared.md), [`morphEvent`](../morphEvent.md), [`morphEffect`](../morphEffect.md), [`morphStorage`](../morphStorage.md).
 
 ## Start here
 
@@ -9,7 +9,8 @@ A decision guide for the four core APIs. Full references: [`morphState`](../morp
 | Does exactly one component instance need it? | `morphState` |
 | Do distant components in the **same window** need the same value? | `morphShared` |
 | Do distant components need to know something *happened* (including other windows)? | `morphEvent` |
-| Do I need to touch something outside Morph (DOM, timers, network, storage)? | `morphEffect` |
+| Must the value survive an app restart? | `morphStorage` |
+| Do I need to touch something outside Morph (DOM, timers, network)? | `morphEffect` |
 | Do two **windows** need the same value? | `morphShared` + `morphEvent` together (store holds it, event syncs it) |
 
 ## Common scenarios
@@ -20,7 +21,9 @@ A decision guide for the four core APIs. Full references: [`morphState`](../morp
 
 **"Show a toast", "refresh the list", "user logged out"** → `morphEvent`. Transient, no value to keep, subscribers react and move on. If any subscriber also needs the *data* (not just the nudge), pair the event with a `morphShared` write.
 
-**Document title, `localStorage` sync, timers, manual subscriptions** → `morphEffect`, reading whichever state it depends on.
+**Saved theme, draft text, last-seen tab** → `morphStorage`. Synchronous string reads/writes that survive restarts; keep the reactive copy in `morphState`/`morphShared` and write through to storage when it changes.
+
+**Document title, timers, manual subscriptions** → `morphEffect`, reading whichever state it depends on.
 
 ## Combinations that work well
 

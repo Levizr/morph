@@ -172,6 +172,7 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - `URL`/`URLSearchParams`: parse absolute URLs and relative references, read URL fields (`href`, `protocol`, `host`, `pathname`, `search`, `hash`, `origin`, …), and mutate `url.searchParams` with `append`/`set`/`delete`/`sort`. URL field assignment and unsupported members are rejected (see [Runtime Types](./types.md#url--urlsearchparams))
 - `Array.push` on both `JsArray` (`.push`) and `std::vector` (`.push_back`); multi-argument `push`, `unshift`, and `splice` accept spread elements. `.length` on vectors, arrays, and strings alike (`.size()` where native)
 - Console output: `console.log` / `console.warn` / `console.error` / `console.info` print natively (visible in the DevTools **Logs** tab)
+- `morphStorage`: synchronous per-app persistent string storage through `getItem`/`setItem`/`removeItem`/`clear`/`key`/`length()`. The API is method-only, writes are atomic, and the store is capped at 1 MiB. `localStorage` remains a rejected browser global (see [`morphStorage`](../api/morphStorage.md))
 - Destructuring declarations (including at the top of a component body) and callable/event payloads, including defaults (`{ a = 1 }`), rest elements (`{ ...rest }`, `[head, ...tail]`), and computed keys (`{ [key]: value }`). Defaults are lazy and apply only when the value is `undefined`; computed keys evaluate once.
 - Destructuring assignments and `for...of` binding patterns. The right-hand side is evaluated once, so `[a, b] = [b, a]` swaps correctly; defaults, rest, computed keys, nested patterns, and member targets (`[box.label] = ...`) all lower. `for...in` destructuring is rejected — bind the key with a plain name and destructure inside the loop body.
 - Per-iteration `let`/`const` bindings in `for`, `for...of`, and `for...in`. A closure created during the loop keeps that iteration's value (`for (let i = 0; i < 3; i++) { fns[i] = () => i }` records `0`, `1`, `2`), and closures sharing one iteration's scalar binding see each other's mutations. `continue` preserves the same per-iteration copy semantics. Class and container values keep their existing carriers.
@@ -255,7 +256,7 @@ IR pipeline.
 > plan (Parts 1C–5G) is committed to implementation. Browser DOM and
 > browser globals (`document`, `window`, `location`, `history`,
 > `navigator`, event constructors) remain out of scope; use Morph's native
-> equivalents such as `useWindow` instead.
+> equivalents such as `useWindow` and `morphStorage` instead.
 
 ## Rules `morph check` Enforces
 

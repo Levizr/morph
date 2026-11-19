@@ -72,7 +72,7 @@ The register records every public name that mirrors an external API, plus the Mo
 | `fetch` | Web | `fetch` | subset | Request and response shapes match for accepted options; the rest is rejected |
 | `setTimeout` / `setInterval` / `clearTimeout` / `clearInterval` | Web | same | subset | Accepted callback shapes, timing, and extra-argument forwarding match; other shapes are rejected |
 | `Date`, `Map`, `Set`, `RegExp`, `URL`, `URLSearchParams` | JS / Web | same | subset | Documented members match; unsupported flags, shapes, and members are rejected |
-| `localStorage` | Web | `morphStorage` | different | Method-only, per-app file, no `storage` event, no origin scope (Part 6A) |
+| `localStorage` | Web | `morphStorage` | different | Method-only, per-app file, no `storage` event, no origin scope (Shipped) |
 | `useState` | React | `morphState` | different | Native signals, no VDOM; setter and render behavior differ |
 | `useEffect` | React | `morphEffect` | different | Signal-tracked dependencies; no stale-closure model |
 | `navigator.clipboard` | Web | pending (Part 6B) | pending | Native clipboard is not a permission-gated Promise, so the name will change; the exact name is decided with the part |

@@ -261,7 +261,7 @@ Example:
 | `mx-effect-cb` | `morphEffect` first arg is a function | error |
 | `mx-effect-deps` | Effect deps are state variables | warning |
 | `mx-transpile` | JS compiles to C++ — JSX expressions, event/effect bodies, component consts, inner functions, global vars, top-level functions | error |
-| `mx-js-global` | Browser/JS globals with no native counterpart (`document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `history`, `screen`, `alert`, `prompt`, `confirm`, `requestAnimationFrame`) | error |
+| `mx-js-global` | Browser/JS globals that are not exposed natively (`document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `history`, `screen`, `alert`, `prompt`, `confirm`, `requestAnimationFrame`) | error |
 | `mx-js-member` | Member access on unsupported JS builtins (`Math.*`, `JSON.*`, `Date.*`, `RegExp.*`, `console.*` other than log/warn/error/info) | error |
 | `mx-js-method` | Methods the runtime types don't implement (`.map()`/`.split()`/`.toUpperCase()` on state values or string literals, …) | error |
 | `mx-js-op` | Operator shapes the C++ translator can't emit (unsupported `typeof`/`instanceof` operands and `delete` receivers; `void`, `>>>`/`>>>=`, and plain-object `delete` are supported) | error |
