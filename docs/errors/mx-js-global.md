@@ -52,7 +52,7 @@ export default function App() {
 | Instead of | Use |
 |---|---|
 | `document` / `window` queries | Morph layout, state, and refs |
-| `localStorage` / `sessionStorage` | `morphShared` (+ native file I/O via `.cpp` for persistence) |
+| `localStorage` / `sessionStorage` | `morphShared` (+ native file I/O via `.cpp` for persistence); `morphStorage` is planned for Part 6A |
 | `alert` / `prompt` / `confirm` | a Morph dialog component with `morphState` |
 | `requestAnimationFrame` | CSS animations/transitions or `morphEffect` + timers |
 | `location` / `history` | Morph windows and routing |
@@ -88,6 +88,8 @@ Do not disable this rule. These globals cannot exist in the binary.
 
 ## See also
 
+- [API Naming: Name Follows Behavior](../api/naming.md) — when Morph reuses a
+  browser name and when it uses a distinct one
 - [mx-js-member](mx-js-member.md) / [mx-js-method](mx-js-method.md) — unsupported
   members and methods
 - [mx-undefined](mx-undefined.md) — names that are simply unknown

@@ -1,6 +1,6 @@
 # Morph API Reference
 
-This section documents all core Morph APIs available from the `'morph'` package.
+This section documents all core Morph APIs available from the `'morph'` package. API names follow [Name Follows Behavior](naming.md): a borrowed browser or framework name is used only when the contract is identical.
 
 ## Core APIs
 
@@ -47,9 +47,9 @@ This eliminates string keys entirely — the TypeScript module system provides t
 
 ## FAQ
 
-### Why do all APIs start with `morph`? Why not `useState`, `useEffect` like React?
+### Why do `morphState` and `morphEffect` start with `morph` instead of `useState` and `useEffect`?
 
-Because the same name would promise the same behavior — and the behavior is not the same. The `morph` prefix is a constant, unmissable reminder that these only *look* like React hooks. They differ in three ways that matter:
+Because the same name would promise the same behavior — and the behavior is not the same. This is one application of the general [Name Follows Behavior](naming.md) law: a borrowed name is a promise, and these APIs cannot keep React's promise. The `morph` prefix is a constant, unmissable reminder that these only *look* like React hooks. They differ in three ways that matter:
 
 **1. Different performance model.** React hooks run on a VDOM reconciler: a `useState` setter schedules a re-render of the component subtree, which diffs a virtual tree to find what changed. Morph APIs compile to native signals and channels: a setter marks one signal dirty, and only its subscribers update — no tree walk, no diffing. Same call shape, completely different machine underneath. Calling it `useState` would invite VDOM-era performance instincts (memo everything, split components to isolate renders) that the signal model doesn't need.
 
@@ -57,11 +57,13 @@ Because the same name would promise the same behavior — and the behavior is no
 
 **3. Honest migration.** When porting React code, `useState` → `morphState` renames force you to re-read every call instead of assuming identical behavior. Same-name APIs would be a trap: the code compiles, looks right, and behaves subtly differently in exactly the cases you stopped checking. The prefix makes "similar but not the same" impossible to miss.
 
-### Then why will future APIs like `useWindow` NOT use the `morph` prefix?
+### Then why do `useWindow` and `windowConfig` NOT use the `morph` prefix?
 
-Because there is nothing to distinguish them from. The prefix exists to separate Morph's versions of *React concepts* from React's versions. `useWindow` — managing native windows — has no React equivalent; React doesn't do windows at all. No user will bring React expectations to it, so no prefix is needed to warn them off. Its plain name already says what it is: made for Morph, explicitly.
+Because the prefix marks a borrowed name that had to change, not Morph ownership. `useWindow` manages native OS windows — no browser or framework has that API — so there is no promise to distinguish it from. Its plain name already says what it is: made for Morph, explicitly. The same goes for `windowConfig`.
 
-The codebase already follows this rule: `export const windowConfig = { title, width, height }` in every app entry carries no prefix, because window configuration is a Morph-native concept with no React counterpart to confuse it with. Prefixing *everything* would dilute the signal. The `morph` prefix is reserved for exactly one message: "looks like React, isn't" — and it is spent only where that confusion is possible.
+A Morph-native API can be named anything that describes the concept. `morphShared` and `morphEvent` carry the prefix for family consistency with `morphState` and to avoid confusion with DOM events, which is a valid style choice — but it is not a requirement. Prefixing *everything* would dilute the signal. The prefix is spent only where confusion is possible: when a user could reasonably expect the external API's behavior and get Morph's instead.
+
+The full law, the subset rule, and the register of borrowed names live in [API Naming: Name Follows Behavior](naming.md).
 
 
 ## FAQ - API specific

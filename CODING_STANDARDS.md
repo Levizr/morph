@@ -511,6 +511,17 @@ MAX_SIZE         MAX_SIZE               MAX_SIZE
 | Animation | `IRAnimation` | `MorphAnimation` |
 | Node ID | `String` (`node_id`) | `std::string` (`nodeId`) |
 
+### 4.4 Public API Naming
+
+Public API names follow [Name Follows Behavior](docs/api/naming.md):
+
+- A name borrowed from a browser, Node.js, or another framework is allowed only when the observable contract is identical.
+- A strict subset may keep the name only if every unsupported input is rejected by `morph check`.
+- Any accepted behavior difference requires a distinct name. `morph*` is the default, but any clear name that does not imply the external contract is allowed.
+- Morph-native APIs with no external counterpart need no prefix (`useWindow`, `windowConfig`).
+- Add or update the register row in `docs/api/naming.md` in the same change.
+- Never add an alias for a divergent API.
+
 ---
 
 ## 5. Tooling
@@ -597,6 +608,7 @@ jobs:
 - [ ] Tests added for new functionality
 - [ ] No commented-out code
 - [ ] No `TODO` / `FIXME` without issue reference
+- [ ] New or renamed public API follows [Name Follows Behavior](docs/api/naming.md): identical contract, check-rejected subset, or a distinct name; register updated
 
 ---
 

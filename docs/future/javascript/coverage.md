@@ -30,6 +30,8 @@ The promise is honest only when all three contract rules hold.
 2. **Accepted code ⇒ same observable behavior.** No accepted construct may silently change meaning. Wrong binaries are worse than errors.
 3. **Every accepted construct is tested.** Each one gets a runtime/translator test and a conformance pass fixture. Each rejected construct gets a precise `mx-*` error and a conformance fail fixture.
 
+Public API names follow [Name Follows Behavior](../../api/naming.md). A browser or framework name is reused only when the observable contract is identical; a strict subset may keep the name only when `morph check` rejects every unsupported input.
+
 Status labels used on this page:
 
 | Label | Meaning |
@@ -110,7 +112,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5E** | Function values in object literals | 0 | closure storage | ✅ Shipped: `{ f: () => 1 }` stores a callable carrier; captures, arguments, method `this`, `typeof`, identity, spread/computed keys, and direct/extracted calls lower; async/rest/generic/untyped-reference shapes rejected |
 | **5F** | Tagged templates and `arguments` | 0 | expression emitter | ✅ Shipped: tags evaluate before strings/substitutions; cooked + `.raw` segments; rest/fixed tags; `arguments` packs call values in rest functions/constructors and is captured by arrows |
 | **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | ✅ Shipped: `void`, `>>>`/`>>>=`, `delete` on plain objects, and `import.meta.env` constants from `morph.config.json` |
-| **6A** | Persistent storage | 0 | platform API | File-backed storage; `localStorage` alias only if semantics match |
+| **6A** | Persistent storage | 0 | platform API | File-backed `morphStorage`; the `localStorage` name is not reused because the contract differs (Name Follows Behavior) |
 | **6B** | Clipboard | 0 | platform API | Read/write text through a documented API |
 | **6C** | `requestAnimationFrame` | 0 | platform API | Next-frame coroutine |
 | **6D** | Native dialogs | 0 | platform API | Open/save/message dialogs |
