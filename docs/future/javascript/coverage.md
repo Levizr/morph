@@ -113,7 +113,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5F** | Tagged templates and `arguments` | 0 | expression emitter | ✅ Shipped: tags evaluate before strings/substitutions; cooked + `.raw` segments; rest/fixed tags; `arguments` packs call values in rest functions/constructors and is captured by arrows |
 | **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | ✅ Shipped: `void`, `>>>`/`>>>=`, `delete` on plain objects, and `import.meta.env` constants from `morph.config.json` |
 | **6A** | Persistent storage | 0 | platform API | ✅ Shipped: `morphStorage` is a method-only, per-app, file-backed string store with atomic writes, a 1 MiB cap, and corrupt-file recovery; the `localStorage` name is not reused because the contract differs (Name Follows Behavior) |
-| **6B** | Clipboard | 0 | platform API | Read/write text through a documented API |
+| **6B** | Clipboard | 0 | platform API | ✅ Shipped: `morphClipboard.readText()`/`writeText()` are synchronous, method-only, text-only, and permission-free; no-window access degrades to `""`/`false`; the `navigator.clipboard` name is not reused |
 | **6C** | `requestAnimationFrame` | 0 | platform API | Next-frame coroutine |
 | **6D** | Native dialogs | 0 | platform API | Open/save/message dialogs |
 | **6E** | Global helpers | 0 | runtime helpers | `isNaN`, `isFinite`, URI helpers, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, random UUID |
@@ -523,7 +523,11 @@ Each app gets one file (`$MORPH_STORAGE_DIR/<app>/storage.dat` in tests, otherwi
 
 ### 6B — Clipboard
 
-Read/write text through a documented API. Do not expose `navigator.clipboard` unless the native implementation matches its promises and permissions.
+Shipped as `morphClipboard`, a native global. The surface is method-only and text-only: `readText()` returns `string` and `writeText(value)` returns `boolean`. `writeText` coerces with JavaScript `String()`, so numbers, booleans, `null`, and `undefined` write their JS text forms. `navigator.clipboard` remains an `mx-js-global` rejection because its permission prompt, Promise rejection, secure-context requirement, and `ClipboardItem` MIME types are part of its contract; the synchronous OS clipboard cannot keep that promise, so the name changes under Name Follows Behavior.
+
+The runtime is GLFW-backed. `core/window.cpp` installs the backend when the first window is created and clears it during teardown; `core/clipboard.h` keeps the surface injectable for headless tests. With no backend or no live window, `readText()` returns `""` and `writeText(...)` returns `false` — module initializers run before window creation, so this degradation is observable at module scope. Reads returning `""` deliberately do not distinguish an empty clipboard from an unavailable one. Unsupported members, property/bracket syntax, wrong arity, spreads, and bare-value use are rejected by `morph check` (`mx-js-member` / `mx-js-syntax`).
+
+**Exit:** ✅ `tests/runtime/conformance/pass-js-6b` covers module-scope no-window behavior, argument coercion, direct string chaining (`readText().toUpperCase()`), and handler roundtrips. `fail-clipboard-*` (6 fixtures) cover rejected members, property syntax, bracket access, arity, spreads, and bare values. `tests/runtime/check-clipboard.sh` exercises no-backend degradation, write/read, empty/multiline/unicode text, failure reporting, and backend replacement with and without exceptions. `check-parity.py` builds `clipboard_api` and expects the six rejection cases.
 
 ### 6C — `requestAnimationFrame`
 
@@ -674,7 +678,8 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 5F — Tagged templates and `arguments` | ✅ Shipped; tags evaluate before strings/substitutions, cooked/raw segments, rest/fixed tags, and `arguments` packed from rest calls |
 | Part 5G — Lower-priority operators and build-time constants | ✅ Shipped |
 | Part 6A — Persistent storage (`morphStorage`) | ✅ Shipped; method-only, per-app file, atomic writes, 1 MiB cap |
-| Parts 6B–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
+| Part 6B — Clipboard (`morphClipboard`) | ✅ Shipped; synchronous, method-only, text-only, no permissions, `""`/`false` without a window |
+| Parts 6C–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page

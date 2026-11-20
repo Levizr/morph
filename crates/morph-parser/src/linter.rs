@@ -59,6 +59,7 @@ const NATIVE_GLOBALS: &[&str] = &[
     "Set",
     "arguments",
     "morphStorage",
+    "morphClipboard",
 ];
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
@@ -10322,26 +10323,47 @@ fn check_js_globals(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
     out
 }
 
-/// Supported `morphStorage` methods and their exact argument counts.
-fn storage_method_arity(method: &str) -> Option<usize> {
-    match method {
-        "getItem" | "removeItem" | "key" => Some(1),
-        "setItem" => Some(2),
-        "clear" | "length" => Some(0),
-        _ => None,
+/// A native namespace global with a fixed, method-only surface.
+struct NamespaceSpec {
+    name: &'static str,
+    methods: &'static [(&'static str, usize)],
+    method_list: &'static str,
+}
+
+impl NamespaceSpec {
+    fn arity(&self, method: &str) -> Option<usize> {
+        self.methods.iter().find(|(name, _)| *name == method).map(|(_, arity)| *arity)
     }
 }
 
-struct StorageUsageVisitor<'s> {
+const STORAGE_METHODS: &[(&str, usize)] =
+    &[("getItem", 1), ("setItem", 2), ("removeItem", 1), ("clear", 0), ("key", 1), ("length", 0)];
+
+const STORAGE_NAMESPACE: NamespaceSpec = NamespaceSpec {
+    name: "morphStorage",
+    methods: STORAGE_METHODS,
+    method_list: "getItem, setItem, removeItem, clear, key, or length()",
+};
+
+const CLIPBOARD_METHODS: &[(&str, usize)] = &[("readText", 0), ("writeText", 1)];
+
+const CLIPBOARD_NAMESPACE: NamespaceSpec = NamespaceSpec {
+    name: "morphClipboard",
+    methods: CLIPBOARD_METHODS,
+    method_list: "readText or writeText",
+};
+
+struct NamespaceUsageVisitor<'s> {
+    spec: &'s NamespaceSpec,
     roots: &'s HashSet<u32>,
     consumed: HashSet<u32>,
     out: Vec<(u32, String, String, &'static str)>,
 }
 
-impl StorageUsageVisitor<'_> {
-    fn storage_root(&self, expr: &Expression<'_>) -> Option<u32> {
+impl NamespaceUsageVisitor<'_> {
+    fn namespace_root(&self, expr: &Expression<'_>) -> Option<u32> {
         if let Expression::Identifier(id) = expr {
-            if id.name.as_str() == "morphStorage" && self.roots.contains(&id.span.start) {
+            if id.name.as_str() == self.spec.name && self.roots.contains(&id.span.start) {
                 return Some(id.span.start);
             }
         }
@@ -10359,16 +10381,16 @@ impl StorageUsageVisitor<'_> {
     }
 
     fn validate_call(&mut self, member: &StaticMemberExpression<'_>, call: &CallExpression<'_>) {
-        let Some(root) = self.storage_root(&member.object) else {
+        let Some(root) = self.namespace_root(&member.object) else {
             return;
         };
         self.consumed.insert(root);
         let method = member.property.name.as_str();
-        let Some(expected) = storage_method_arity(method) else {
+        let Some(expected) = self.spec.arity(method) else {
             self.reject(
                 member.span,
-                format!("`morphStorage.{method}` is not supported"),
-                "Use getItem, setItem, removeItem, clear, key, or length()",
+                format!("`{}.{method}` is not supported", self.spec.name),
+                format!("Use {}", self.spec.method_list),
                 "mx-js-member",
             );
             return;
@@ -10376,7 +10398,7 @@ impl StorageUsageVisitor<'_> {
         if call.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_))) {
             self.reject(
                 call.span,
-                format!("`morphStorage.{method}(...)` does not accept spread arguments"),
+                format!("`{}.{method}(...)` does not accept spread arguments", self.spec.name),
                 "Pass the arguments explicitly",
                 "mx-js-syntax",
             );
@@ -10386,7 +10408,7 @@ impl StorageUsageVisitor<'_> {
             let plural = if expected == 1 { "argument" } else { "arguments" };
             self.reject(
                 call.span,
-                format!("`morphStorage.{method}()` takes exactly {expected} {plural}"),
+                format!("`{}.{method}()` takes exactly {expected} {plural}", self.spec.name),
                 format!("Pass exactly {expected} {plural}"),
                 "mx-js-syntax",
             );
@@ -10394,10 +10416,10 @@ impl StorageUsageVisitor<'_> {
     }
 }
 
-impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
+impl<'a> Visit<'a> for NamespaceUsageVisitor<'_> {
     fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
         if let Expression::StaticMemberExpression(m) = &e.callee {
-            if self.storage_root(&m.object).is_some() {
+            if self.namespace_root(&m.object).is_some() {
                 self.validate_call(m, e);
                 for arg in &e.arguments {
                     self.visit_argument(arg);
@@ -10406,12 +10428,12 @@ impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
             }
         }
         if let Expression::ComputedMemberExpression(m) = &e.callee {
-            if let Some(root) = self.storage_root(&m.object) {
+            if let Some(root) = self.namespace_root(&m.object) {
                 self.consumed.insert(root);
                 self.reject(
                     m.span,
-                    "`morphStorage` does not support bracket access",
-                    "Call the method directly: `morphStorage.getItem(key)`",
+                    format!("`{}` does not support bracket access", self.spec.name),
+                    format!("Call `{}` methods directly", self.spec.name),
                     "mx-js-member",
                 );
                 self.visit_expression(&m.expression);
@@ -10421,15 +10443,15 @@ impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
                 return;
             }
         }
-        // Calling the result of a storage method is not representable: a
-        // string/null is not a function.
+        // Calling the result of a namespace method is not representable:
+        // the results are plain values, not functions.
         if let Expression::CallExpression(inner) = &e.callee {
             if let Expression::StaticMemberExpression(m) = &inner.callee {
-                if self.storage_root(&m.object).is_some() {
+                if self.namespace_root(&m.object).is_some() {
                     self.reject(
                         e.span,
-                        "the result of `morphStorage` is not callable",
-                        "Read or pass the stored string instead",
+                        format!("the result of `{}` is not callable", self.spec.name),
+                        "Read or pass the result instead",
                         "mx-js-syntax",
                     );
                 }
@@ -10439,22 +10461,22 @@ impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
     }
 
     fn visit_static_member_expression(&mut self, e: &StaticMemberExpression<'a>) {
-        if let Some(root) = self.storage_root(&e.object) {
+        if let Some(root) = self.namespace_root(&e.object) {
             self.consumed.insert(root);
             let prop = e.property.name.as_str();
-            let message = if prop == "length" {
-                "`morphStorage.length` is a method, not a property".to_string()
-            } else if storage_method_arity(prop).is_some() {
-                format!("`morphStorage.{prop}` cannot be used as a value")
+            let message = if self.spec.arity(prop) == Some(0) {
+                format!("`{}.{prop}` is a method, not a property", self.spec.name)
+            } else if self.spec.arity(prop).is_some() {
+                format!("`{}.{prop}` cannot be used as a value", self.spec.name)
             } else {
-                format!("`morphStorage.{prop}` is not supported")
+                format!("`{}.{prop}` is not supported", self.spec.name)
             };
-            let hint = if prop == "length" {
-                "Call it: `morphStorage.length()`"
-            } else if storage_method_arity(prop).is_some() {
-                "Call the method directly"
+            let hint = if self.spec.arity(prop) == Some(0) {
+                format!("Call it: `{}.{prop}()`", self.spec.name)
+            } else if self.spec.arity(prop).is_some() {
+                "Call the method directly".to_string()
             } else {
-                "Use getItem, setItem, removeItem, clear, key, or length()"
+                format!("Use {}", self.spec.method_list)
             };
             self.reject(e.span, message, hint, "mx-js-member");
             return;
@@ -10463,12 +10485,12 @@ impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
     }
 
     fn visit_computed_member_expression(&mut self, e: &ComputedMemberExpression<'a>) {
-        if let Some(root) = self.storage_root(&e.object) {
+        if let Some(root) = self.namespace_root(&e.object) {
             self.consumed.insert(root);
             self.reject(
                 e.span,
-                "`morphStorage` does not support bracket access",
-                "Call the method directly: `morphStorage.getItem(key)`",
+                format!("`{}` does not support bracket access", self.spec.name),
+                format!("Call `{}` methods directly", self.spec.name),
                 "mx-js-member",
             );
             self.visit_expression(&e.expression);
@@ -10478,11 +10500,11 @@ impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
     }
 
     fn visit_new_expression(&mut self, e: &NewExpression<'a>) {
-        if let Some(root) = self.storage_root(&e.callee) {
+        if let Some(root) = self.namespace_root(&e.callee) {
             self.consumed.insert(root);
             self.reject(
                 e.span,
-                "`morphStorage` is not a constructor",
+                format!("`{}` is not a constructor", self.spec.name),
                 "Call one of its methods instead",
                 "mx-js-member",
             );
@@ -10493,10 +10515,10 @@ impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
         }
         if let Expression::CallExpression(inner) = &e.callee {
             if let Expression::StaticMemberExpression(m) = &inner.callee {
-                if self.storage_root(&m.object).is_some() {
+                if self.namespace_root(&m.object).is_some() {
                     self.reject(
                         e.span,
-                        "the result of `morphStorage` is not a constructor",
+                        format!("the result of `{}` is not a constructor", self.spec.name),
                         "Call one of its methods directly",
                         "mx-js-syntax",
                     );
@@ -10507,16 +10529,21 @@ impl<'a> Visit<'a> for StorageUsageVisitor<'_> {
     }
 }
 
-/// `morphStorage` surface gates: a namespace, not a value. Only direct
-/// calls to `getItem`/`setItem`/`removeItem`/`clear`/`key`/`length` lower;
-/// property syntax, bracket access, unknown members, wrong arity, and
-/// spreads are rejected here so the C++ compiler never sees them.
-fn check_storage_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+/// Native namespace gates: a namespace, not a value. Only direct calls to
+/// the declared methods lower; property syntax, bracket access, unknown
+/// members, wrong arity, and spreads are rejected here so the C++ compiler
+/// never sees them.
+fn check_namespace_usage(
+    program: &Program,
+    file_path: &str,
+    offsets: &[usize],
+    spec: &NamespaceSpec,
+) -> Vec<LintError> {
     let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
     let scoping = semantic.scoping();
     let mut roots = HashSet::new();
     for (atom, refs) in scoping.root_unresolved_references() {
-        if atom != "morphStorage" {
+        if atom != spec.name {
             continue;
         }
         for ref_id in refs {
@@ -10529,7 +10556,7 @@ fn check_storage_usage(program: &Program, file_path: &str, offsets: &[usize]) ->
     }
     let skip = collect_skip_spans(program);
     let mut visitor =
-        StorageUsageVisitor { roots: &roots, consumed: HashSet::new(), out: Vec::new() };
+        NamespaceUsageVisitor { spec, roots: &roots, consumed: HashSet::new(), out: Vec::new() };
     visitor.visit_program(program);
     for start in roots.difference(&visitor.consumed) {
         if skip.intrinsics.contains(start) || skip.tags.contains(start) {
@@ -10540,9 +10567,8 @@ fn check_storage_usage(program: &Program, file_path: &str, offsets: &[usize]) ->
         }
         visitor.out.push((
             *start,
-            "`morphStorage` is not a value".to_string(),
-            "Call one of its methods: getItem, setItem, removeItem, clear, key, or length()"
-                .to_string(),
+            format!("`{}` is not a value", spec.name),
+            format!("Call one of its methods: {}", spec.method_list),
             "mx-js-member",
         ));
     }
@@ -10563,6 +10589,14 @@ fn check_storage_usage(program: &Program, file_path: &str, offsets: &[usize]) ->
             }
         })
         .collect()
+}
+
+fn check_storage_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+    check_namespace_usage(program, file_path, offsets, &STORAGE_NAMESPACE)
+}
+
+fn check_clipboard_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+    check_namespace_usage(program, file_path, offsets, &CLIPBOARD_NAMESPACE)
 }
 
 fn build_line_offsets(source: &str) -> Vec<usize> {
@@ -10667,6 +10701,8 @@ pub fn check_with_imports_and_enums(
         errors.extend(check_js_globals(&ret.program, file_path, &offsets));
         // `morphStorage` surface: method-only calls with exact arity.
         errors.extend(check_storage_usage(&ret.program, file_path, &offsets));
+        // `morphClipboard` surface: method-only calls with exact arity.
+        errors.extend(check_clipboard_usage(&ret.program, file_path, &offsets));
         // Unemittable operators (`delete`, `>>>`, unsupported `typeof`/
         // `instanceof` shapes).
         errors.extend(check_js_operators(

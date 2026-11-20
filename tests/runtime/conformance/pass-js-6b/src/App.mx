@@ -1,0 +1,41 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-js-6b", width: 640, height: 480 }
+
+// Part 6B: `morphClipboard` is the synchronous native clipboard API.
+// Module initialization runs before a GLFW window exists, so writes report
+// false and reads are empty. The handler runs after the window is live and
+// exercises the real roundtrip.
+
+const initial = morphClipboard.readText()
+console.log("clipboard-initial", initial === "")
+console.log("clipboard-initial-write", morphClipboard.writeText("hello") === false)
+
+// Coercion: WebIDL `writeText` converts its argument with String().
+console.log("clipboard-number", morphClipboard.writeText(42) === false)
+console.log("clipboard-boolean", morphClipboard.writeText(true) === false)
+
+export default function App() {
+  const [status, setStatus] = morphState("idle")
+
+  const roundtrip = () => {
+    const wrote = morphClipboard.writeText("hello\nworld")
+    const text = morphClipboard.readText()
+    console.log("clipboard-roundtrip", wrote, text)
+    setStatus(wrote ? text : "unavailable")
+  }
+
+  const saveNumber = () => {
+    morphClipboard.writeText(42)
+    console.log("clipboard-number-roundtrip", morphClipboard.readText())
+  }
+
+  return (
+    <body>
+      <text>clipboard {morphClipboard.readText().length} {status}</text>
+      <text>{morphClipboard.readText().toUpperCase()}</text>
+      <button onClick={roundtrip}>copy</button>
+      <button onClick={saveNumber}>copy number</button>
+    </body>
+  )
+}

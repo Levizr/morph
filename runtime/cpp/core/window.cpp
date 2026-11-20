@@ -1,5 +1,6 @@
 #include "window.h"
 #include "window_manager.h"
+#include "clipboard.h"
 #include "renderers/flash/flash.h"
 #include "renderers/forge/forge.h"
 #include "renderers/forge/damage.h"
@@ -114,18 +115,32 @@ static void ungrabPointerForDrag()
 // depending on GLFW themselves.
 static GLFWwindow* s_clipboardWindow = nullptr;
 
+static bool clipboardWrite(const std::string& text)
+{
+    if (!s_clipboardWindow)
+    {
+        return false;
+    }
+    glfwSetClipboardString(s_clipboardWindow, text.c_str());
+    return true;
+}
+
+static std::string clipboardRead()
+{
+    if (!s_clipboardWindow)
+    {
+        return std::string();
+    }
+    const char* text = glfwGetClipboardString(s_clipboardWindow);
+    return text ? std::string(text) : std::string();
+}
+
 // Used by MorphWindow::render()'s non-dirty path before its (later) definition.
 static void clearAllDirty(MorphNode *n);
 
 namespace morph {
-void setClipboard(const std::string &text) {
-    if (s_clipboardWindow)
-        glfwSetClipboardString(s_clipboardWindow, text.c_str());
-}
-std::string getClipboard() {
-    if (!s_clipboardWindow) return "";
-    const char *c = glfwGetClipboardString(s_clipboardWindow);
-    return c ? std::string(c) : std::string();
+void installClipboardBackend() {
+    clipboard_detail::set_backend({clipboardWrite, clipboardRead});
 }
 } // namespace morph
 
@@ -750,6 +765,7 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
 #endif
         glfwSetWindowFocusCallback(m_handle, windowFocusCb);
         s_clipboardWindow = m_handle;
+        morph::installClipboardBackend();
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 #ifdef MORPH_FEATURE_CURSOR
         m_handCursor = glfwCreateStandardCursor(GLFW_HAND_CURSOR);

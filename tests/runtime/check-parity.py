@@ -152,6 +152,12 @@ EXPECTED_REJECTIONS = {
     "storage_arity": {"mx-js-syntax"},
     "storage_spread": {"mx-js-syntax"},
     "storage_value": {"mx-js-member"},
+    "clipboard_member": {"mx-js-member"},
+    "clipboard_property": {"mx-js-member"},
+    "clipboard_bracket": {"mx-js-member"},
+    "clipboard_arity": {"mx-js-syntax"},
+    "clipboard_spread": {"mx-js-syntax"},
+    "clipboard_value": {"mx-js-member"},
 }
 
 
@@ -2336,6 +2342,80 @@ case(
     export default function App() {
       const store = morphStorage
       return (<body><text>{store}</text></body>)
+    }
+    """,
+)
+case(
+    "clipboard_api",
+    """
+    function probe() {
+      const wrote = morphClipboard.writeText("hello")
+      const text = morphClipboard.readText()
+      const number = morphClipboard.writeText(42)
+      const flag = morphClipboard.writeText(true)
+      return String(wrote) + text + String(number) + String(flag)
+    }
+    export default function App() {
+      const copy = () => {
+        morphClipboard.writeText("clicked")
+        console.log(morphClipboard.readText().toUpperCase())
+      }
+      return (<body><text>{probe()}</text><button onClick={copy}>copy</button></body>)
+    }
+    """,
+)
+case(
+    "clipboard_member",
+    """
+    export default function App() {
+      const value = morphClipboard.readTextX()
+      return (<body><text>{value}</text></body>)
+    }
+    """,
+)
+case(
+    "clipboard_property",
+    """
+    export default function App() {
+      const reader = morphClipboard.readText
+      return (<body><text>{reader()}</text></body>)
+    }
+    """,
+)
+case(
+    "clipboard_bracket",
+    """
+    export default function App() {
+      const value = morphClipboard["readText"]()
+      return (<body><text>{value}</text></body>)
+    }
+    """,
+)
+case(
+    "clipboard_arity",
+    """
+    export default function App() {
+      const ok = morphClipboard.writeText()
+      return (<body><text>{ok}</text></body>)
+    }
+    """,
+)
+case(
+    "clipboard_spread",
+    """
+    export default function App() {
+      const args = ["pasted"]
+      const ok = morphClipboard.writeText(...args)
+      return (<body><text>{ok}</text></body>)
+    }
+    """,
+)
+case(
+    "clipboard_value",
+    """
+    export default function App() {
+      const clip = morphClipboard
+      return (<body><text>{clip}</text></body>)
     }
     """,
 )

@@ -1,0 +1,7 @@
+export const windowConfig = { title: "fail-clipboard-spread", width: 800, height: 600 }
+
+export default function App() {
+  const args = ["pasted"]
+  const ok = morphClipboard.writeText(...args)
+  return (<body><text>{ok}</text></body>)
+}

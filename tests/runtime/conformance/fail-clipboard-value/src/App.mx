@@ -1,0 +1,6 @@
+export const windowConfig = { title: "fail-clipboard-value", width: 800, height: 600 }
+
+export default function App() {
+  const clip = morphClipboard
+  return (<body><text>{clip}</text></body>)
+}

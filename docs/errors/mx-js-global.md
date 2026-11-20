@@ -25,7 +25,7 @@ natively, and anything else drops to C++.
 
 Supported native globals (usable without import): `console`, `fetch`,
 `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `Promise`,
-`Error`, `morphStorage`, `undefined`, `NaN`, `Infinity`.
+`Error`, `morphStorage`, `morphClipboard`, `undefined`, `NaN`, `Infinity`.
 
 ## Example that triggers it
 
@@ -53,6 +53,7 @@ export default function App() {
 |---|---|
 | `document` / `window` queries | Morph layout, state, and refs |
 | `localStorage` / `sessionStorage` | [`morphStorage`](../api/morphStorage.md) for synchronous per-app persistence; `morphShared` for in-memory state |
+| `navigator.clipboard` | [`morphClipboard`](../api/morphClipboard.md) for synchronous OS clipboard text |
 | `alert` / `prompt` / `confirm` | a Morph dialog component with `morphState` |
 | `requestAnimationFrame` | CSS animations/transitions or `morphEffect` + timers |
 | `location` / `history` | Morph windows and routing |
@@ -102,6 +103,8 @@ Do not disable this rule. These globals cannot exist in the binary.
   browser name and when it uses a distinct one
 - [`morphStorage`](../api/morphStorage.md) — the native replacement for
   `localStorage` persistence
+- [`morphClipboard`](../api/morphClipboard.md) — the native replacement for
+  `navigator.clipboard` text access
 - [mx-js-member](mx-js-member.md) / [mx-js-method](mx-js-method.md) — unsupported
   members and methods
 - [mx-undefined](mx-undefined.md) — names that are simply unknown

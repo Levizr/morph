@@ -813,10 +813,11 @@
         "file": "api/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, scope rules, and the module-path identity model.",
+        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, scope rules, and the module-path identity model.",
         "keywords": [
           "morph api reference",
           "morphState morphShared morphEvent",
+          "morphClipboard",
           "morph api overview"
         ],
         "lastUpdated": "2026-11-19",
@@ -831,12 +832,13 @@
         "file": "api/naming",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Morph's API naming law: a borrowed browser or framework name is allowed only when the observable contract is identical; otherwise the API gets a distinct name such as morphStorage.",
+        "description": "Morph's API naming law: a borrowed browser or framework name is allowed only when the observable contract is identical; otherwise the API gets a distinct name such as morphStorage or morphClipboard.",
         "keywords": [
           "morph api naming",
           "morph naming law",
           "name follows behavior",
           "morphStorage vs localStorage",
+          "morphClipboard vs navigator.clipboard",
           "morphState vs useState"
         ],
         "lastUpdated": "2026-11-19",
@@ -933,6 +935,28 @@
           "morph save settings",
           "morph file storage",
           "morph key value storage"
+        ],
+        "lastUpdated": "2026-11-19",
+        "publishedAt": "2026-11-19",
+        "priority": 0.9,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "morphClipboard API Reference",
+        "sidebarTitle": "morphClipboard",
+        "slug": "api/morph-clipboard",
+        "file": "api/morphClipboard",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "morphClipboard API: synchronous OS clipboard text access with readText and writeText; method-only, permission-free, and text-only, with empty/false results when no window is available.",
+        "keywords": [
+          "morphClipboard api",
+          "morph clipboard",
+          "morphClipboard vs navigator.clipboard",
+          "morph copy paste",
+          "morph native clipboard",
+          "morph read clipboard",
+          "morph write clipboard"
         ],
         "lastUpdated": "2026-11-19",
         "publishedAt": "2026-11-19",

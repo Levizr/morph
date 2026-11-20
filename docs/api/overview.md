@@ -1,6 +1,6 @@
 # Morph API Reference
 
-This section documents all core Morph APIs. Most are imported from the `'morph'` package; `morphStorage` is a native global. API names follow [Name Follows Behavior](naming.md): a borrowed browser or framework name is used only when the contract is identical.
+This section documents all core Morph APIs. Most are imported from the `'morph'` package; `morphStorage` and `morphClipboard` are native globals. API names follow [Name Follows Behavior](naming.md): a borrowed browser or framework name is used only when the contract is identical.
 
 ## Core APIs
 
@@ -11,6 +11,7 @@ This section documents all core Morph APIs. Most are imported from the `'morph'`
 | [`morphEvent`](morphEvent.md) | App-global fire-and-forget event channels (cross-window bus) | Module scope (top level) |
 | [`morphEffect`](morphEffect.md) | Side effects with cleanup | Inside component function |
 | [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (native global) |
+| [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text read/write | Anywhere (native global; needs a live window) |
 | [`Window` / `useWindow`](windows.md) | Runtime windows: open, control, navigate | Component body / event handlers (handles are WID ids) |
 
 ## Importing
@@ -22,7 +23,7 @@ import { morphState, morphShared, morphEvent, morphEffect } from 'morph'
 import { Window, useWindow } from 'morph'
 ```
 
-`morphStorage` is a native global, not an import: use it directly (for example `morphStorage.getItem("theme")`). `localStorage` remains rejected because its property, event, and origin contract differs; see [`morphStorage`](morphStorage.md).
+`morphStorage` and `morphClipboard` are native globals, not imports: use them directly (for example `morphStorage.getItem("theme")` or `morphClipboard.readText()`). `localStorage` and `navigator.clipboard` remain rejected because their event, origin, permission, and Promise contracts differ; see [`morphStorage`](morphStorage.md) and [`morphClipboard`](morphClipboard.md).
 
 ## Scope Rules (Enforced by Linter)
 

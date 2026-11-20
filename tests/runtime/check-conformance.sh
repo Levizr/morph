@@ -100,6 +100,7 @@ run_pass pass-tagged-template
 run_pass pass-arguments
 run_pass pass-js-5g
 run_pass pass-js-6a
+run_pass pass-js-6b
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -271,6 +272,12 @@ run_fail fail-storage-bracket mx-js-member
 run_fail fail-storage-arity mx-js-syntax
 run_fail fail-storage-spread mx-js-syntax
 run_fail fail-storage-value mx-js-member
+run_fail fail-clipboard-member mx-js-member
+run_fail fail-clipboard-property mx-js-member
+run_fail fail-clipboard-bracket mx-js-member
+run_fail fail-clipboard-arity mx-js-syntax
+run_fail fail-clipboard-spread mx-js-syntax
+run_fail fail-clipboard-value mx-js-member
 
 echo "[conformance] $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

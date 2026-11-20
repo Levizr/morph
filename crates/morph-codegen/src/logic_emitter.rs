@@ -1088,7 +1088,10 @@ fn strip_wrapped_defaults(text: &str) -> String {
             if t.ends_with('}') {
                 let head = &t[..=open];
                 let body = &t[open + 1..t.len() - 1];
-                return format!("{head}{}{}", strip_wrapped_defaults(body), "}");
+                // Keep the closing brace on its own line: wrapped bodies can
+                // end in a line comment (e.g. `} // namespace morph::js_cmp`),
+                // and joining `}` onto that line would comment it out.
+                return format!("{head}{}\n}}", strip_wrapped_defaults(body));
             }
         }
     }

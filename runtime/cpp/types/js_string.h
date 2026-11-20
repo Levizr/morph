@@ -111,5 +111,12 @@ inline bool operator==(const JsString& a, const std::string& b) { return a.value
 inline bool operator!=(const std::string& a, const JsString& b) { return a != b.value; }
 inline bool operator!=(const JsString& a, const std::string& b) { return a.value != b; }
 
+// `JsString + std::string` (and the reverse) follow JS string concatenation.
+// Without these exact overloads the compiler sees two user-defined
+// conversions (`JsString -> std::string` and `std::string -> JsString`) and
+// rejects the expression as ambiguous.
+inline JsString operator+(const JsString& a, const std::string& b) { return a.value + b; }
+inline JsString operator+(const std::string& a, const JsString& b) { return a + b.value; }
+
 // ── std::formatter for std::format ──
 // See types/js_value_format.h (included by default via js_types.h).

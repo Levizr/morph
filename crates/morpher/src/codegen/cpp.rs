@@ -3818,6 +3818,16 @@ impl<'a> CppTranslator<'a> {
                             _ => {}
                         }
                     }
+                    // `morphClipboard` methods are synchronous and typed.
+                    if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "morphClipboard")
+                        && self.builtin_name_unshadowed("morphClipboard")
+                    {
+                        match member.property.name.as_str() {
+                            "readText" => return Some("std::string".to_string()),
+                            "writeText" => return Some("bool".to_string()),
+                            _ => {}
+                        }
+                    }
                     // General Array.prototype methods keep their runtime
                     // result shapes so chained calls pick the right lowering.
                     if JS_ARRAY_METHODS.contains(&member.property.name.as_str())
@@ -9355,6 +9365,12 @@ impl<'a> CppTranslator<'a> {
                 None
             }
             Expression::CallExpression(inner) => {
+                // A call statically known to produce `std::string` (for
+                // example `morphClipboard.readText()`) escapes the JS
+                // value types and chains through the native helpers.
+                if matches!(self.infer_type_from_init(recv).as_deref(), Some("std::string")) {
+                    return Some(true);
+                }
                 // Chaining: receiver is result of another call.
                 // If inner is a string helper (returns std::string / vector<string>) -> keep native chain.
                 if let Expression::StaticMemberExpression(inner_m) = &inner.callee {
@@ -10056,6 +10072,24 @@ impl<'a> CppTranslator<'a> {
                         Some(format!("morph::storage::key_at({app}, JsValue({index}))"))
                     }
                     "length" => Some(format!("morph::storage::length({app})")),
+                    _ => None,
+                }
+            }
+            ("morphClipboard", "readText" | "writeText") => {
+                if spread_count > 0 || !self.builtin_name_unshadowed("morphClipboard") {
+                    return None;
+                }
+                self.ctx.needed.insert("\"../../runtime/cpp/core/clipboard.h\"".to_string());
+                match method {
+                    "readText" => Some("morph::getClipboard()".to_string()),
+                    "writeText" => {
+                        let value = fixed
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                        self.ctx.need("JsValue");
+                        Some(format!("morph::setClipboard(morph::js_to_string(JsValue({value})))"))
+                    }
                     _ => None,
                 }
             }
