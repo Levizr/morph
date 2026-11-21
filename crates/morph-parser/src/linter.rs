@@ -43,6 +43,8 @@ const NATIVE_GLOBALS: &[&str] = &[
     "setInterval",
     "clearTimeout",
     "clearInterval",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
     "parseInt",
     "parseFloat",
     "Date",
@@ -727,6 +729,8 @@ const TYPEOF_SUPPORTED_GLOBALS: &[&str] = &[
     "setInterval",
     "clearTimeout",
     "clearInterval",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
     "parseInt",
     "parseFloat",
 ];
@@ -10599,6 +10603,374 @@ fn check_clipboard_usage(program: &Program, file_path: &str, offsets: &[usize]) 
     check_namespace_usage(program, file_path, offsets, &CLIPBOARD_NAMESPACE)
 }
 
+/// A frame callback takes the millisecond timestamp as its only argument.
+/// Morph accepts inline functions/arrows and named callables whose parameters
+/// fit that shape; the timestamp annotation must be numeric when written.
+fn frame_param_fits(param: &FormalParameter<'_>, require_annotation: bool) -> bool {
+    if !matches!(param.pattern, BindingPattern::BindingIdentifier(_)) || param.initializer.is_some()
+    {
+        return false;
+    }
+    match &param.type_annotation {
+        None => !require_annotation,
+        Some(annotation) => frame_numeric_annotation(&annotation.type_annotation),
+    }
+}
+
+fn frame_numeric_annotation(ty: &TSType<'_>) -> bool {
+    match ty {
+        TSType::TSNumberKeyword(_) => true,
+        TSType::TSTypeReference(reference) => match &reference.type_name {
+            TSTypeName::IdentifierReference(id) => matches!(
+                id.name.as_str(),
+                "number" | "int" | "int32" | "int64" | "float" | "double"
+            ),
+            _ => false,
+        },
+        TSType::TSParenthesizedType(paren) => frame_numeric_annotation(&paren.type_annotation),
+        _ => false,
+    }
+}
+
+fn frame_params_fit(params: &FormalParameters<'_>, require_annotation: bool) -> bool {
+    params.rest.is_none()
+        && params.items.len() <= 1
+        && params.items.iter().all(|param| frame_param_fits(param, require_annotation))
+}
+
+/// Symbols whose declarations can be handed to `requestAnimationFrame`
+/// directly. Keyed by symbol so local shadowing resolves correctly.
+struct FrameCallbackScan<'s> {
+    scoping: &'s Scoping,
+    callables: HashMap<SymbolId, bool>,
+    handles: HashSet<SymbolId>,
+    written_handles: HashSet<SymbolId>,
+    written_callables: HashSet<SymbolId>,
+}
+
+impl<'a> Visit<'a> for FrameCallbackScan<'_> {
+    fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &f.id {
+            if let Some(symbol) = id.symbol_id.get() {
+                // Function declarations nested in a function capture stack
+                // locals by reference; a frame callback outlives them. Only
+                // module-scope declarations are safe as named callbacks.
+                let top_level =
+                    self.scoping.scope_flags(self.scoping.symbol_scope_id(symbol)).is_top();
+                self.callables
+                    .insert(symbol, top_level && !f.r#async && frame_params_fit(&f.params, true));
+            }
+        }
+        oxc_ast_visit::walk::walk_function(self, f, flags);
+    }
+
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &d.id {
+            if let Some(symbol) = id.symbol_id.get() {
+                let fits = match &d.init {
+                    Some(Expression::ArrowFunctionExpression(a)) => {
+                        !a.r#async && frame_params_fit(&a.params, true)
+                    }
+                    Some(Expression::FunctionExpression(f)) => {
+                        !f.r#async && frame_params_fit(&f.params, true)
+                    }
+                    _ => false,
+                };
+                if d.init.is_some() {
+                    self.callables.insert(symbol, fits);
+                }
+                let requests_handle = d.init.as_ref().is_some_and(frame_init_is_request);
+                if requests_handle {
+                    self.handles.insert(symbol);
+                } else if d.init.is_some() && self.handles.contains(&symbol) {
+                    // A second `var` declaration with a non-handle initializer
+                    // overwrites the handle value.
+                    self.written_handles.insert(symbol);
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, d);
+    }
+
+    fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left {
+            if let Some(symbol) = self.reference_symbol(id) {
+                self.written_handles.insert(symbol);
+                self.written_callables.insert(symbol);
+            }
+        }
+        oxc_ast_visit::walk::walk_assignment_expression(self, a);
+    }
+
+    fn visit_update_expression(&mut self, u: &UpdateExpression<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &u.argument {
+            if let Some(symbol) = self.reference_symbol(id) {
+                self.written_handles.insert(symbol);
+                self.written_callables.insert(symbol);
+            }
+        }
+        oxc_ast_visit::walk::walk_update_expression(self, u);
+    }
+}
+
+impl FrameCallbackScan<'_> {
+    fn reference_symbol(&self, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        let reference_id = id.reference_id.get()?;
+        self.scoping.get_reference(reference_id).symbol_id()
+    }
+}
+
+fn frame_init_is_request(expr: &Expression<'_>) -> bool {
+    match expr {
+        Expression::CallExpression(call) => {
+            matches!(&call.callee, Expression::Identifier(id) if id.name.as_str() == "requestAnimationFrame")
+        }
+        Expression::ParenthesizedExpression(p) => frame_init_is_request(&p.expression),
+        Expression::TSAsExpression(e) => frame_init_is_request(&e.expression),
+        Expression::TSSatisfiesExpression(e) => frame_init_is_request(&e.expression),
+        Expression::TSNonNullExpression(e) => frame_init_is_request(&e.expression),
+        _ => false,
+    }
+}
+
+/// Literal handles must be integers representable by the runtime's `int`
+/// handle type; `cancelAnimationFrame(1.5)` must not truncate to handle 1.
+fn frame_handle_literal(value: f64) -> bool {
+    value.is_finite()
+        && value.fract() == 0.0
+        && value >= f64::from(i32::MIN)
+        && value <= f64::from(i32::MAX)
+}
+
+fn frame_handle_is_valid(
+    expr: &Expression<'_>,
+    scoping: &Scoping,
+    handles: &HashSet<SymbolId>,
+) -> bool {
+    match expr {
+        Expression::NumericLiteral(literal) => frame_handle_literal(literal.value),
+        Expression::UnaryExpression(u)
+            if matches!(u.operator, UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation) =>
+        {
+            matches!(&u.argument, Expression::NumericLiteral(literal) if frame_handle_literal(literal.value))
+        }
+        Expression::Identifier(id) => {
+            let Some(reference_id) = id.reference_id.get() else {
+                return false;
+            };
+            scoping
+                .get_reference(reference_id)
+                .symbol_id()
+                .is_some_and(|symbol| handles.contains(&symbol))
+        }
+        Expression::ParenthesizedExpression(p) => {
+            frame_handle_is_valid(&p.expression, scoping, handles)
+        }
+        Expression::TSAsExpression(e) => frame_handle_is_valid(&e.expression, scoping, handles),
+        Expression::TSSatisfiesExpression(e) => {
+            frame_handle_is_valid(&e.expression, scoping, handles)
+        }
+        Expression::TSNonNullExpression(e) => {
+            frame_handle_is_valid(&e.expression, scoping, handles)
+        }
+        _ => false,
+    }
+}
+
+fn frame_callback_is_callable(
+    expr: &Expression<'_>,
+    scoping: &Scoping,
+    callables: &HashMap<SymbolId, bool>,
+) -> bool {
+    match expr {
+        Expression::ArrowFunctionExpression(a) => !a.r#async && frame_params_fit(&a.params, false),
+        Expression::FunctionExpression(f) => !f.r#async && frame_params_fit(&f.params, false),
+        Expression::Identifier(id) => {
+            let Some(reference_id) = id.reference_id.get() else {
+                return false;
+            };
+            scoping
+                .get_reference(reference_id)
+                .symbol_id()
+                .and_then(|symbol| callables.get(&symbol))
+                .copied()
+                .unwrap_or(false)
+        }
+        Expression::ParenthesizedExpression(p) => {
+            frame_callback_is_callable(&p.expression, scoping, callables)
+        }
+        Expression::TSAsExpression(e) => {
+            frame_callback_is_callable(&e.expression, scoping, callables)
+        }
+        Expression::TSSatisfiesExpression(e) => {
+            frame_callback_is_callable(&e.expression, scoping, callables)
+        }
+        Expression::TSNonNullExpression(e) => {
+            frame_callback_is_callable(&e.expression, scoping, callables)
+        }
+        _ => false,
+    }
+}
+
+struct FrameUsageVisitor<'s> {
+    roots: &'s HashMap<String, HashSet<u32>>,
+    scoping: &'s Scoping,
+    callables: &'s HashMap<SymbolId, bool>,
+    handles: &'s HashSet<SymbolId>,
+    consumed: HashSet<u32>,
+    out: Vec<(u32, String, String, &'static str)>,
+}
+
+impl FrameUsageVisitor<'_> {
+    fn is_root(&self, id: &IdentifierReference<'_>) -> bool {
+        self.roots.get(id.name.as_str()).is_some_and(|spans| spans.contains(&id.span.start))
+    }
+
+    fn reject(
+        &mut self,
+        span: Span,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+        code: &'static str,
+    ) {
+        self.out.push((span.start, message.into(), hint.into(), code));
+    }
+
+    fn validate_call(&mut self, name: &str, call: &CallExpression<'_>) {
+        if call.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_))) {
+            self.reject(
+                call.span,
+                format!("`{name}(...)` does not accept spread arguments"),
+                "Pass the callback and handle explicitly",
+                "mx-js-syntax",
+            );
+            return;
+        }
+        if call.arguments.len() != 1 {
+            let expected = if name == "requestAnimationFrame" { "a callback" } else { "a handle" };
+            self.reject(
+                call.span,
+                format!("`{name}()` takes exactly one argument ({expected})"),
+                format!("Pass {expected}"),
+                "mx-js-syntax",
+            );
+            return;
+        }
+        if name == "requestAnimationFrame" {
+            let callback = call.arguments[0].as_expression();
+            if !callback
+                .is_some_and(|expr| frame_callback_is_callable(expr, self.scoping, self.callables))
+            {
+                self.reject(
+                    call.arguments[0].span(),
+                    "`requestAnimationFrame` expects a synchronous function callback with at most one parameter",
+                    "Pass `() => ...` or `(timestamp: number) => ...`; async callbacks and extra parameters are not supported",
+                    "mx-js-syntax",
+                );
+            }
+        } else {
+            let handle = call.arguments[0].as_expression();
+            if !handle.is_some_and(|expr| frame_handle_is_valid(expr, self.scoping, self.handles)) {
+                self.reject(
+                    call.arguments[0].span(),
+                    "`cancelAnimationFrame` expects a handle returned by `requestAnimationFrame`",
+                    "Store the handle from `requestAnimationFrame` and pass it directly",
+                    "mx-js-syntax",
+                );
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for FrameUsageVisitor<'_> {
+    fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
+        if let Expression::Identifier(id) = &e.callee {
+            if self.is_root(id) {
+                self.consumed.insert(id.span.start);
+                self.validate_call(id.name.as_str(), e);
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, e);
+    }
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if self.is_root(id) && !self.consumed.contains(&id.span.start) {
+            self.consumed.insert(id.span.start);
+            self.reject(
+                id.span,
+                format!("`{}` is not a value", id.name.as_str()),
+                "Call it directly instead of storing the function",
+                "mx-js-member",
+            );
+        }
+    }
+}
+
+fn check_animation_frame_usage(
+    program: &Program,
+    file_path: &str,
+    offsets: &[usize],
+) -> Vec<LintError> {
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+    let mut roots: HashMap<String, HashSet<u32>> = HashMap::new();
+    for (atom, refs) in scoping.root_unresolved_references() {
+        if !matches!(atom.as_str(), "requestAnimationFrame" | "cancelAnimationFrame") {
+            continue;
+        }
+        let spans = roots.entry(atom.to_string()).or_default();
+        for ref_id in refs {
+            let node_id = scoping.get_reference(*ref_id).node_id();
+            spans.insert(semantic.nodes().get_node(node_id).span().start);
+        }
+    }
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let skip = collect_skip_spans(program);
+    let mut scan = FrameCallbackScan {
+        scoping,
+        callables: HashMap::new(),
+        handles: HashSet::new(),
+        written_handles: HashSet::new(),
+        written_callables: HashSet::new(),
+    };
+    scan.visit_program(program);
+    scan.handles.retain(|symbol| !scan.written_handles.contains(symbol));
+    scan.callables.retain(|symbol, _| !scan.written_callables.contains(symbol));
+    let mut visitor = FrameUsageVisitor {
+        roots: &roots,
+        scoping,
+        callables: &scan.callables,
+        handles: &scan.handles,
+        consumed: HashSet::new(),
+        out: Vec::new(),
+    };
+    visitor.visit_program(program);
+    visitor.out.retain(|(start, ..)| {
+        !skip.intrinsics.contains(start)
+            && !skip.tags.contains(start)
+            && !skip.type_ranges.iter().any(|(s, e)| *start >= *s && *start < *e)
+    });
+    visitor.out.sort_by_key(|(start, ..)| *start);
+    visitor
+        .out
+        .into_iter()
+        .map(|(start, message, hint, code)| {
+            let (line, col) = offset_to_line_col_fast(offsets, start);
+            LintError {
+                severity: "error".into(),
+                code: code.into(),
+                message,
+                suggestion: Some(hint),
+                file_path: file_path.into(),
+                line,
+                col,
+            }
+        })
+        .collect()
+}
+
 fn build_line_offsets(source: &str) -> Vec<usize> {
     let mut offsets = vec![0];
     for (i, ch) in source.char_indices() {
@@ -10703,6 +11075,8 @@ pub fn check_with_imports_and_enums(
         errors.extend(check_storage_usage(&ret.program, file_path, &offsets));
         // `morphClipboard` surface: method-only calls with exact arity.
         errors.extend(check_clipboard_usage(&ret.program, file_path, &offsets));
+        // `requestAnimationFrame` / `cancelAnimationFrame`: direct calls only.
+        errors.extend(check_animation_frame_usage(&ret.program, file_path, &offsets));
         // Unemittable operators (`delete`, `>>>`, unsupported `typeof`/
         // `instanceof` shapes).
         errors.extend(check_js_operators(
@@ -10884,7 +11258,6 @@ static UNSUPPORTED_GLOBALS: &[&str] = &[
     "alert",
     "prompt",
     "confirm",
-    "requestAnimationFrame",
 ];
 
 /// JS builtins with no native counterpart: the translator passes them

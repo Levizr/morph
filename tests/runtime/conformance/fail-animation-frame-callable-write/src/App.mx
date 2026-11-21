@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-animation-frame-callable-write", width: 640, height: 480 }
+
+function tick(timestamp: number) {
+  console.log(timestamp)
+}
+
+export default function App() {
+  tick = () => console.log("replaced")
+  requestAnimationFrame(tick)
+  return (<body><text>x</text></body>)
+}

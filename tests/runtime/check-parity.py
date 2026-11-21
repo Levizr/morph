@@ -158,6 +158,20 @@ EXPECTED_REJECTIONS = {
     "clipboard_arity": {"mx-js-syntax"},
     "clipboard_spread": {"mx-js-syntax"},
     "clipboard_value": {"mx-js-member"},
+    "animation_frame_arity": {"mx-js-syntax"},
+    "animation_frame_spread": {"mx-js-syntax"},
+    "animation_frame_value": {"mx-js-member"},
+    "animation_frame_callback": {"mx-js-syntax"},
+    "animation_frame_params": {"mx-js-syntax"},
+    "animation_frame_cancel_value": {"mx-js-member"},
+    "animation_frame_cancel_arg": {"mx-js-syntax"},
+    "animation_frame_noncallable": {"mx-js-syntax"},
+    "animation_frame_named_params": {"mx-js-syntax"},
+    "animation_frame_handle_write": {"mx-js-syntax"},
+    "animation_frame_nested_named": {"mx-js-syntax"},
+    "animation_frame_async": {"mx-js-syntax"},
+    "animation_frame_cancel_fraction": {"mx-js-syntax"},
+    "animation_frame_callable_write": {"mx-js-syntax"},
 }
 
 
@@ -2416,6 +2430,179 @@ case(
     export default function App() {
       const clip = morphClipboard
       return (<body><text>{clip}</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_api",
+    """
+    const initial = requestAnimationFrame((timestamp) => {
+      console.log("frame", timestamp >= 0)
+    })
+    function named(timestamp: number) {
+      console.log("named", timestamp >= 0)
+    }
+    export default function App() {
+      const zero = requestAnimationFrame(() => console.log("zero"))
+      const typed = requestAnimationFrame((timestamp: number) => {
+        console.log("typed", timestamp >= 0)
+      })
+      requestAnimationFrame(named)
+      cancelAnimationFrame(initial)
+      cancelAnimationFrame(zero)
+      cancelAnimationFrame(typed)
+      return (<body><text>{String(initial > 0)}</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_cancel_arg",
+    """
+    export default function App() {
+      cancelAnimationFrame("1")
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_noncallable",
+    """
+    export default function App() {
+      const handle = requestAnimationFrame(() => console.log("frame"))
+      requestAnimationFrame(handle)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_named_params",
+    """
+    function tick(timestamp) {
+      console.log(timestamp)
+    }
+    export default function App() {
+      requestAnimationFrame(tick)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_handle_write",
+    """
+    export default function App() {
+      let handle = requestAnimationFrame(() => console.log("frame"))
+      handle = "not a handle"
+      cancelAnimationFrame(handle)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_nested_named",
+    """
+    export default function App() {
+      const start = () => {
+        function tick() {
+          console.log("frame")
+        }
+        requestAnimationFrame(tick)
+      }
+      return (<body><button onClick={start}>go</button></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_async",
+    """
+    async function tick(timestamp: number) {
+      console.log(timestamp)
+    }
+    export default function App() {
+      requestAnimationFrame(async (timestamp) => {
+        await Promise.resolve(timestamp)
+        console.log(timestamp)
+      })
+      requestAnimationFrame(tick)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_cancel_fraction",
+    """
+    export default function App() {
+      cancelAnimationFrame(1.5)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_callable_write",
+    """
+    function tick(timestamp: number) {
+      console.log(timestamp)
+    }
+    export default function App() {
+      tick = () => console.log("replaced")
+      requestAnimationFrame(tick)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_arity",
+    """
+    export default function App() {
+      requestAnimationFrame()
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_spread",
+    """
+    export default function App() {
+      const callbacks = [() => console.log("frame")]
+      requestAnimationFrame(...callbacks)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_value",
+    """
+    export default function App() {
+      const raf = requestAnimationFrame
+      raf(() => console.log("frame"))
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_callback",
+    """
+    export default function App() {
+      requestAnimationFrame(42)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_params",
+    """
+    export default function App() {
+      requestAnimationFrame((a, b) => console.log(a, b))
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "animation_frame_cancel_value",
+    """
+    export default function App() {
+      const stop = cancelAnimationFrame
+      stop(1)
+      return (<body><text>x</text></body>)
     }
     """,
 )

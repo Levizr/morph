@@ -1,0 +1,7 @@
+export const windowConfig = { title: "fail-animation-frame-noncallable", width: 640, height: 480 }
+
+export default function App() {
+  const handle = requestAnimationFrame(() => console.log("frame"))
+  requestAnimationFrame(handle)
+  return (<body><text>x</text></body>)
+}

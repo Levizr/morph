@@ -175,6 +175,11 @@ impl Compiler {
         if has("MORPH_FEATURE_TASKS") {
             srcs.push(runtime_dir.join("reactivity/task.cpp"));
         }
+        // Frame scheduler only when the app schedules requestAnimationFrame
+        // callbacks.
+        if has("MORPH_FEATURE_ANIMATION_FRAME") {
+            srcs.push(runtime_dir.join("core/animation_frame.cpp"));
+        }
         // Fetch stack only when `fetch(` appears in the project.
         if has("MORPH_FEATURE_NET") {
             srcs.push(runtime_dir.join("net/net.cpp"));

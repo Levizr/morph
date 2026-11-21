@@ -3922,7 +3922,10 @@ impl<'a> CppTranslator<'a> {
                 // the type (instead of `auto`) lets escaping declarations
                 // wrap in `shared_ptr` so cleanup closures capture the
                 // handle safely (docs/dev/bugs#4).
-                if matches!(id.name.as_str(), "setTimeout" | "setInterval") {
+                if matches!(
+                    id.name.as_str(),
+                    "setTimeout" | "setInterval" | "requestAnimationFrame" | "cancelAnimationFrame"
+                ) {
                     return Some("int".to_string());
                 }
                 // Ambient function return types let `make().name` choose
@@ -8803,10 +8806,29 @@ impl<'a> CppTranslator<'a> {
             "undefined" => Some("undefined"),
             "NaN" | "Infinity" => Some("number"),
             "console" => Some("object"),
-            "Object" | "Array" | "Function" | "String" | "Number" | "Boolean" | "Date"
-            | "RegExp" | "Map" | "Set" | "URL" | "URLSearchParams" | "Promise" | "Error"
-            | "fetch" | "setTimeout" | "setInterval" | "clearTimeout" | "clearInterval"
-            | "parseInt" | "parseFloat" => Some("function"),
+            "Object"
+            | "Array"
+            | "Function"
+            | "String"
+            | "Number"
+            | "Boolean"
+            | "Date"
+            | "RegExp"
+            | "Map"
+            | "Set"
+            | "URL"
+            | "URLSearchParams"
+            | "Promise"
+            | "Error"
+            | "fetch"
+            | "setTimeout"
+            | "setInterval"
+            | "clearTimeout"
+            | "clearInterval"
+            | "requestAnimationFrame"
+            | "cancelAnimationFrame"
+            | "parseInt"
+            | "parseFloat" => Some("function"),
             _ => None,
         }
     }
@@ -10687,6 +10709,40 @@ impl<'a> CppTranslator<'a> {
                 let args: Vec<String> =
                     call.arguments.iter().map(|a| self.emit_argument(a)).collect();
                 return format!("morph::net::fetch({})", args.join(", "));
+            }
+            if id.name.as_str() == "requestAnimationFrame"
+                && self.builtin_name_unshadowed("requestAnimationFrame")
+            {
+                self.ctx.needed.insert("\"../../runtime/cpp/core/animation_frame.h\"".to_string());
+                let Some(arg) = call.arguments.first() else {
+                    return "0".to_string();
+                };
+                // The callback's first parameter is the frame timestamp.
+                let param_span = match arg.as_expression() {
+                    Some(Expression::ArrowFunctionExpression(a)) => a.params.items.first(),
+                    Some(Expression::FunctionExpression(f)) => f.params.items.first(),
+                    _ => None,
+                }
+                .map(|p| p.span.start);
+                if let Some(span) = param_span {
+                    self.ctx.contextual_param_types.insert(span, "double".to_string());
+                }
+                let callback = self.emit_argument(arg);
+                if let Some(span) = param_span {
+                    self.ctx.contextual_param_types.remove(&span);
+                }
+                return format!("morph::request_animation_frame({callback})");
+            }
+            if id.name.as_str() == "cancelAnimationFrame"
+                && self.builtin_name_unshadowed("cancelAnimationFrame")
+            {
+                self.ctx.needed.insert("\"../../runtime/cpp/core/animation_frame.h\"".to_string());
+                let handle = call
+                    .arguments
+                    .first()
+                    .map(|arg| self.emit_argument(arg))
+                    .unwrap_or_else(|| "0".to_string());
+                return format!("morph::cancel_animation_frame({handle})");
             }
             if matches!(
                 id.name.as_str(),

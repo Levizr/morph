@@ -12,6 +12,7 @@ This section documents all core Morph APIs. Most are imported from the `'morph'`
 | [`morphEffect`](morphEffect.md) | Side effects with cleanup | Inside component function |
 | [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (native global) |
 | [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text read/write | Anywhere (native global; needs a live window) |
+| [`requestAnimationFrame` / `cancelAnimationFrame`](requestAnimationFrame.md) | One-shot callback scheduling on the next native frame | Anywhere (native globals) |
 | [`Window` / `useWindow`](windows.md) | Runtime windows: open, control, navigate | Component body / event handlers (handles are WID ids) |
 
 ## Importing
@@ -23,7 +24,7 @@ import { morphState, morphShared, morphEvent, morphEffect } from 'morph'
 import { Window, useWindow } from 'morph'
 ```
 
-`morphStorage` and `morphClipboard` are native globals, not imports: use them directly (for example `morphStorage.getItem("theme")` or `morphClipboard.readText()`). `localStorage` and `navigator.clipboard` remain rejected because their event, origin, permission, and Promise contracts differ; see [`morphStorage`](morphStorage.md) and [`morphClipboard`](morphClipboard.md).
+`morphStorage`, `morphClipboard`, `requestAnimationFrame`, and `cancelAnimationFrame` are native globals, not imports: use them directly (for example `morphStorage.getItem("theme")`, `morphClipboard.readText()`, or `requestAnimationFrame(callback)`). `localStorage`, `navigator.clipboard`, and `alert`/`confirm`/`prompt` remain rejected because their event, origin, permission, Promise, and page-modal contracts differ; see [`morphStorage`](morphStorage.md), [`morphClipboard`](morphClipboard.md), and [`requestAnimationFrame`](requestAnimationFrame.md).
 
 ## Scope Rules (Enforced by Linter)
 

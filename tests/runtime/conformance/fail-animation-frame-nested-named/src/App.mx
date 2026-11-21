@@ -1,0 +1,11 @@
+export const windowConfig = { title: "fail-animation-frame-nested-named", width: 640, height: 480 }
+
+export default function App() {
+  const start = () => {
+    function tick() {
+      console.log("frame")
+    }
+    requestAnimationFrame(tick)
+  }
+  return (<body><button onClick={start}>go</button></body>)
+}

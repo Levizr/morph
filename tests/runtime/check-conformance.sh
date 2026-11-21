@@ -101,6 +101,7 @@ run_pass pass-arguments
 run_pass pass-js-5g
 run_pass pass-js-6a
 run_pass pass-js-6b
+run_pass pass-js-6c
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -278,6 +279,20 @@ run_fail fail-clipboard-bracket mx-js-member
 run_fail fail-clipboard-arity mx-js-syntax
 run_fail fail-clipboard-spread mx-js-syntax
 run_fail fail-clipboard-value mx-js-member
+run_fail fail-animation-frame-arity mx-js-syntax
+run_fail fail-animation-frame-spread mx-js-syntax
+run_fail fail-animation-frame-value mx-js-member
+run_fail fail-animation-frame-callback mx-js-syntax
+run_fail fail-animation-frame-params mx-js-syntax
+run_fail fail-animation-frame-cancel-value mx-js-member
+run_fail fail-animation-frame-cancel-arg mx-js-syntax
+run_fail fail-animation-frame-noncallable mx-js-syntax
+run_fail fail-animation-frame-named-params mx-js-syntax
+run_fail fail-animation-frame-handle-write mx-js-syntax
+run_fail fail-animation-frame-nested-named mx-js-syntax
+run_fail fail-animation-frame-async mx-js-syntax
+run_fail fail-animation-frame-cancel-fraction mx-js-syntax
+run_fail fail-animation-frame-callable-write mx-js-syntax
 
 echo "[conformance] $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

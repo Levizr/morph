@@ -1,0 +1,14 @@
+export const windowConfig = { title: "fail-animation-frame-async", width: 640, height: 480 }
+
+async function tick(timestamp: number) {
+  console.log(timestamp)
+}
+
+export default function App() {
+  requestAnimationFrame(async (timestamp) => {
+    await Promise.resolve(timestamp)
+    console.log(timestamp)
+  })
+  requestAnimationFrame(tick)
+  return (<body><text>x</text></body>)
+}

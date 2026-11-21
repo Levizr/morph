@@ -1,0 +1,6 @@
+export const windowConfig = { title: "fail-animation-frame-arity", width: 640, height: 480 }
+
+export default function App() {
+  requestAnimationFrame()
+  return (<body><text>x</text></body>)
+}

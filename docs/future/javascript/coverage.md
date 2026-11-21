@@ -114,14 +114,14 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **5G** | Lower-priority operators and build-time constants | 0 | operator/docs | ✅ Shipped: `void`, `>>>`/`>>>=`, `delete` on plain objects, and `import.meta.env` constants from `morph.config.json` |
 | **6A** | Persistent storage | 0 | platform API | ✅ Shipped: `morphStorage` is a method-only, per-app, file-backed string store with atomic writes, a 1 MiB cap, and corrupt-file recovery; the `localStorage` name is not reused because the contract differs (Name Follows Behavior) |
 | **6B** | Clipboard | 0 | platform API | ✅ Shipped: `morphClipboard.readText()`/`writeText()` are synchronous, method-only, text-only, and permission-free; no-window access degrades to `""`/`false`; the `navigator.clipboard` name is not reused |
-| **6C** | `requestAnimationFrame` | 0 | platform API | Next-frame coroutine |
+| **6C** | `requestAnimationFrame` | 0 | platform API | ✅ Shipped: callbacks run once at the start of the next frame with a shared millisecond timestamp, numeric handles, next-frame scheduling, and cancellation; multi-parameter callbacks, first-class uses, and non-handle cancellation arguments are rejected |
 | **6D** | Native dialogs | 0 | platform API | Open/save/message dialogs |
 | **6E** | Global helpers | 0 | runtime helpers | `isNaN`, `isFinite`, URI helpers, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, random UUID |
 | **6F** | JSX spread props | 0 + prop analysis | component prop analysis | `<Card {...props} />` passes required-prop analysis |
 | **6G** | Component children | 0 | JSX contract | Either supported or kept as an explicit v1 rejection with docs |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
-Parts 0–5 and 6A are shipped. Parts 6B–6D are the remaining app-logic path and block the three reference apps. 6E onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
+Parts 0–5 and 6A–6C are shipped. Part 6D is the remaining app-logic path and blocks the three reference apps. 6E onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
 
 ## Part 0 — Contract integrity
 
@@ -531,7 +531,11 @@ The runtime is GLFW-backed. `core/window.cpp` installs the backend when the firs
 
 ### 6C — `requestAnimationFrame`
 
-Next-frame coroutine for animation loops. Prefer a Morph-native name if the browser callback signature cannot be matched exactly.
+Shipped as the browser names `requestAnimationFrame` and `cancelAnimationFrame`. The scheduling contract matches the browser for the accepted subset: callbacks are one-shot, run at the start of the next frame, receive a millisecond timestamp measured from app start, share one timestamp per frame, return positive numeric handles, and can be cancelled before they run. A callback scheduled from inside a frame callback waits for the next frame. Cancelling from an earlier callback in the same batch wins.
+
+The runtime lives in `core/animation_frame.h`/`.cpp` and is feature-gated by `MORPH_FEATURE_ANIMATION_FRAME`; the generated main loop pumps `run_animation_frames()` before tasks and effects, and apps that never request a frame do not link the scheduler. The linter accepts synchronous inline functions/arrows with zero or one parameter and named callables whose single parameter is annotated with a numeric type; untyped named parameters, parameter defaults, and async callbacks are rejected. Multi-parameter callbacks, spreads, first-class uses, reassigned callback or handle variables, and cancellation arguments that do not provably hold an integer handle are rejected with `mx-js-syntax`/`mx-js-member`.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-js-6c` builds module-scope and component callbacks, zero/one-parameter callbacks, named callbacks, next-frame chains, handle storage, and cancellation. Fourteen `fail-animation-frame-*` fixtures cover arity, spreads, bare values, non-callable arguments, multi-parameter, async, and untyped named callbacks, nested named callbacks, non-handle and fractional cancellation, and reassigned callbacks or handles. `tests/runtime/check-animation-frame.sh` covers no requests, zero/one-parameter invocation, shared timestamps, next-frame scheduling, pre-run cancellation, and cancellation from an earlier callback, with and without exceptions. `check-parity.py` builds `animation_frame_api` and expects the rejection cases.
 
 ### 6D — Native dialogs
 
@@ -679,7 +683,8 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 5G — Lower-priority operators and build-time constants | ✅ Shipped |
 | Part 6A — Persistent storage (`morphStorage`) | ✅ Shipped; method-only, per-app file, atomic writes, 1 MiB cap |
 | Part 6B — Clipboard (`morphClipboard`) | ✅ Shipped; synchronous, method-only, text-only, no permissions, `""`/`false` without a window |
-| Parts 6C–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
+| Part 6C — `requestAnimationFrame` | ✅ Shipped; one-shot next-frame callbacks, shared timestamps, numeric handles, cancellation |
+| Parts 6D–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page

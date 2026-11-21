@@ -813,14 +813,15 @@
         "file": "api/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, scope rules, and the module-path identity model.",
+        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, requestAnimationFrame, scope rules, and the module-path identity model.",
         "keywords": [
           "morph api reference",
           "morphState morphShared morphEvent",
           "morphClipboard",
+          "requestAnimationFrame",
           "morph api overview"
         ],
-        "lastUpdated": "2026-11-19",
+        "lastUpdated": "2026-11-20",
         "publishedAt": "2026-09-16",
         "priority": "0.9",
         "changefreq": "monthly"
@@ -839,9 +840,10 @@
           "name follows behavior",
           "morphStorage vs localStorage",
           "morphClipboard vs navigator.clipboard",
+          "requestAnimationFrame vs browser",
           "morphState vs useState"
         ],
-        "lastUpdated": "2026-11-19",
+        "lastUpdated": "2026-11-20",
         "publishedAt": "2026-11-19",
         "priority": 0.8,
         "changefreq": "monthly"
@@ -960,6 +962,28 @@
         ],
         "lastUpdated": "2026-11-19",
         "publishedAt": "2026-11-19",
+        "priority": 0.9,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "requestAnimationFrame API Reference",
+        "sidebarTitle": "requestAnimationFrame",
+        "slug": "api/request-animation-frame",
+        "file": "api/requestAnimationFrame",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "requestAnimationFrame and cancelAnimationFrame: one-shot next-frame callbacks with shared millisecond timestamps, numeric handles, next-frame scheduling, and cancellation; rejected callback and handle forms are documented.",
+        "keywords": [
+          "requestAnimationFrame api",
+          "cancelAnimationFrame",
+          "morph animation frame",
+          "morph requestAnimationFrame",
+          "morph frame callback",
+          "morph animation loop",
+          "requestAnimationFrame vs browser"
+        ],
+        "lastUpdated": "2026-11-20",
+        "publishedAt": "2026-11-20",
         "priority": 0.9,
         "changefreq": "monthly"
       },

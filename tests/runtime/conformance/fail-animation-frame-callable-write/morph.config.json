@@ -1,0 +1,5 @@
+{
+  "name": "fail-animation-frame-callable-write",
+  "version": "0.1.0",
+  "entry": "src/App.mx"
+}

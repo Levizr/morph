@@ -1,0 +1,7 @@
+export const windowConfig = { title: "fail-animation-frame-spread", width: 640, height: 480 }
+
+export default function App() {
+  const callbacks = [() => console.log("frame")]
+  requestAnimationFrame(...callbacks)
+  return (<body><text>x</text></body>)
+}

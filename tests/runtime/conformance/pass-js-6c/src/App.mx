@@ -1,0 +1,47 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-js-6c", width: 640, height: 480 }
+
+// Module scope: the first frame callback runs before any window renders.
+const initial = requestAnimationFrame((timestamp) => {
+  console.log("frame-initial", timestamp >= 0)
+})
+console.log("frame-handle", initial > 0)
+
+function namedFrame(timestamp: number) {
+  console.log("frame-named", timestamp >= 0)
+}
+
+export default function App() {
+  const [ticks, setTicks] = morphState(0)
+  const [status, setStatus] = morphState("idle")
+
+  const start = () => {
+    requestAnimationFrame(namedFrame)
+    requestAnimationFrame((first: number) => {
+      setTicks(1)
+      requestAnimationFrame((second) => {
+        setTicks(2)
+        requestAnimationFrame(() => {
+          setTicks(3)
+          setStatus(second >= first ? "monotonic" : "bad")
+        })
+      })
+    })
+  }
+
+  const stop = () => {
+    cancelAnimationFrame(initial)
+    const handle = requestAnimationFrame(() => console.log("never"))
+    cancelAnimationFrame(handle)
+    setStatus("cancelled")
+  }
+
+  return (
+    <body>
+      <text>frame {ticks} {status}</text>
+      <button onClick={start}>start</button>
+      <button onClick={stop}>stop</button>
+    </body>
+  )
+}

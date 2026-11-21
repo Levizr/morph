@@ -50,6 +50,7 @@ set(RUNTIME_SOURCES
     ${RUNTIME_DIR}/core/node/events.cpp
     ${RUNTIME_DIR}/core/node/paint_order.cpp
     ${RUNTIME_DIR}/core/window.cpp
+    ${RUNTIME_DIR}/core/animation_frame.cpp
     ${RUNTIME_DIR}/core/compositor.cpp
     ${RUNTIME_DIR}/render/gl_renderer.cpp
     ${RUNTIME_DIR}/reactivity/effect.cpp
@@ -116,6 +117,7 @@ target_compile_definitions(morph_devrt PRIVATE
     MORPH_FEATURE_TEXT_SHADOW
     MORPH_FEATURE_REACTIVITY
     MORPH_FEATURE_TASKS
+    MORPH_FEATURE_ANIMATION_FRAME
     MORPH_FEATURE_NET
     MORPH_FEATURE_OWNERSHIP
     MORPH_FEATURE_PAGECACHE

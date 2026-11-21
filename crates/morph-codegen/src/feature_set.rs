@@ -383,6 +383,13 @@ impl FeatureSet {
             {
                 self.features.insert("tasks".into());
             }
+            if has("request_animation_frame(")
+                || has("requestAnimationFrame(")
+                || has("cancel_animation_frame(")
+                || has("cancelAnimationFrame(")
+            {
+                self.features.insert("animation_frame".into());
+            }
             // Ownership keys inside `new Window` opts (pre-morpher text
             // keeps `parent:`/`modal:`/`role:` literally). Over-approx is
             // safe: a user data object with a `parent` key just keeps the
@@ -489,6 +496,13 @@ impl FeatureSet {
                         || t.contains("morph::Task")
                     {
                         self.features.insert("tasks".into());
+                    }
+                    if t.contains("requestAnimationFrame(")
+                        || t.contains("request_animation_frame(")
+                        || t.contains("cancelAnimationFrame(")
+                        || t.contains("cancel_animation_frame(")
+                    {
+                        self.features.insert("animation_frame".into());
                     }
                     if t.contains("fetch(") || t.contains("morph::net::") {
                         self.features.insert("net".into());
@@ -638,6 +652,9 @@ impl FeatureSet {
         if self.features.contains("reactivity") {
             h.push("reactivity/signal.h".into());
         }
+        if self.features.contains("animation_frame") {
+            h.push("core/animation_frame.h".into());
+        }
         if self.features.contains("channels") {
             h.push("reactivity/channel.h".into());
         }
@@ -768,6 +785,9 @@ impl FeatureSet {
         }
         if self.features.contains("tasks") {
             d.push("MORPH_FEATURE_TASKS".into());
+        }
+        if self.features.contains("animation_frame") {
+            d.push("MORPH_FEATURE_ANIMATION_FRAME".into());
         }
         if self.features.contains("net") {
             d.push("MORPH_FEATURE_NET".into());

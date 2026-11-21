@@ -19,6 +19,7 @@
 
 #include "../core/window.h"
 #include "../core/window_manager.h"
+#include "../core/animation_frame.h"
 #include "../renderers/forge/forge.h"
 #include "../core/node.h"
 #include "../core/renderer.h"
@@ -565,6 +566,9 @@ int main() {
         float dt = std::chrono::duration<float>(now - lastFrameTime).count();
         if (dt > 0.1f) dt = 0.1f; // cap to prevent spiral of death
         lastFrameTime = now;
+
+        // Frame callbacks run before the frame commits, like requestAnimationFrame.
+        morph::run_animation_frames();
 
         // Run pending reactive effects
         morph::run_pending_effects();

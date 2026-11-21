@@ -118,7 +118,8 @@ int main(int argc, char** argv) {
         // effects and CSS transitions keep advancing. Sleeping here instead of
         // spinning on glfwPollEvents() keeps idle CPU usage near 0%.
         glfwWaitEventsTimeout(0.016);
-{% if tasks %}        morph::process_tasks();
+{% if animation_frame %}        morph::run_animation_frames();
+{% endif %}{% if tasks %}        morph::process_tasks();
 {% endif %}{% if reactive %}        morph::run_pending_effects();
 {% endif %}
         auto now = std::chrono::steady_clock::now();

@@ -1,0 +1,10 @@
+export const windowConfig = { title: "fail-animation-frame-named-params", width: 640, height: 480 }
+
+function tick(timestamp) {
+  console.log(timestamp)
+}
+
+export default function App() {
+  requestAnimationFrame(tick)
+  return (<body><text>x</text></body>)
+}

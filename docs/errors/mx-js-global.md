@@ -6,8 +6,7 @@
 
 Your code references a browser/JS global that does not exist in the native
 runtime — `document`, `window`, `localStorage`, `sessionStorage`, `navigator`,
-`location`, `history`, `screen`, `alert`, `prompt`, `confirm`, or
-`requestAnimationFrame`:
+`location`, `history`, `screen`, `alert`, `prompt`, or `confirm`:
 
 ```
 error : mx-js-global : `document` is not available in native runtime
@@ -24,8 +23,9 @@ state and effects replace reactivity needs, `fetch` + `setTimeout` exist
 natively, and anything else drops to C++.
 
 Supported native globals (usable without import): `console`, `fetch`,
-`setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `Promise`,
-`Error`, `morphStorage`, `morphClipboard`, `undefined`, `NaN`, `Infinity`.
+`setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`,
+`requestAnimationFrame`, `cancelAnimationFrame`, `Promise`, `Error`,
+`morphStorage`, `morphClipboard`, `undefined`, `NaN`, `Infinity`.
 
 ## Example that triggers it
 
@@ -55,7 +55,6 @@ export default function App() {
 | `localStorage` / `sessionStorage` | [`morphStorage`](../api/morphStorage.md) for synchronous per-app persistence; `morphShared` for in-memory state |
 | `navigator.clipboard` | [`morphClipboard`](../api/morphClipboard.md) for synchronous OS clipboard text |
 | `alert` / `prompt` / `confirm` | a Morph dialog component with `morphState` |
-| `requestAnimationFrame` | CSS animations/transitions or `morphEffect` + timers |
 | `location` / `history` | Morph windows and routing |
 | `navigator` / `screen` | window size from `windowConfig` / runtime info |
 
@@ -105,6 +104,8 @@ Do not disable this rule. These globals cannot exist in the binary.
   `localStorage` persistence
 - [`morphClipboard`](../api/morphClipboard.md) — the native replacement for
   `navigator.clipboard` text access
+- [`requestAnimationFrame`](../api/requestAnimationFrame.md) — next-frame
+  callbacks with browser-compatible names
 - [mx-js-member](mx-js-member.md) / [mx-js-method](mx-js-method.md) — unsupported
   members and methods
 - [mx-undefined](mx-undefined.md) — names that are simply unknown

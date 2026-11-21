@@ -1,0 +1,8 @@
+export const windowConfig = { title: "fail-animation-frame-handle-write", width: 640, height: 480 }
+
+export default function App() {
+  let handle = requestAnimationFrame(() => console.log("frame"))
+  handle = "not a handle"
+  cancelAnimationFrame(handle)
+  return (<body><text>x</text></body>)
+}

@@ -1,0 +1,7 @@
+export const windowConfig = { title: "fail-animation-frame-cancel-value", width: 640, height: 480 }
+
+export default function App() {
+  const stop = cancelAnimationFrame
+  stop(1)
+  return (<body><text>x</text></body>)
+}

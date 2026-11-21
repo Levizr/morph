@@ -71,12 +71,12 @@ The register records every public name that mirrors an external API, plus the Mo
 |---|---|---|---|---|
 | `fetch` | Web | `fetch` | subset | Request and response shapes match for accepted options; the rest is rejected |
 | `setTimeout` / `setInterval` / `clearTimeout` / `clearInterval` | Web | same | subset | Accepted callback shapes, timing, and extra-argument forwarding match; other shapes are rejected |
+| `requestAnimationFrame` / `cancelAnimationFrame` | Web | same | subset | Next-frame scheduling, timestamps, handles, one-shot callbacks, and cancellation match; multi-parameter callbacks and first-class uses are rejected (Shipped) |
 | `Date`, `Map`, `Set`, `RegExp`, `URL`, `URLSearchParams` | JS / Web | same | subset | Documented members match; unsupported flags, shapes, and members are rejected |
 | `localStorage` | Web | `morphStorage` | different | Method-only, per-app file, no `storage` event, no origin scope (Shipped) |
 | `useState` | React | `morphState` | different | Native signals, no VDOM; setter and render behavior differ |
 | `useEffect` | React | `morphEffect` | different | Signal-tracked dependencies; no stale-closure model |
 | `navigator.clipboard` | Web | `morphClipboard` | different | Synchronous OS text access, no permissions or Promises, no `ClipboardItem` MIME types (Shipped) |
-| `requestAnimationFrame` | Web | pending (Part 6C) | pending | The name survives only if timestamp and handle semantics match |
 | `alert` / `confirm` / `prompt` | Web | pending (Part 6D) | pending | Native dialogs are asynchronous, so the browser names cannot be reused; the exact name is decided with the part |
 | — | Morph-native | `morphShared`, `morphEvent`, `useWindow`, `Window`, `windowConfig` | native | No external counterpart; names are chosen freely |
 
