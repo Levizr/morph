@@ -1,6 +1,9 @@
 #include "window.h"
 #include "window_manager.h"
 #include "clipboard.h"
+#ifdef MORPH_FEATURE_DIALOG
+#include "dialog_native.h"
+#endif
 #include "renderers/flash/flash.h"
 #include "renderers/forge/forge.h"
 #include "renderers/forge/damage.h"
@@ -142,6 +145,11 @@ namespace morph {
 void installClipboardBackend() {
     clipboard_detail::set_backend({clipboardWrite, clipboardRead});
 }
+#ifdef MORPH_FEATURE_DIALOG
+void installDialogBackend() {
+    dialog_native::install();
+}
+#endif
 } // namespace morph
 
 // :hover / :active match a *set*: the pointer node plus every ancestor. These
@@ -766,6 +774,9 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
         glfwSetWindowFocusCallback(m_handle, windowFocusCb);
         s_clipboardWindow = m_handle;
         morph::installClipboardBackend();
+#ifdef MORPH_FEATURE_DIALOG
+        morph::installDialogBackend();
+#endif
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 #ifdef MORPH_FEATURE_CURSOR
         m_handCursor = glfwCreateStandardCursor(GLFW_HAND_CURSOR);

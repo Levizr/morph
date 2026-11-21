@@ -62,6 +62,7 @@ const NATIVE_GLOBALS: &[&str] = &[
     "arguments",
     "morphStorage",
     "morphClipboard",
+    "morphDialog",
 ];
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
@@ -10332,11 +10333,18 @@ struct NamespaceSpec {
     name: &'static str,
     methods: &'static [(&'static str, usize)],
     method_list: &'static str,
+    /// Methods whose single argument must be an object literal with exactly
+    /// these option keys, mapped to the accepted key list.
+    option_keys: &'static [(&'static str, &'static [&'static str])],
 }
 
 impl NamespaceSpec {
     fn arity(&self, method: &str) -> Option<usize> {
         self.methods.iter().find(|(name, _)| *name == method).map(|(_, arity)| *arity)
+    }
+
+    fn options(&self, method: &str) -> Option<&'static [&'static str]> {
+        self.option_keys.iter().find(|(name, _)| *name == method).map(|(_, keys)| *keys)
     }
 }
 
@@ -10347,6 +10355,7 @@ const STORAGE_NAMESPACE: NamespaceSpec = NamespaceSpec {
     name: "morphStorage",
     methods: STORAGE_METHODS,
     method_list: "getItem, setItem, removeItem, clear, key, or length()",
+    option_keys: &[],
 };
 
 const CLIPBOARD_METHODS: &[(&str, usize)] = &[("readText", 0), ("writeText", 1)];
@@ -10355,7 +10364,76 @@ const CLIPBOARD_NAMESPACE: NamespaceSpec = NamespaceSpec {
     name: "morphClipboard",
     methods: CLIPBOARD_METHODS,
     method_list: "readText or writeText",
+    option_keys: &[],
 };
+
+const DIALOG_METHODS: &[(&str, usize)] = &[
+    ("isAvailable", 0),
+    ("showOpen", 1),
+    ("showSave", 1),
+    ("showMessage", 1),
+    ("showConfirm", 1),
+    ("showPrompt", 1),
+];
+
+const DIALOG_OPEN_KEYS: &[&str] = &["title", "filter"];
+const DIALOG_SAVE_KEYS: &[&str] = &["title", "defaultName"];
+const DIALOG_MESSAGE_KEYS: &[&str] = &["title", "message"];
+const DIALOG_PROMPT_KEYS: &[&str] = &["title", "message", "defaultValue"];
+
+const DIALOG_NAMESPACE: NamespaceSpec = NamespaceSpec {
+    name: "morphDialog",
+    methods: DIALOG_METHODS,
+    method_list: "isAvailable(), showOpen(), showSave(), showMessage(), showConfirm(), or \
+                  showPrompt()",
+    option_keys: &[
+        ("showOpen", DIALOG_OPEN_KEYS),
+        ("showSave", DIALOG_SAVE_KEYS),
+        ("showMessage", DIALOG_MESSAGE_KEYS),
+        ("showConfirm", DIALOG_MESSAGE_KEYS),
+        ("showPrompt", DIALOG_PROMPT_KEYS),
+    ],
+};
+
+fn namespace_object_literal<'a, 'b>(
+    argument: &'b Argument<'a>,
+) -> Option<&'b ObjectExpression<'a>> {
+    fn strip<'a, 'b>(expr: &'b Expression<'a>) -> Option<&'b ObjectExpression<'a>> {
+        match expr {
+            Expression::ObjectExpression(object) => Some(object),
+            Expression::ParenthesizedExpression(p) => strip(&p.expression),
+            Expression::TSAsExpression(a) => strip(&a.expression),
+            Expression::TSSatisfiesExpression(s) => strip(&s.expression),
+            Expression::TSNonNullExpression(n) => strip(&n.expression),
+            Expression::TSTypeAssertion(t) => strip(&t.expression),
+            Expression::TSInstantiationExpression(i) => strip(&i.expression),
+            _ => None,
+        }
+    }
+    match argument {
+        Argument::ObjectExpression(object) => Some(object),
+        Argument::ParenthesizedExpression(p) => strip(&p.expression),
+        Argument::TSAsExpression(a) => strip(&a.expression),
+        Argument::TSSatisfiesExpression(s) => strip(&s.expression),
+        Argument::TSNonNullExpression(n) => strip(&n.expression),
+        Argument::TSTypeAssertion(t) => strip(&t.expression),
+        Argument::TSInstantiationExpression(i) => strip(&i.expression),
+        _ => None,
+    }
+}
+
+fn namespace_property_key(key: &PropertyKey<'_>) -> Option<String> {
+    match key {
+        PropertyKey::StaticIdentifier(id) => Some(id.name.to_string()),
+        PropertyKey::Identifier(id) => Some(id.name.to_string()),
+        PropertyKey::StringLiteral(string) => Some(string.value.to_string()),
+        _ => None,
+    }
+}
+
+fn option_key_list(keys: &[&str]) -> String {
+    keys.iter().map(|key| format!("`{key}`")).collect::<Vec<_>>().join(", ")
+}
 
 struct NamespaceUsageVisitor<'s> {
     spec: &'s NamespaceSpec,
@@ -10416,6 +10494,98 @@ impl NamespaceUsageVisitor<'_> {
                 format!("Pass exactly {expected} {plural}"),
                 "mx-js-syntax",
             );
+            return;
+        }
+        if let Some(keys) = self.spec.options(method) {
+            if let Some(argument) = call.arguments.first() {
+                let Some(options) = namespace_object_literal(argument) else {
+                    self.reject(
+                        argument.span(),
+                        format!(
+                            "`{}.{method}()` expects an options object literal",
+                            self.spec.name
+                        ),
+                        format!("Pass an object with {}", option_key_list(keys)),
+                        "mx-js-syntax",
+                    );
+                    return;
+                };
+                self.validate_options(method, options, keys);
+            }
+        }
+    }
+
+    fn validate_options(
+        &mut self,
+        method: &str,
+        options: &ObjectExpression<'_>,
+        keys: &'static [&'static str],
+    ) {
+        let mut seen = HashSet::new();
+        for property in &options.properties {
+            match property {
+                ObjectPropertyKind::SpreadProperty(_) => {
+                    self.reject(
+                        options.span,
+                        format!("`{}.{method}()` does not accept spread options", self.spec.name),
+                        "Pass each option explicitly",
+                        "mx-js-syntax",
+                    );
+                    return;
+                }
+                ObjectPropertyKind::ObjectProperty(p) => {
+                    if p.method || p.kind != PropertyKind::Init {
+                        self.reject(
+                            p.span,
+                            format!("`{}.{method}()` options are data properties", self.spec.name),
+                            "Pass `key: value` options",
+                            "mx-js-syntax",
+                        );
+                        return;
+                    }
+                    if p.computed {
+                        self.reject(
+                            p.key.span(),
+                            format!(
+                                "`{}.{method}()` does not accept computed option keys",
+                                self.spec.name
+                            ),
+                            "Use a static option name",
+                            "mx-js-member",
+                        );
+                        continue;
+                    }
+                    let Some(key) = namespace_property_key(&p.key) else {
+                        self.reject(
+                            p.key.span(),
+                            format!(
+                                "`{}.{method}()` does not accept computed option keys",
+                                self.spec.name
+                            ),
+                            "Use a static option name",
+                            "mx-js-member",
+                        );
+                        continue;
+                    };
+                    if !keys.contains(&key.as_str()) {
+                        self.reject(
+                            p.key.span(),
+                            format!("`{key}` is not an option of `{}.{method}()`", self.spec.name),
+                            format!("Use {}", option_key_list(keys)),
+                            "mx-js-member",
+                        );
+                        continue;
+                    }
+                    if !seen.insert(key.clone()) {
+                        self.reject(
+                            p.key.span(),
+                            format!("`{key}` is specified more than once"),
+                            "Remove the duplicate option",
+                            "mx-js-member",
+                        );
+                    }
+                }
+            }
         }
     }
 }
@@ -10601,6 +10771,10 @@ fn check_storage_usage(program: &Program, file_path: &str, offsets: &[usize]) ->
 
 fn check_clipboard_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
     check_namespace_usage(program, file_path, offsets, &CLIPBOARD_NAMESPACE)
+}
+
+fn check_dialog_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+    check_namespace_usage(program, file_path, offsets, &DIALOG_NAMESPACE)
 }
 
 /// A frame callback takes the millisecond timestamp as its only argument.
@@ -11075,6 +11249,8 @@ pub fn check_with_imports_and_enums(
         errors.extend(check_storage_usage(&ret.program, file_path, &offsets));
         // `morphClipboard` surface: method-only calls with exact arity.
         errors.extend(check_clipboard_usage(&ret.program, file_path, &offsets));
+        // `morphDialog` surface: method-only calls with validated options.
+        errors.extend(check_dialog_usage(&ret.program, file_path, &offsets));
         // `requestAnimationFrame` / `cancelAnimationFrame`: direct calls only.
         errors.extend(check_animation_frame_usage(&ret.program, file_path, &offsets));
         // Unemittable operators (`delete`, `>>>`, unsupported `typeof`/

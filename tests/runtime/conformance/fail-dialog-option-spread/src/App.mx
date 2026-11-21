@@ -1,0 +1,7 @@
+export const windowConfig = { title: "fail-dialog-option-spread", width: 640, height: 480 }
+
+export default function App() {
+  const extra = { title: "Open" }
+  morphDialog.showOpen({ ...extra })
+  return (<body><text>x</text></body>)
+}

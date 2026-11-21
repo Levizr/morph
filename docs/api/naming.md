@@ -77,7 +77,7 @@ The register records every public name that mirrors an external API, plus the Mo
 | `useState` | React | `morphState` | different | Native signals, no VDOM; setter and render behavior differ |
 | `useEffect` | React | `morphEffect` | different | Signal-tracked dependencies; no stale-closure model |
 | `navigator.clipboard` | Web | `morphClipboard` | different | Synchronous OS text access, no permissions or Promises, no `ClipboardItem` MIME types (Shipped) |
-| `alert` / `confirm` / `prompt` | Web | pending (Part 6D) | pending | Native dialogs are asynchronous, so the browser names cannot be reused; the exact name is decided with the part |
+| `alert` / `confirm` / `prompt` | Web | `morphDialog` | different | Native OS dialogs with separate title/message options, synchronous blocking, and empty-string cancellation; not page-owned browser modals (Shipped) |
 | — | Morph-native | `morphShared`, `morphEvent`, `useWindow`, `Window`, `windowConfig` | native | No external counterpart; names are chosen freely |
 
 ### Legacy names

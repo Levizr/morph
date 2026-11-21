@@ -25,7 +25,7 @@ natively, and anything else drops to C++.
 Supported native globals (usable without import): `console`, `fetch`,
 `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`,
 `requestAnimationFrame`, `cancelAnimationFrame`, `Promise`, `Error`,
-`morphStorage`, `morphClipboard`, `undefined`, `NaN`, `Infinity`.
+`morphStorage`, `morphClipboard`, `morphDialog`, `undefined`, `NaN`, `Infinity`.
 
 ## Example that triggers it
 
@@ -54,7 +54,7 @@ export default function App() {
 | `document` / `window` queries | Morph layout, state, and refs |
 | `localStorage` / `sessionStorage` | [`morphStorage`](../api/morphStorage.md) for synchronous per-app persistence; `morphShared` for in-memory state |
 | `navigator.clipboard` | [`morphClipboard`](../api/morphClipboard.md) for synchronous OS clipboard text |
-| `alert` / `prompt` / `confirm` | a Morph dialog component with `morphState` |
+| `alert` / `prompt` / `confirm` | [`morphDialog`](../api/morphDialog.md) for native message, confirm, prompt, and file dialogs; a Morph component with `morphState` for in-page UI |
 | `location` / `history` | Morph windows and routing |
 | `navigator` / `screen` | window size from `windowConfig` / runtime info |
 
@@ -106,6 +106,8 @@ Do not disable this rule. These globals cannot exist in the binary.
   `navigator.clipboard` text access
 - [`requestAnimationFrame`](../api/requestAnimationFrame.md) — next-frame
   callbacks with browser-compatible names
+- [`morphDialog`](../api/morphDialog.md) — native file and message dialogs
+  with synchronous results
 - [mx-js-member](mx-js-member.md) / [mx-js-method](mx-js-method.md) — unsupported
   members and methods
 - [mx-undefined](mx-undefined.md) — names that are simply unknown

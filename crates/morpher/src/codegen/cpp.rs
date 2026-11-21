@@ -3828,6 +3828,20 @@ impl<'a> CppTranslator<'a> {
                             _ => {}
                         }
                     }
+                    // `morphDialog` methods return paths/answers synchronously.
+                    if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "morphDialog")
+                        && self.builtin_name_unshadowed("morphDialog")
+                    {
+                        match member.property.name.as_str() {
+                            "isAvailable" | "showMessage" | "showConfirm" => {
+                                return Some("bool".to_string());
+                            }
+                            "showOpen" | "showSave" | "showPrompt" => {
+                                return Some("std::string".to_string());
+                            }
+                            _ => {}
+                        }
+                    }
                     // General Array.prototype methods keep their runtime
                     // result shapes so chained calls pick the right lowering.
                     if JS_ARRAY_METHODS.contains(&member.property.name.as_str())
@@ -10114,6 +10128,31 @@ impl<'a> CppTranslator<'a> {
                     }
                     _ => None,
                 }
+            }
+            (
+                "morphDialog",
+                "isAvailable" | "showOpen" | "showSave" | "showMessage" | "showConfirm"
+                | "showPrompt",
+            ) => {
+                if spread_count > 0 || !self.builtin_name_unshadowed("morphDialog") {
+                    return None;
+                }
+                self.ctx.needed.insert("\"../../runtime/cpp/core/dialog.h\"".to_string());
+                self.ctx.need("JsValue");
+                if method == "isAvailable" {
+                    return Some("morph::dialog::available()".to_string());
+                }
+                let options =
+                    fixed.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+                let function = match method {
+                    "showOpen" => "show_open",
+                    "showSave" => "show_save",
+                    "showMessage" => "show_message",
+                    "showConfirm" => "show_confirm",
+                    "showPrompt" => "show_prompt",
+                    _ => return None,
+                };
+                Some(format!("morph::dialog::{function}(JsValue({options}))"))
             }
             ("Number", "isFinite") => Some(self.emit_js_unary("morph::js_is_finite", call)),
             ("Number", "isNaN") => Some(self.emit_js_unary("morph::js_is_nan", call)),

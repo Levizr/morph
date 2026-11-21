@@ -1,0 +1,55 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-js-6d", width: 640, height: 480 }
+
+// Module scope runs before the first window exists: dialogs degrade to the
+// documented fallback instead of touching an OS helper.
+const early = morphDialog.showOpen({ title: "Open early", filter: "Text | *.txt" })
+console.log("dialog-early", early === "")
+
+export default function App() {
+  const [status, setStatus] = morphState("idle")
+
+  const open = () => {
+    const path = morphDialog.showOpen({ title: "Open", filter: "Text | *.txt" })
+    setStatus(path === "" ? "cancelled" : path)
+  }
+
+  const save = () => {
+    const path = morphDialog.showSave({ title: "Save", defaultName: "note.txt" })
+    setStatus(path === "" ? "cancelled" : path)
+  }
+
+  const message = () => {
+    morphDialog.showMessage({ title: "Saved", message: "The note was saved." })
+  }
+
+  const confirm = () => {
+    if (morphDialog.showConfirm({ title: "Delete", message: "Delete this note?" })) {
+      setStatus("deleted")
+    }
+  }
+
+  const prompt = () => {
+    const name = morphDialog.showPrompt({
+      title: "Rename",
+      message: "New name",
+      defaultValue: "note",
+    })
+    setStatus(name === "" ? "cancelled" : name)
+  }
+
+  const available = morphDialog.isAvailable()
+
+  return (
+    <body>
+      <text>{status}</text>
+      <text>{String(available)}</text>
+      <button onClick={open}>Open</button>
+      <button onClick={save}>Save</button>
+      <button onClick={message}>Message</button>
+      <button onClick={confirm}>Delete</button>
+      <button onClick={prompt}>Rename</button>
+    </body>
+  )
+}

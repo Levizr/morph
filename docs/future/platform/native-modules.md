@@ -30,7 +30,8 @@ Tray.setMenu([{ label: "Show", onClick: () => mainWin.show() }])
 ```
 
 ### `Dialog`
-Static methods, no persistent identity — native open/save dialogs.
+
+**Shipped in [Part 6D](../../future/javascript/coverage.md#6d--native-dialogs) as `morphDialog`** — a native global with synchronous `showOpen`/`showSave`/`showMessage`/`showConfirm`/`showPrompt` methods, a Linux `zenity` backend, and a documented fallback on macOS/Windows. The async static-class shape below remains the longer-term proposal; blocking native dialogs were simpler and shipped first as a distinct, honest API.
 
 ```ts
 const file = await Dialog.showOpen({ filters: [{ name: "Images", exts: ["png", "jpg"] }] })
@@ -56,7 +57,7 @@ n.show()
 
 Partial coverage here would be worse than none — an app with dialogs but no menus still can't ship. So the commitment is the full set, in dependency order (each step independently shippable, none useful half-done):
 
-1. **`Dialog` first** — most self-contained (no persistent state, no window chrome interplay). `showOpen`/`showSave`/message boxes, async via the coroutine scheduler. Unblocks every file-handling app on day one.
+1. **`Dialog` first** — ✅ Linux `morphDialog` shipped in Part 6D (synchronous file/message/confirm/prompt, validated options). Remaining: macOS and Windows backends, plus the async static-class proposal if blocking proves insufficient.
 2. **`Menu` second** — app menu bar + context menus. Most visible value; every commercial app needs File/Edit/View before anything else.
 3. **`Notification` third** — class lifecycle (show/close/click-action), grouping + actions per OS convention. Background apps are pointless without a way to tap the user on the shoulder.
 4. **`Tray` last** — singleton with icon + menu, depending on [Desktop Integration](../windows/desktop-integration.md) (single-instance + login-item are what make tray-first apps real).
@@ -67,7 +68,8 @@ Full scope per module (not just the happy path): disabled states + separators + 
 
 | Module | State |
 |---|---|
-| `Menu` / `Tray` / `Dialog` / `Notification` | ❌ Nothing in the runtime (grep confirms no widget/class exists) |
+| `Dialog` | ✅ Linux `morphDialog` (file/message/confirm/prompt) shipped in Part 6D; macOS/Windows backends still missing |
+| `Menu` / `Tray` / `Notification` | ❌ Nothing in the runtime (grep confirms no widget/class exists) |
 | `morph check` stub tags | ⚠️ `input` / `select` / `textarea` flagged as registered-but-unimplemented; native modules aren't registered at all |
 
 ## Open questions

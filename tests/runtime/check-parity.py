@@ -172,6 +172,16 @@ EXPECTED_REJECTIONS = {
     "animation_frame_async": {"mx-js-syntax"},
     "animation_frame_cancel_fraction": {"mx-js-syntax"},
     "animation_frame_callable_write": {"mx-js-syntax"},
+    "dialog_member": {"mx-js-member"},
+    "dialog_property": {"mx-js-member"},
+    "dialog_bracket": {"mx-js-member"},
+    "dialog_arity": {"mx-js-syntax"},
+    "dialog_spread": {"mx-js-syntax"},
+    "dialog_value": {"mx-js-member"},
+    "dialog_options": {"mx-js-syntax"},
+    "dialog_option_key": {"mx-js-member"},
+    "dialog_option_spread": {"mx-js-syntax"},
+    "dialog_option_computed": {"mx-js-member"},
 }
 
 
@@ -2602,6 +2612,120 @@ case(
     export default function App() {
       const stop = cancelAnimationFrame
       stop(1)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_api",
+    """
+    const early = morphDialog.showOpen({ title: "Open early", filter: "Text | *.txt" })
+    export default function App() {
+      const available = morphDialog.isAvailable()
+      const selected = morphDialog.showOpen({ title: "Open", filter: "Markdown | *.md" })
+      const target = morphDialog.showSave({ title: "Save", defaultName: "note.md" })
+      const shown = morphDialog.showMessage({ title: "Saved", message: "Done" })
+      const confirmed = morphDialog.showConfirm({ title: "Delete", message: "Sure?" })
+      const entered = morphDialog.showPrompt({
+        title: "Rename",
+        message: "New name",
+        defaultValue: "note",
+      })
+      console.log(available, selected, target, shown, confirmed, entered, early)
+      return (<body><text>{selected}</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_member",
+    """
+    export default function App() {
+      morphDialog.open({ title: "Open" })
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_property",
+    """
+    export default function App() {
+      const open = morphDialog.showOpen
+      return (<body><text>{String(open)}</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_bracket",
+    """
+    export default function App() {
+      morphDialog["showOpen"]({ title: "Open" })
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_arity",
+    """
+    export default function App() {
+      morphDialog.showOpen()
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_spread",
+    """
+    export default function App() {
+      const args = [{ title: "Open" }]
+      morphDialog.showOpen(...args)
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_value",
+    """
+    export default function App() {
+      const dialogs = morphDialog
+      return (<body><text>{String(dialogs)}</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_options",
+    """
+    export default function App() {
+      morphDialog.showOpen("Open")
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_option_key",
+    """
+    export default function App() {
+      morphDialog.showOpen({ title: "Open", path: "/tmp" })
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_option_spread",
+    """
+    export default function App() {
+      const extra = { title: "Open" }
+      morphDialog.showOpen({ ...extra })
+      return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "dialog_option_computed",
+    """
+    export default function App() {
+      const key = "title"
+      morphDialog.showOpen({ [key]: "Open" })
+      morphDialog.showOpen({ ["title"]: "Open" })
       return (<body><text>x</text></body>)
     }
     """,

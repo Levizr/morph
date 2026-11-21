@@ -102,6 +102,7 @@ run_pass pass-js-5g
 run_pass pass-js-6a
 run_pass pass-js-6b
 run_pass pass-js-6c
+run_pass pass-js-6d
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -293,6 +294,16 @@ run_fail fail-animation-frame-nested-named mx-js-syntax
 run_fail fail-animation-frame-async mx-js-syntax
 run_fail fail-animation-frame-cancel-fraction mx-js-syntax
 run_fail fail-animation-frame-callable-write mx-js-syntax
+run_fail fail-dialog-member mx-js-member
+run_fail fail-dialog-property mx-js-member
+run_fail fail-dialog-bracket mx-js-member
+run_fail fail-dialog-arity mx-js-syntax
+run_fail fail-dialog-spread mx-js-syntax
+run_fail fail-dialog-value mx-js-member
+run_fail fail-dialog-options mx-js-syntax
+run_fail fail-dialog-option-key mx-js-member
+run_fail fail-dialog-option-spread mx-js-syntax
+run_fail fail-dialog-option-computed mx-js-member
 
 echo "[conformance] $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

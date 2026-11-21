@@ -390,6 +390,9 @@ impl FeatureSet {
             {
                 self.features.insert("animation_frame".into());
             }
+            if has("morph::dialog::") {
+                self.features.insert("dialog".into());
+            }
             // Ownership keys inside `new Window` opts (pre-morpher text
             // keeps `parent:`/`modal:`/`role:` literally). Over-approx is
             // safe: a user data object with a `parent` key just keeps the
@@ -503,6 +506,9 @@ impl FeatureSet {
                         || t.contains("cancel_animation_frame(")
                     {
                         self.features.insert("animation_frame".into());
+                    }
+                    if t.contains("morph::dialog::") {
+                        self.features.insert("dialog".into());
                     }
                     if t.contains("fetch(") || t.contains("morph::net::") {
                         self.features.insert("net".into());
@@ -788,6 +794,9 @@ impl FeatureSet {
         }
         if self.features.contains("animation_frame") {
             d.push("MORPH_FEATURE_ANIMATION_FRAME".into());
+        }
+        if self.features.contains("dialog") {
+            d.push("MORPH_FEATURE_DIALOG".into());
         }
         if self.features.contains("net") {
             d.push("MORPH_FEATURE_NET".into());

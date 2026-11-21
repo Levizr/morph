@@ -115,13 +115,13 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **6A** | Persistent storage | 0 | platform API | ✅ Shipped: `morphStorage` is a method-only, per-app, file-backed string store with atomic writes, a 1 MiB cap, and corrupt-file recovery; the `localStorage` name is not reused because the contract differs (Name Follows Behavior) |
 | **6B** | Clipboard | 0 | platform API | ✅ Shipped: `morphClipboard.readText()`/`writeText()` are synchronous, method-only, text-only, and permission-free; no-window access degrades to `""`/`false`; the `navigator.clipboard` name is not reused |
 | **6C** | `requestAnimationFrame` | 0 | platform API | ✅ Shipped: callbacks run once at the start of the next frame with a shared millisecond timestamp, numeric handles, next-frame scheduling, and cancellation; multi-parameter callbacks, first-class uses, and non-handle cancellation arguments are rejected |
-| **6D** | Native dialogs | 0 | platform API | Open/save/message dialogs |
+| **6D** | Native dialogs | 0 | platform API | ✅ Shipped as `morphDialog`: synchronous file/message/confirm/prompt dialogs with validated option objects; Linux uses `zenity`, other platforms and headless calls report the documented fallback |
 | **6E** | Global helpers | 0 | runtime helpers | `isNaN`, `isFinite`, URI helpers, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, random UUID |
 | **6F** | JSX spread props | 0 + prop analysis | component prop analysis | `<Card {...props} />` passes required-prop analysis |
 | **6G** | Component children | 0 | JSX contract | Either supported or kept as an explicit v1 rejection with docs |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
-Parts 0–5 and 6A–6C are shipped. Part 6D is the remaining app-logic path and blocks the three reference apps. 6E onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
+Parts 0–5 and 6A–6D are shipped. 6E onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
 
 ## Part 0 — Contract integrity
 
@@ -539,7 +539,13 @@ The runtime lives in `core/animation_frame.h`/`.cpp` and is feature-gated by `MO
 
 ### 6D — Native dialogs
 
-Open/save/message dialogs behind a documented API. `alert`/`confirm`/`prompt` aliases only where the semantics match.
+Shipped as `morphDialog`, a native global with `isAvailable()`, `showOpen(options)`, `showSave(options)`, `showMessage(options)`, `showConfirm(options)`, and `showPrompt(options)`. The API is synchronous: a call blocks the main thread until the OS dialog closes and returns a path, boolean, or entered text. Options are object literals with fixed keys per method (`title`, `filter`, `defaultName`, `message`, `defaultValue`); unknown keys, computed keys, spread properties, non-object arguments, wrong arity, call spread, and bare/property/bracket uses are rejected by `morph check`.
+
+The runtime lives in `core/dialog.h` with the platform backend in `core/dialog_native.h`. Linux launches `zenity` directly with `execvp` (no shell), so titles, filters, and paths cannot inject command syntax. The backend installs when the first window is created; module-initializer calls, headless runs, and unsupported platforms observe the fallback (`""` paths/prompts, `false` message/confirm, `isAvailable() === false`). macOS and Windows backends are not implemented in this part; the docs state that platform gap instead of pretending modal support.
+
+The browser names stay rejected: native OS dialogs take a separate title/message, block synchronously, expose filters/default names, and report cancellation as an empty string rather than `null`. `morphDialog` is therefore a distinct name under Name Follows Behavior.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-js-6d` builds every method, module-scope fallback, and handler usage. Ten `fail-dialog-*` fixtures cover unknown members, property/bracket/bare values, arity, call spread, non-object options, unknown option keys, option spread, and computed keys. `tests/runtime/check-dialog.sh` covers no-backend fallback, backend installation, argument forwarding, cancel behavior, confirm/message results, and backend clearing with and without exceptions using a fake `zenity` helper. `check-parity.py` builds `dialog_api` and expects the rejection cases.
 
 ### 6E — Global helpers
 
@@ -684,7 +690,8 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 6A — Persistent storage (`morphStorage`) | ✅ Shipped; method-only, per-app file, atomic writes, 1 MiB cap |
 | Part 6B — Clipboard (`morphClipboard`) | ✅ Shipped; synchronous, method-only, text-only, no permissions, `""`/`false` without a window |
 | Part 6C — `requestAnimationFrame` | ✅ Shipped; one-shot next-frame callbacks, shared timestamps, numeric handles, cancellation |
-| Parts 6D–6G — platform APIs and JSX | 🚧 Separate product work — browser globals stay out of scope |
+| Part 6D — Native dialogs (`morphDialog`) | ✅ Shipped; synchronous native file/message dialogs, validated option objects, Linux `zenity` backend, documented fallback elsewhere |
+| Parts 6E–6G — global helpers and JSX | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page

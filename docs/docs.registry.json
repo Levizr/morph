@@ -813,11 +813,12 @@
         "file": "api/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, requestAnimationFrame, scope rules, and the module-path identity model.",
+        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, morphDialog, requestAnimationFrame, scope rules, and the module-path identity model.",
         "keywords": [
           "morph api reference",
           "morphState morphShared morphEvent",
           "morphClipboard",
+          "morphDialog",
           "requestAnimationFrame",
           "morph api overview"
         ],
@@ -833,13 +834,14 @@
         "file": "api/naming",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Morph's API naming law: a borrowed browser or framework name is allowed only when the observable contract is identical; otherwise the API gets a distinct name such as morphStorage or morphClipboard.",
+        "description": "Morph's API naming law: a borrowed browser or framework name is allowed only when the observable contract is identical; otherwise the API gets a distinct name such as morphStorage, morphClipboard, or morphDialog.",
         "keywords": [
           "morph api naming",
           "morph naming law",
           "name follows behavior",
           "morphStorage vs localStorage",
           "morphClipboard vs navigator.clipboard",
+          "morphDialog vs alert confirm prompt",
           "requestAnimationFrame vs browser",
           "morphState vs useState"
         ],
@@ -962,6 +964,28 @@
         ],
         "lastUpdated": "2026-11-19",
         "publishedAt": "2026-11-19",
+        "priority": 0.9,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "morphDialog API Reference",
+        "sidebarTitle": "morphDialog",
+        "slug": "api/morph-dialog",
+        "file": "api/morphDialog",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "morphDialog API: synchronous native file and message dialogs through isAvailable, showOpen, showSave, showMessage, showConfirm, and showPrompt; validated option objects, Linux zenity backend, and documented fallback.",
+        "keywords": [
+          "morphDialog api",
+          "morph native dialog",
+          "morph file dialog",
+          "morph open file dialog",
+          "morph save file dialog",
+          "morph message box",
+          "morphDialog vs alert confirm prompt"
+        ],
+        "lastUpdated": "2026-11-20",
+        "publishedAt": "2026-11-20",
         "priority": 0.9,
         "changefreq": "monthly"
       },
