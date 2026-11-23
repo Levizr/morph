@@ -4,6 +4,9 @@
 #ifdef MORPH_FEATURE_DIALOG
 #include "dialog_native.h"
 #endif
+#ifdef MORPH_FEATURE_MICROTASKS
+#include "../reactivity/microtask.h"
+#endif
 #include "renderers/flash/flash.h"
 #include "renderers/forge/forge.h"
 #include "renderers/forge/damage.h"
@@ -38,6 +41,16 @@
 #endif
 
 RepaintHookFn g_repaintHook = nullptr;
+
+#ifdef MORPH_FEATURE_MICROTASKS
+namespace {
+// Input callbacks are task boundaries: queued microtasks run after the
+// handler chain returns, including early-return paths.
+struct MicrotaskDrain {
+    ~MicrotaskDrain() { morph::run_microtasks(); }
+};
+} // namespace
+#endif
 
 // Double-click detection: threshold in seconds
 static double s_lastClickTime = 0.0;
@@ -186,6 +199,9 @@ static void _applyActiveChain(MorphNode* n, bool state) {
 
 void MorphWindow::mouseButtonCb(GLFWwindow *win, int btn, int act, int mods)
 {
+#ifdef MORPH_FEATURE_MICROTASKS
+    MicrotaskDrain microtask_drain;
+#endif
     // Right press opens the context menu (no press tracking or focus
     // change); the release only updates the button mask and dispatches.
     if (btn == GLFW_MOUSE_BUTTON_2)
@@ -479,6 +495,9 @@ static std::string keyCodeName(int key)
 
 void MorphWindow::KeyCb(GLFWwindow *win, int key, int scancode, int act, int mods)
 {
+#ifdef MORPH_FEATURE_MICROTASKS
+    MicrotaskDrain microtask_drain;
+#endif
     auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
     if (!self || !self->m_root)
         return;
@@ -531,6 +550,9 @@ void MorphWindow::KeyCb(GLFWwindow *win, int key, int scancode, int act, int mod
 
 void MorphWindow::CharCb(GLFWwindow *win, unsigned int codepoint)
 {
+#ifdef MORPH_FEATURE_MICROTASKS
+    MicrotaskDrain microtask_drain;
+#endif
     auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
     if (!self || !self->m_root)
         return;
@@ -545,6 +567,9 @@ void MorphWindow::clearActiveState() { MorphNode::s_activePressNode = nullptr; }
 
 void MorphWindow::cursorPosCb(GLFWwindow *win, double mx, double my)
 {
+#ifdef MORPH_FEATURE_MICROTASKS
+    MicrotaskDrain microtask_drain;
+#endif
     auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
     if (!self || !self->m_root)
         return;
@@ -671,6 +696,9 @@ void MorphWindow::windowPosCb(GLFWwindow *win, int x, int y)
 
 void MorphWindow::scrollCb(GLFWwindow *win, double dx, double dy)
 {
+#ifdef MORPH_FEATURE_MICROTASKS
+    MicrotaskDrain microtask_drain;
+#endif
     auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
     if (!self || !self->m_root)
         return;

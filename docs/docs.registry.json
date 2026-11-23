@@ -813,16 +813,17 @@
         "file": "api/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, morphDialog, requestAnimationFrame, scope rules, and the module-path identity model.",
+        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, morphDialog, requestAnimationFrame, JavaScript global helpers, scope rules, and the module-path identity model.",
         "keywords": [
           "morph api reference",
           "morphState morphShared morphEvent",
           "morphClipboard",
           "morphDialog",
           "requestAnimationFrame",
+          "morph javascript globals",
           "morph api overview"
         ],
-        "lastUpdated": "2026-11-20",
+        "lastUpdated": "2026-11-23",
         "publishedAt": "2026-09-16",
         "priority": "0.9",
         "changefreq": "monthly"
@@ -834,7 +835,7 @@
         "file": "api/naming",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Morph's API naming law: a borrowed browser or framework name is allowed only when the observable contract is identical; otherwise the API gets a distinct name such as morphStorage, morphClipboard, or morphDialog.",
+        "description": "Morph's API naming law: a borrowed browser or framework name is allowed only when the observable contract is identical; otherwise the API gets a distinct name such as morphStorage, morphClipboard, or morphDialog. JS globals keep their names only for the accepted subset.",
         "keywords": [
           "morph api naming",
           "morph naming law",
@@ -843,9 +844,10 @@
           "morphClipboard vs navigator.clipboard",
           "morphDialog vs alert confirm prompt",
           "requestAnimationFrame vs browser",
+          "morph javascript globals vs browser",
           "morphState vs useState"
         ],
-        "lastUpdated": "2026-11-20",
+        "lastUpdated": "2026-11-23",
         "publishedAt": "2026-11-19",
         "priority": 0.8,
         "changefreq": "monthly"
@@ -1008,6 +1010,31 @@
         ],
         "lastUpdated": "2026-11-20",
         "publishedAt": "2026-11-20",
+        "priority": 0.9,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "JavaScript Global Helpers API Reference",
+        "sidebarTitle": "JS Global Helpers",
+        "slug": "api/javascript-globals",
+        "file": "api/javascriptGlobals",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "JavaScript global helpers under their standard names: coercing isNaN/isFinite, URI encode/decode, atob/btoa, structuredClone with cycles and catchable errors, queueMicrotask checkpoints, crypto.randomUUID, and console.debug/assert; rejected arities, spreads, first-class uses, and callback shapes are documented.",
+        "keywords": [
+          "morph javascript globals",
+          "morph isNaN isFinite",
+          "morph encodeURIComponent decodeURIComponent",
+          "morph atob btoa",
+          "morph structuredClone",
+          "morph queueMicrotask",
+          "morph crypto randomUUID",
+          "morph console assert",
+          "morph console debug",
+          "morph URIError DataCloneError"
+        ],
+        "lastUpdated": "2026-11-23",
+        "publishedAt": "2026-11-21",
         "priority": 0.9,
         "changefreq": "monthly"
       },
@@ -2815,7 +2842,7 @@
         "file": "future/javascript/coverage",
         "status": "development",
         "author": "PIYUSH",
-        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, tagged templates and `arguments`, namespace imports, function-valued object literals with closure-preserving callable carriers, runtime `typeof`/`instanceof` subsets with their value-position gates, `void`/unsigned-shift/`delete` operators, `import.meta.env` build-time constants, standard library, language surface, platform services, JSX, and docs truth-up.",
+        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, tagged templates and `arguments`, namespace imports, function-valued object literals with closure-preserving callable carriers, runtime `typeof`/`instanceof` subsets with their value-position gates, `void`/unsigned-shift/`delete` operators, `import.meta.env` build-time constants, JS global helpers (`isNaN`, URI/base64, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`), console debug/assert, standard library, language surface, platform services, JSX, and docs truth-up.",
         "keywords": [
           "morph typescript coverage",
           "morph javascript translator",
@@ -2906,9 +2933,15 @@
           "morph import star as",
           "morph object function values",
           "morph closure storage",
-          "morph method this binding"
+          "morph method this binding",
+          "morph javascript globals",
+          "morph structuredClone",
+          "morph queueMicrotask",
+          "morph crypto randomUUID",
+          "morph atob btoa",
+          "morph console assert"
         ],
-        "lastUpdated": "2026-11-19",
+        "lastUpdated": "2026-11-23",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"

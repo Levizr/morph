@@ -1,4 +1,7 @@
 #include "signal.h"
+#ifdef MORPH_FEATURE_MICROTASKS
+#include "microtask.h"
+#endif
 #include <mutex>
 #include <vector>
 
@@ -91,6 +94,10 @@ void run_pending_effects() {
     if (!s_pending.empty()) {
         run_pending_effects();
     }
+#ifdef MORPH_FEATURE_MICROTASKS
+    // Effects run as one task turn; microtasks queued by them drain here.
+    run_microtasks();
+#endif
 }
 
 void destroy_effect(EffectNode* node) {

@@ -1,0 +1,6 @@
+export const windowConfig = { title: "fail-js-microtask-callback", width: 800, height: 600 }
+
+export default function App() {
+  queueMicrotask((value: number) => console.log(value))
+  return (<body><text>microtask</text></body>)
+}

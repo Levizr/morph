@@ -393,6 +393,9 @@ impl FeatureSet {
             if has("morph::dialog::") {
                 self.features.insert("dialog".into());
             }
+            if has("queue_microtask(") || has("queueMicrotask(") {
+                self.features.insert("microtasks".into());
+            }
             // Ownership keys inside `new Window` opts (pre-morpher text
             // keeps `parent:`/`modal:`/`role:` literally). Over-approx is
             // safe: a user data object with a `parent` key just keeps the
@@ -661,6 +664,9 @@ impl FeatureSet {
         if self.features.contains("animation_frame") {
             h.push("core/animation_frame.h".into());
         }
+        if self.features.contains("microtasks") {
+            h.push("reactivity/microtask.h".into());
+        }
         if self.features.contains("channels") {
             h.push("reactivity/channel.h".into());
         }
@@ -758,6 +764,9 @@ impl FeatureSet {
         }
         if self.features.contains("image") {
             d.push("MORPH_FEATURE_IMAGE".into());
+        }
+        if self.features.contains("microtasks") {
+            d.push("MORPH_FEATURE_MICROTASKS".into());
         }
         if self.features.contains("input") {
             d.push("MORPH_FEATURE_INPUT".into());

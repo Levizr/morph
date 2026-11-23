@@ -13,6 +13,7 @@ This section documents all core Morph APIs. Most are imported from the `'morph'`
 | [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (native global) |
 | [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text read/write | Anywhere (native global; needs a live window) |
 | [`requestAnimationFrame` / `cancelAnimationFrame`](requestAnimationFrame.md) | One-shot callback scheduling on the next native frame | Anywhere (native globals) |
+| [JS global helpers](javascriptGlobals.md) | `isNaN`, `isFinite`, URI/base64 helpers, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, `console.debug`/`assert` | Anywhere (native globals) |
 | [`morphDialog`](morphDialog.md) | Synchronous native file and message dialogs | Event handlers / effects (native global; needs a live window) |
 | [`Window` / `useWindow`](windows.md) | Runtime windows: open, control, navigate | Component body / event handlers (handles are WID ids) |
 
@@ -25,7 +26,7 @@ import { morphState, morphShared, morphEvent, morphEffect } from 'morph'
 import { Window, useWindow } from 'morph'
 ```
 
-`morphStorage`, `morphClipboard`, `morphDialog`, `requestAnimationFrame`, and `cancelAnimationFrame` are native globals, not imports: use them directly (for example `morphStorage.getItem("theme")`, `morphClipboard.readText()`, `morphDialog.showOpen({})`, or `requestAnimationFrame(callback)`). `localStorage`, `navigator.clipboard`, and `alert`/`confirm`/`prompt` remain rejected because their event, origin, permission, Promise, and page-modal contracts differ; see [`morphStorage`](morphStorage.md), [`morphClipboard`](morphClipboard.md), and [`morphDialog`](morphDialog.md).
+`morphStorage`, `morphClipboard`, `morphDialog`, `requestAnimationFrame`, and `cancelAnimationFrame` are native globals, not imports: use them directly (for example `morphStorage.getItem("theme")`, `morphClipboard.readText()`, `morphDialog.showOpen({})`, or `requestAnimationFrame(callback)`). The JavaScript global helpers (`isNaN`, `isFinite`, URI/base64 functions, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, and `console.debug`/`assert`) are native globals too; see [JavaScript Global Helpers](javascriptGlobals.md). `localStorage`, `navigator.clipboard`, and `alert`/`confirm`/`prompt` remain rejected because their event, origin, permission, Promise, and page-modal contracts differ; see [`morphStorage`](morphStorage.md), [`morphClipboard`](morphClipboard.md), and [`morphDialog`](morphDialog.md).
 
 ## Scope Rules (Enforced by Linter)
 

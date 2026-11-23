@@ -25,7 +25,10 @@ natively, and anything else drops to C++.
 Supported native globals (usable without import): `console`, `fetch`,
 `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`,
 `requestAnimationFrame`, `cancelAnimationFrame`, `Promise`, `Error`,
-`morphStorage`, `morphClipboard`, `morphDialog`, `undefined`, `NaN`, `Infinity`.
+`isNaN`, `isFinite`, `encodeURI`, `encodeURIComponent`, `decodeURI`,
+`decodeURIComponent`, `atob`, `btoa`, `structuredClone`, `queueMicrotask`,
+`crypto`, `morphStorage`, `morphClipboard`, `morphDialog`, `undefined`,
+`NaN`, `Infinity`.
 
 ## Example that triggers it
 
@@ -106,6 +109,9 @@ Do not disable this rule. These globals cannot exist in the binary.
   `navigator.clipboard` text access
 - [`requestAnimationFrame`](../api/requestAnimationFrame.md) — next-frame
   callbacks with browser-compatible names
+- [JavaScript Global Helpers](../api/javascriptGlobals.md) — `isNaN`,
+  `isFinite`, URI/base64 functions, `structuredClone`, `queueMicrotask`,
+  `crypto.randomUUID`, and `console.debug`/`assert`
 - [`morphDialog`](../api/morphDialog.md) — native file and message dialogs
   with synchronous results
 - [mx-js-member](mx-js-member.md) / [mx-js-method](mx-js-method.md) — unsupported

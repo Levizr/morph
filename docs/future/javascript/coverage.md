@@ -66,7 +66,7 @@ Already shipped and **not** on the missing list:
 - **Per-iteration closures:** `let`/`const` bindings in `for`, `for...of`, and `for...in` get a fresh binding per iteration, so closures stored during the loop capture that iteration's value. Captured scalar bindings lower to per-iteration `shared_ptr` boxes; closures sharing one iteration's binding still observe each other's mutations. Class and container values keep their existing carriers and per-iteration capture behavior.
 - **Component-body flow:** branches, loops, and calls between declarations lower into the setup effect; reassigned `let` becomes a signal; the functional state updater (`setCount(c => c + 1)`) works.
 - **Late-assigned and widened values:** `let x; x = 5; x = "hi"` works through `JsLateValue` in module and component scope, and initialized bindings widen when a later assignment changes value class (`let x = 0; x = "hi"`, `let x: number | string`, `let x: any`). Mixed numeric classes widen to `JsNumber`; Window handles lower through `window_wid`.
-- **Builtins:** `fetch` (request options plus `Response.text`/`json`/`arrayBuffer`/`clone`, `ok`, `status`, headers), `console.*` (`log`/`warn`/`error`/`info`), timers, `Promise` constructor + `await`, `Error`, `morphState`/`morphEffect`/`morphShared`/`morphEvent`.
+- **Builtins:** `fetch` (request options plus `Response.text`/`json`/`arrayBuffer`/`clone`, `ok`, `status`, headers), `console.*` (`log`/`warn`/`error`/`info`/`debug`/`assert`), timers, `Promise` constructor + `await`, `Error`, JS global helpers (`isNaN`, `isFinite`, URI/base64, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`), `morphState`/`morphEffect`/`morphShared`/`morphEvent`.
 - **Builtin namespaces:** `Math` constants plus `min`/`max`, rounding, logs, exponentials, trig, `hypot`, `fround`, and `random`; `JSON.parse`/`stringify` (single-argument forms), `Number.isFinite`/`isNaN`/`isInteger`, `Object.keys`/`values`/`entries`, `Array.isArray`, `String`/`Number`/`Boolean` conversions, `parseInt`/`parseFloat`; `Date` construction, `Date.now`/`Date.parse`, `getTime`/`valueOf`, `toISOString`, and local/UTC getters (Part 4A).
 - **RegExp:** literals with no flags or `i`, bound to a local and used directly or through an alias; `.test(text)` returns `bool` and `.exec(text)` returns `null` or an array-like `JsValue` (`m[0]`, captures, `length`, `index`, `input`). Patterns match UTF-16 code units, `.` excludes every JS line terminator, and `\s` covers the JS whitespace set (Part 4B).
 - **Map/Set:** `new Map()`/`new Set()` with an optional array literal; insertion-ordered `get`/`set`/`add`/`has`/`delete`/`clear`/`size`; `keys`/`values`/`entries` snapshots; direct `for...of`; and `forEach` with zero, one, or two callback parameters. Keys use SameValueZero (`NaN` matches `NaN`, objects by identity); copies share storage like JS references (Part 4C).
@@ -116,12 +116,12 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **6B** | Clipboard | 0 | platform API | ✅ Shipped: `morphClipboard.readText()`/`writeText()` are synchronous, method-only, text-only, and permission-free; no-window access degrades to `""`/`false`; the `navigator.clipboard` name is not reused |
 | **6C** | `requestAnimationFrame` | 0 | platform API | ✅ Shipped: callbacks run once at the start of the next frame with a shared millisecond timestamp, numeric handles, next-frame scheduling, and cancellation; multi-parameter callbacks, first-class uses, and non-handle cancellation arguments are rejected |
 | **6D** | Native dialogs | 0 | platform API | ✅ Shipped as `morphDialog`: synchronous file/message/confirm/prompt dialogs with validated option objects; Linux uses `zenity`, other platforms and headless calls report the documented fallback |
-| **6E** | Global helpers | 0 | runtime helpers | `isNaN`, `isFinite`, URI helpers, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, random UUID |
+| **6E** | Global helpers | 0 | runtime helpers | ✅ Shipped: coercing `isNaN`/`isFinite`, URI helpers, `atob`/`btoa`, `structuredClone` (cycles/aliases, catchable `DataCloneError`), `queueMicrotask` (FIFO checkpoints), `crypto.randomUUID`, and `console.debug`/`assert`; unsupported arities, spreads, first-class uses, and callback shapes are rejected |
 | **6F** | JSX spread props | 0 + prop analysis | component prop analysis | `<Card {...props} />` passes required-prop analysis |
 | **6G** | Component children | 0 | JSX contract | Either supported or kept as an explicit v1 rejection with docs |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
-Parts 0–5 and 6A–6D are shipped. 6E onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
+Parts 0–5 and 6A–6E are shipped. 6F onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
 
 ## Part 0 — Contract integrity
 
@@ -549,7 +549,15 @@ The browser names stay rejected: native OS dialogs take a separate title/message
 
 ### 6E — Global helpers
 
-`isNaN`, `isFinite`, `encodeURIComponent`, `decodeURIComponent`, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, `crypto.getRandomValues`/`randomUUID`, and the remaining safe `console` methods. Keep `console.table`/`debug`/`group` explicit if they are not implemented.
+Shipped under the JavaScript names: `isNaN`, `isFinite`, `encodeURI`, `encodeURIComponent`, `decodeURI`, `decodeURIComponent`, `atob`, `btoa`, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, and `console.debug`/`assert`. The shared names stay honest under Name Follows Behavior because every accepted input produces the JavaScript result; anything Morph cannot reproduce fails `morph check` instead of compiling to a different behavior.
+
+`isNaN`/`isFinite` coerce with `Number()`, so they match the globals rather than the strict `Number.isNaN`/`Number.isFinite` predicates. The URI helpers percent-encode/decode UTF-8 with the JavaScript reserved sets and throw a catchable `URIError` for malformed escapes or invalid UTF-8. `btoa` encodes Latin-1 code points and throws `InvalidCharacterError` above U+00FF; `atob` implements forgiving base64 (whitespace ignored, optional padding, invalid input throws) and emits UTF-8 for decoded code points so `atob(btoa(text))` round-trips Morph's UTF-8 strings while preserving the JavaScript text contract.
+
+`structuredClone` deep-clones primitives, arrays, plain objects, and `Error`/`Object` instances, preserving cycles and shared references. Function values, class instances, and native value types (`Date`, `URL`, `URLSearchParams`, `RegExp`, `Map`, `Set`) throw a catchable `DataCloneError`; direct `new` instances, zero/multiple arguments, spreads, and transfer options are rejected at check time. `queueMicrotask` takes one synchronous zero-parameter inline callback or module-scope named callable, returns `undefined`, and drains FIFO until empty at every task boundary: module init, input callbacks, timer callbacks, animation-frame callbacks, reactive effects, and each main-loop turn. Nested microtasks run in the same checkpoint.
+
+`crypto` is method-only and exposes `randomUUID()` (canonical lowercase UUID v4); `getRandomValues` remains rejected because typed arrays are unsupported. `console.debug` shares the log destination, and `console.assert(condition, ...data)` prints `Assertion failed` / `Assertion failed: <data>` to stderr only when the condition is falsy, returning `undefined`. Other console methods remain rejected.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-js-6e` covers UUID shape, `typeof` tags for helpers and `crypto`, coercion, URI reserved sets, base64 Unicode round-trips, clone fields/cycles, module and handler microtasks, assertion-argument evaluation, module-scope assertions, and debug output. `pass-js-globals-shadow` proves a module binding named like a native helper shadows it instead of being typed or lowered as the built-in. Ten `fail-js-*` fixtures cover first-class helper use, spread, arity, clone arity/native instances, microtask callback shape/async callbacks/local named callables, crypto members, and unsupported console methods. `tests/runtime/check-js-globals.sh` runs 56 checks with exceptions and 51 without, covering coercion, malformed UTF-8, base64 errors, clone aliases/cycles, UUID shape, and FIFO microtasks. `check-parity.py` builds `js_globals_api`/`js_globals_shadow` and expects the rejection cases.
 
 ### 6F — JSX spread props
 
@@ -691,7 +699,8 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 6B — Clipboard (`morphClipboard`) | ✅ Shipped; synchronous, method-only, text-only, no permissions, `""`/`false` without a window |
 | Part 6C — `requestAnimationFrame` | ✅ Shipped; one-shot next-frame callbacks, shared timestamps, numeric handles, cancellation |
 | Part 6D — Native dialogs (`morphDialog`) | ✅ Shipped; synchronous native file/message dialogs, validated option objects, Linux `zenity` backend, documented fallback elsewhere |
-| Parts 6E–6G — global helpers and JSX | 🚧 Separate product work — browser globals stay out of scope |
+| Part 6E — Global helpers | ✅ Shipped; coercing number checks, URI/base64 helpers, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, `console.debug`/`assert` |
+| Parts 6F–6G — JSX gaps | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page

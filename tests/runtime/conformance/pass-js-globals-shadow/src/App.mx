@@ -1,0 +1,14 @@
+export const windowConfig = { title: "pass-js-globals-shadow", width: 640, height: 480 }
+
+// A module-level binding shadows the native global of the same name.
+// Calls must go to the local function and its result must keep the local
+// return type, not the native helper's signature.
+const isNaN = (value: string) => value
+const encoded = encodeURIComponent("a b")
+const label = isNaN("shadow")
+
+console.log("shadow", label.length, encoded)
+
+export default function App() {
+  return (<body><text>{label} {encoded}</text></body>)
+}

@@ -687,6 +687,7 @@ fn generated_needs_exceptions(app_cpp: &std::path::Path, extra: &[std::path::Pat
             || s.contains("js_regex_helpers.h")
             || s.contains("js_regexp.h")
             || s.contains("js_url.h")
+            || s.contains("js_globals.h")
             || s.contains("js_array_extras.h")
             || s.contains("json_parse(")
             || s.contains("toFixed(")

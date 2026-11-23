@@ -1,0 +1,5 @@
+{
+  "name": "fail-js-clone-native",
+  "version": "0.1.0",
+  "entry": "src/App.mx"
+}

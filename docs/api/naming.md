@@ -72,6 +72,8 @@ The register records every public name that mirrors an external API, plus the Mo
 | `fetch` | Web | `fetch` | subset | Request and response shapes match for accepted options; the rest is rejected |
 | `setTimeout` / `setInterval` / `clearTimeout` / `clearInterval` | Web | same | subset | Accepted callback shapes, timing, and extra-argument forwarding match; other shapes are rejected |
 | `requestAnimationFrame` / `cancelAnimationFrame` | Web | same | subset | Next-frame scheduling, timestamps, handles, one-shot callbacks, and cancellation match; multi-parameter callbacks and first-class uses are rejected (Shipped) |
+| `isNaN`, `isFinite`, `encodeURI*`, `decodeURI*`, `atob`, `btoa`, `structuredClone`, `queueMicrotask` | JS / Web | same | subset | Coercion, return values, errors, clone graph semantics, and microtask FIFO order match; unsupported arities, spreads, first-class uses, and callback shapes are rejected (Shipped) |
+| `crypto.randomUUID` | Web Crypto | same | subset | UUID v4 shape and format match; `crypto` is method-only and `getRandomValues` is rejected because typed arrays are unsupported (Shipped) |
 | `Date`, `Map`, `Set`, `RegExp`, `URL`, `URLSearchParams` | JS / Web | same | subset | Documented members match; unsupported flags, shapes, and members are rejected |
 | `localStorage` | Web | `morphStorage` | different | Method-only, per-app file, no `storage` event, no origin scope (Shipped) |
 | `useState` | React | `morphState` | different | Native signals, no VDOM; setter and render behavior differ |
@@ -85,7 +87,7 @@ The register records every public name that mirrors an external API, plus the Mo
 Two shipped names predate this law and are tracked as exceptions, not precedents:
 
 - `CSS` was a stylesheet loader, not the browser `CSS` namespace. `CSS.load()` is deprecated; the collision is being retired.
-- `console` is a supported subset of the browser console. Its remaining gaps are audit items, not a license for new divergences.
+- `console` is a supported subset of the browser console. `log`, `warn`, `error`, `info`, `debug`, and `assert` ship; the remaining methods (`table`, `dir`, `group`, `trace`, `count`, timing) are rejected, and those gaps are audit items, not a license for new divergences.
 
 Neither justifies a new collision. A new API that mirrors one of these capabilities must follow the law.
 

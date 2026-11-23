@@ -1,4 +1,7 @@
 #include "task.h"
+#ifdef MORPH_FEATURE_MICROTASKS
+#include "microtask.h"
+#endif
 #include <algorithm>
 #include <vector>
 
@@ -50,24 +53,58 @@ void process_tasks() {
         if (h.done()) {
             h.destroy();
         }
+#ifdef MORPH_FEATURE_MICROTASKS
+        // A resumed coroutine is a task boundary: drain after it.
+        run_microtasks();
+#endif
     }
 
-    // Fire due timers
+    // Fire due timers by id. Callbacks run after the timer lock is released
+    // so a microtask (or timer callback) can schedule the next timer without
+    // deadlocking on the non-recursive mutex. Looking each id up again keeps
+    // JavaScript cancellation semantics: an earlier callback that clears a
+    // later due timer prevents it from running.
+    std::vector<int> due;
     auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(s_timer_mutex);
-    for (auto& t : s_timers) {
-        if (!t.active) continue;
-        if (now >= t.next_fire) {
-            t.fn();
-            if (t.interval_ms > 0) {
-                t.next_fire = now + std::chrono::milliseconds(t.interval_ms);
-            } else {
-                t.active = false;
+    {
+        std::lock_guard<std::mutex> lock(s_timer_mutex);
+        for (auto& t : s_timers) {
+            if (!t.active) continue;
+            if (now >= t.next_fire) {
+                due.push_back(t.id);
+                if (t.interval_ms > 0) {
+                    t.next_fire = now + std::chrono::milliseconds(t.interval_ms);
+                }
             }
         }
     }
-    // Garbage collect inactive one-shot timers
-    std::erase_if(s_timers, [](const TimerEntry& e) { return !e.active; });
+    for (int id : due) {
+        std::function<void()> fn;
+        {
+            std::lock_guard<std::mutex> lock(s_timer_mutex);
+            auto it = std::find_if(
+                s_timers.begin(), s_timers.end(),
+                [id](const TimerEntry& t) { return t.id == id; });
+            if (it == s_timers.end() || !it->active) continue;
+            fn = it->fn;
+            if (it->interval_ms == 0) {
+                // One-shots are inactive before the callback runs; a nested
+                // clear is a no-op and the entry is collected below.
+                it->active = false;
+            }
+        }
+        if (!fn) continue;
+        fn();
+#ifdef MORPH_FEATURE_MICROTASKS
+        // Timer callbacks are task boundaries.
+        run_microtasks();
+#endif
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_timer_mutex);
+        // Garbage collect inactive timers.
+        std::erase_if(s_timers, [](const TimerEntry& e) { return !e.active; });
+    }
 }
 
 // ── Timer API ──

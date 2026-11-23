@@ -1,0 +1,86 @@
+import { morphState } from 'morph'
+
+export const windowConfig = { title: "pass-js-6e", width: 640, height: 480 }
+
+// Part 6E: JavaScript global helpers keep their browser names because
+// their behavior matches JavaScript. Every helper takes the same inputs as
+// JS and either produces the JS result or throws a catchable error object.
+console.log("uuid", crypto.randomUUID().length === 36)
+console.log("typeof", typeof crypto, typeof isNaN, typeof structuredClone)
+console.log("numbers", isNaN("abc"), isNaN("10"), isFinite("10"), isFinite(undefined))
+
+console.log(
+  "uri",
+  encodeURI("a b/c?d#e"),
+  encodeURIComponent("a b/c?d#e"),
+  decodeURI("%2F%20"),
+  decodeURIComponent("%2F%20"),
+)
+console.log("base64", btoa("hello"), atob("aGVsbG8="), btoa("é"), atob("6Q=="))
+
+function cloneSmoke() {
+  const original = { name: "Ada", nested: { count: 1 }, items: [1, 2] }
+  original.nested.owner = original
+  const copy = structuredClone(original)
+  copy.name = "Grace"
+  console.log("clone fields", copy.name, original.name, copy.nested.count, copy.nested.owner.name)
+  return typeof copy.name === "string" && typeof copy.nested.owner === "object"
+}
+
+console.log("clone", cloneSmoke())
+
+function namedMicrotask() {
+  console.log("microtask named")
+}
+
+const queued = queueMicrotask(() => console.log("microtask module"))
+queueMicrotask(namedMicrotask)
+console.log("microtask result", queued === undefined)
+
+let assertSide = 0
+function bumpAssert() {
+  assertSide = assertSide + 1
+  return "unused"
+}
+console.assert(true, bumpAssert())
+console.log("assert eval", assertSide)
+console.assert(true, "never printed")
+console.assert(false, "assert", 1)
+console.debug("debug line")
+
+export default function App() {
+  const [count, setCount] = morphState(0)
+  const [status, setStatus] = morphState("idle")
+
+  const run = () => {
+    queueMicrotask(() => {
+      setCount(count + 1)
+      queueMicrotask(() => setCount(count + 2))
+    })
+    queueMicrotask(namedMicrotask)
+  }
+
+  const cloneError = () => {
+    try {
+      const source = () => 1
+      const copy = structuredClone(source)
+      console.log("unexpected", copy)
+    } catch (error) {
+      setStatus(String(error.name))
+    }
+  }
+
+  const uuid = () => {
+    const id = crypto.randomUUID()
+    setStatus(id.length === 36 ? "uuid" : "bad")
+  }
+
+  return (
+    <body>
+      <text>count {count} {status}</text>
+      <button onClick={run}>run</button>
+      <button onClick={cloneError}>clone error</button>
+      <button onClick={uuid}>uuid</button>
+    </body>
+  )
+}

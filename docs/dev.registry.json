@@ -128,7 +128,7 @@
         "file": "dev/crates/crate-parser",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Deep dive on morph-parser: MxSource vocabulary, the MxWalker JSX extractor, lightningcss CSS parsing, BFS module graph resolution with mx-naming gates, and the three-level linter.",
+        "description": "Deep dive on morph-parser: MxSource vocabulary, the MxWalker JSX extractor, lightningcss CSS parsing, BFS module graph resolution with mx-naming gates, and the three-level linter, including namespace and JS global helper gates.",
         "keywords": [
           "morph-parser crate",
           "morph MxSource",
@@ -136,9 +136,12 @@
           "morph module graph",
           "morph linter codes",
           "morph delete receiver analysis",
-          "morph import.meta.env"
+          "morph import.meta.env",
+          "morph JS global helper gates",
+          "morph structuredClone linter",
+          "morph queueMicrotask linter"
         ],
-        "lastUpdated": "2026-11-18",
+        "lastUpdated": "2026-11-23",
         "publishedAt": "2026-09-19",
         "priority": 0.7,
         "changefreq": "monthly"

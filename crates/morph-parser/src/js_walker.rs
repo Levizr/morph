@@ -2202,16 +2202,107 @@ fn declarator_is_late(
 fn top_level_var_type(
     decl: &VariableDeclarator<'_>,
     known_classes: &[ClassDecl],
+    shadowed: &HashSet<String>,
 ) -> Option<&'static str> {
     if decl.type_annotation.is_some() {
         return None;
     }
-    top_level_dynamic_type(decl.init.as_ref()?, known_classes)
+    top_level_dynamic_type(decl.init.as_ref()?, known_classes, shadowed)
+}
+
+/// Every name declared at module scope (imports, functions, classes,
+/// variables, enums). A module binding shadows a native global of the same
+/// name, so the dynamic result inference below must not fire for it.
+fn module_binding_names(program: &Program<'_>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for stmt in &program.body {
+        match stmt {
+            Statement::ImportDeclaration(decl) => {
+                if let Some(specs) = decl.specifiers.as_ref() {
+                    for spec in specs {
+                        match spec {
+                            ImportDeclarationSpecifier::ImportSpecifier(s)
+                                if !matches!(s.import_kind, ImportOrExportKind::Type) =>
+                            {
+                                names.insert(s.local.name.to_string());
+                            }
+                            ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                                names.insert(s.local.name.to_string());
+                            }
+                            ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                                names.insert(s.local.name.to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Statement::FunctionDeclaration(f) => {
+                if let Some(id) = &f.id {
+                    names.insert(id.name.to_string());
+                }
+            }
+            Statement::ClassDeclaration(c) => {
+                if let Some(id) = &c.id {
+                    names.insert(id.name.to_string());
+                }
+            }
+            Statement::TSEnumDeclaration(e) => {
+                names.insert(e.id.name.to_string());
+            }
+            Statement::VariableDeclaration(vd) => {
+                for decl in &vd.declarations {
+                    if let Some(name) = binding_ident_name(&decl.id) {
+                        names.insert(name);
+                    }
+                }
+            }
+            Statement::ExportDeclaration(d) => match &d.declaration {
+                Declaration::FunctionDeclaration(f) => {
+                    if let Some(id) = &f.id {
+                        names.insert(id.name.to_string());
+                    }
+                }
+                Declaration::ClassDeclaration(c) => {
+                    if let Some(id) = &c.id {
+                        names.insert(id.name.to_string());
+                    }
+                }
+                Declaration::TSEnumDeclaration(e) => {
+                    names.insert(e.id.name.to_string());
+                }
+                Declaration::VariableDeclaration(vd) => {
+                    for decl in &vd.declarations {
+                        if let Some(name) = binding_ident_name(&decl.id) {
+                            names.insert(name);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                    if let Some(id) = &f.id {
+                        names.insert(id.name.to_string());
+                    }
+                }
+                ExportDefaultDeclarationKind::ClassDeclaration(c) => {
+                    if let Some(id) = &c.id {
+                        names.insert(id.name.to_string());
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    names
 }
 
 fn top_level_dynamic_type(
     expr: &Expression<'_>,
     known_classes: &[ClassDecl],
+    shadowed: &HashSet<String>,
 ) -> Option<&'static str> {
     match expr {
         Expression::ObjectExpression(_) => Some("JsObject"),
@@ -2240,9 +2331,9 @@ fn top_level_dynamic_type(
                     return None;
                 };
                 let root = root.name.as_str();
-                // A class named like the builtin shadows it (same rule as
-                // `new Map`/`new Set` above).
-                if known_classes.iter().any(|c| c.name == root) {
+                // A module binding named like the builtin shadows it (same
+                // rule as `new Map`/`new Set` above).
+                if shadowed.contains(root) {
                     return None;
                 }
                 match (root, member.property.name.as_str()) {
@@ -2252,6 +2343,23 @@ fn top_level_dynamic_type(
                     ("Object", "assign" | "fromEntries") => Some("JsObject"),
                     ("Object", "keys" | "values" | "entries") => Some("JsArray"),
                     ("Array", "from" | "of") => Some("JsArray"),
+                    ("crypto", "randomUUID") => Some("JsString"),
+                    _ => None,
+                }
+            }
+            // Part 6E global helpers: the cloned value is a JS value, so
+            // dot access at every module use site must bracket. String and
+            // boolean results keep their native runtime types.
+            Expression::Identifier(id) => {
+                if shadowed.contains(id.name.as_str()) {
+                    return None;
+                }
+                match id.name.as_str() {
+                    "structuredClone" => Some("JsValue"),
+                    "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent"
+                    | "atob" | "btoa" => Some("JsString"),
+                    "isNaN" | "isFinite" => Some("bool"),
+                    "queueMicrotask" => Some("JsUndefined"),
                     _ => None,
                 }
             }
@@ -2262,21 +2370,27 @@ fn top_level_dynamic_type(
         Expression::StaticMemberExpression(m)
             if m.property.name.as_str() == "searchParams"
                 && matches!(
-                    top_level_dynamic_type(&m.object, known_classes),
+                    top_level_dynamic_type(&m.object, known_classes, shadowed),
                     Some("morph::URL")
                 ) =>
         {
             Some("morph::URLSearchParams")
         }
         Expression::ParenthesizedExpression(p) => {
-            top_level_dynamic_type(&p.expression, known_classes)
+            top_level_dynamic_type(&p.expression, known_classes, shadowed)
         }
-        Expression::TSAsExpression(e) => top_level_dynamic_type(&e.expression, known_classes),
+        Expression::TSAsExpression(e) => {
+            top_level_dynamic_type(&e.expression, known_classes, shadowed)
+        }
         Expression::TSSatisfiesExpression(e) => {
-            top_level_dynamic_type(&e.expression, known_classes)
+            top_level_dynamic_type(&e.expression, known_classes, shadowed)
         }
-        Expression::TSTypeAssertion(e) => top_level_dynamic_type(&e.expression, known_classes),
-        Expression::TSNonNullExpression(e) => top_level_dynamic_type(&e.expression, known_classes),
+        Expression::TSTypeAssertion(e) => {
+            top_level_dynamic_type(&e.expression, known_classes, shadowed)
+        }
+        Expression::TSNonNullExpression(e) => {
+            top_level_dynamic_type(&e.expression, known_classes, shadowed)
+        }
         _ => None,
     }
 }
@@ -2314,6 +2428,33 @@ fn is_module_execution_statement(stmt: &Statement<'_>) -> bool {
 impl<'a> Visit<'a> for MxWalker<'_> {
     fn visit_program(&mut self, program: &Program<'a>) {
         let late_module_vars = late_module_var_symbols(program);
+        // Native-global result inference must not fire when the module
+        // declares a binding with the same name (imports, classes,
+        // functions, variables, or enums all shadow the global).
+        let shadowed = module_binding_names(program);
+        // Shadowing bindings also disable native helper lowering in the
+        // snippet translator: seed them as ambient names with an open C++
+        // type so `builtin_name_unshadowed` sees them. Without this, a
+        // module-level `const isNaN = …` would still lower calls to the
+        // native helper and type its results from the native signature.
+        for name in &shadowed {
+            if matches!(
+                name.as_str(),
+                "isNaN"
+                    | "isFinite"
+                    | "encodeURI"
+                    | "encodeURIComponent"
+                    | "decodeURI"
+                    | "decodeURIComponent"
+                    | "atob"
+                    | "btoa"
+                    | "structuredClone"
+                    | "queueMicrotask"
+                    | "crypto"
+            ) {
+                self.global_var_types.insert(name.clone(), "auto".to_string());
+            }
+        }
         // Phase 1: imports and windowConfig
         for stmt in &program.body {
             match stmt {
@@ -2512,9 +2653,11 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                                     self.exported_vars
                                         .push(ExportedVar { name, source: String::new() });
                                 } else {
-                                    if let Some(ty) =
-                                        top_level_var_type(decl, &self.class_declarations)
-                                    {
+                                    if let Some(ty) = top_level_var_type(
+                                        decl,
+                                        &self.class_declarations,
+                                        &shadowed,
+                                    ) {
                                         self.global_var_types.insert(name.clone(), ty.to_string());
                                     }
                                     self.exported_vars.push(ExportedVar { name, source: src });
@@ -2534,9 +2677,11 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                             self.try_extract_declarator_component(decl, true, false);
                             if self.components.len() == before {
                                 if let Some(name) = binding_ident_name(&decl.id) {
-                                    if let Some(ty) =
-                                        top_level_var_type(decl, &self.class_declarations)
-                                    {
+                                    if let Some(ty) = top_level_var_type(
+                                        decl,
+                                        &self.class_declarations,
+                                        &shadowed,
+                                    ) {
                                         self.global_var_types.insert(name.clone(), ty.to_string());
                                     }
                                     self.exported_vars
@@ -2747,7 +2892,7 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                             } else {
                                 if let Some(name) = binding_ident_name(&d.id) {
                                     if let Some(ty) =
-                                        top_level_var_type(d, &self.class_declarations)
+                                        top_level_var_type(d, &self.class_declarations, &shadowed)
                                     {
                                         self.global_var_types.insert(name, ty.to_string());
                                     }
@@ -2758,7 +2903,9 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                     } else {
                         for d in &vd.declarations {
                             if let Some(name) = binding_ident_name(&d.id) {
-                                if let Some(ty) = top_level_var_type(d, &self.class_declarations) {
+                                if let Some(ty) =
+                                    top_level_var_type(d, &self.class_declarations, &shadowed)
+                                {
                                     self.global_var_types.insert(name.clone(), ty.to_string());
                                 }
                                 self.global_var_names.push(name);

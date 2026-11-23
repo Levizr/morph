@@ -1,4 +1,7 @@
 #include "animation_frame.h"
+#ifdef MORPH_FEATURE_MICROTASKS
+#include "../reactivity/microtask.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -87,6 +90,10 @@ void run_animation_frames()
         if (callback)
         {
             callback(timestamp);
+#ifdef MORPH_FEATURE_MICROTASKS
+            // Each animation-frame callback is a task boundary.
+            run_microtasks();
+#endif
         }
     }
     std::erase_if(s_requests, [](const FrameRequest& request) { return !request.active; });

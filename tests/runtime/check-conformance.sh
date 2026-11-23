@@ -103,6 +103,8 @@ run_pass pass-js-6a
 run_pass pass-js-6b
 run_pass pass-js-6c
 run_pass pass-js-6d
+run_pass pass-js-6e
+run_pass pass-js-globals-shadow
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -304,6 +306,16 @@ run_fail fail-dialog-options mx-js-syntax
 run_fail fail-dialog-option-key mx-js-member
 run_fail fail-dialog-option-spread mx-js-syntax
 run_fail fail-dialog-option-computed mx-js-member
+run_fail fail-js-global-value mx-js-member
+run_fail fail-js-global-spread mx-js-syntax
+run_fail fail-js-global-arity mx-js-syntax
+run_fail fail-js-clone-arity mx-js-syntax
+run_fail fail-js-clone-native mx-js-syntax
+run_fail fail-js-microtask-callback mx-js-syntax
+run_fail fail-js-microtask-async mx-js-syntax
+run_fail fail-js-microtask-local mx-js-syntax
+run_fail fail-js-crypto-member mx-js-member
+run_fail fail-js-console-method mx-js-member
 
 echo "[conformance] $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

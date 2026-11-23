@@ -182,6 +182,16 @@ EXPECTED_REJECTIONS = {
     "dialog_option_key": {"mx-js-member"},
     "dialog_option_spread": {"mx-js-syntax"},
     "dialog_option_computed": {"mx-js-member"},
+    "js_global_value": {"mx-js-member"},
+    "js_global_spread": {"mx-js-syntax"},
+    "js_global_arity": {"mx-js-syntax"},
+    "js_clone_arity": {"mx-js-syntax"},
+    "js_clone_native": {"mx-js-syntax"},
+    "js_microtask_callback": {"mx-js-syntax"},
+    "js_microtask_async": {"mx-js-syntax"},
+    "js_microtask_local": {"mx-js-syntax"},
+    "js_crypto_member": {"mx-js-member"},
+    "js_console_method": {"mx-js-member"},
 }
 
 
@@ -2727,6 +2737,153 @@ case(
       morphDialog.showOpen({ [key]: "Open" })
       morphDialog.showOpen({ ["title"]: "Open" })
       return (<body><text>x</text></body>)
+    }
+    """,
+)
+case(
+    "js_globals_api",
+    """
+    const id = crypto.randomUUID()
+    const clone = structuredClone({ name: "Ada", nested: { count: 1 } })
+    queueMicrotask(() => console.log("microtask", id.length))
+
+    function probe() {
+      const decoded = decodeURIComponent(encodeURIComponent("a b/c?d#é"))
+      console.log(
+        "probe",
+        decoded,
+        encodeURI("a b/c?d#e"),
+        btoa("hello"),
+        atob("aGVsbG8="),
+        isNaN("abc"),
+        isFinite("10"),
+        typeof crypto,
+      )
+      console.log("clone", clone.name, clone.nested.count)
+      console.debug("debug")
+      console.assert(true, "never")
+      console.assert(false, "assert", 1)
+      return String(clone.name) + decoded
+    }
+    export default function App() {
+      const run = () => {
+        queueMicrotask(() => {
+          console.log("clicked")
+        })
+        console.log(probe())
+      }
+      return (<body><text>{id}</text><button onClick={run}>run</button></body>)
+    }
+    """,
+)
+case(
+    "js_globals_shadow",
+    """
+    const isNaN = (value: string) => value
+    const encoded = encodeURIComponent("a b")
+    const label = isNaN("shadow")
+    console.log("shadow", label.length, encoded)
+
+    export default function App() {
+      return (<body><text>{label} {encoded}</text></body>)
+    }
+    """,
+)
+case(
+    "js_global_value",
+    """
+    export default function App() {
+      const parse = isNaN
+      return (<body><text>{parse("x")}</text></body>)
+    }
+    """,
+)
+case(
+    "js_global_spread",
+    """
+    export default function App() {
+      const values = ["x"]
+      const result = isNaN(...values)
+      return (<body><text>{result}</text></body>)
+    }
+    """,
+)
+case(
+    "js_global_arity",
+    """
+    export default function App() {
+      const result = encodeURIComponent("a", "b")
+      return (<body><text>{result}</text></body>)
+    }
+    """,
+)
+case(
+    "js_clone_arity",
+    """
+    export default function App() {
+      const result = structuredClone()
+      return (<body><text>{result}</text></body>)
+    }
+    """,
+)
+case(
+    "js_clone_native",
+    """
+    export default function App() {
+      const result = structuredClone(new Date())
+      return (<body><text>{result}</text></body>)
+    }
+    """,
+)
+case(
+    "js_microtask_callback",
+    """
+    export default function App() {
+      queueMicrotask((value: number) => console.log(value))
+      return (<body><text>microtask</text></body>)
+    }
+    """,
+)
+case(
+    "js_microtask_async",
+    """
+    export default function App() {
+      queueMicrotask(async () => {
+        console.log("async")
+      })
+      return (<body><text>microtask</text></body>)
+    }
+    """,
+)
+case(
+    "js_microtask_local",
+    """
+    export default function App() {
+      const run = () => {
+        const value = "local"
+        const callback = () => console.log(value)
+        queueMicrotask(callback)
+      }
+      return (<body><button onClick={run}>run</button></body>)
+    }
+    """,
+)
+case(
+    "js_crypto_member",
+    """
+    export default function App() {
+      const values = new ArrayBuffer(8)
+      crypto.getRandomValues(values)
+      return (<body><text>crypto</text></body>)
+    }
+    """,
+)
+case(
+    "js_console_method",
+    """
+    export default function App() {
+      console.table([1, 2])
+      return (<body><text>console</text></body>)
     }
     """,
 )

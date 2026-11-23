@@ -687,6 +687,7 @@ impl<'a> CppEmitter<'a> {
         ctx.insert("reactive", &fs.features.contains("reactivity"));
         ctx.insert("tasks", &fs.features.contains("tasks"));
         ctx.insert("animation_frame", &fs.features.contains("animation_frame"));
+        ctx.insert("microtasks", &fs.features.contains("microtasks"));
         ctx.insert("channels", &fs.features.contains("channels"));
         ctx.insert("reactive_color", &fs.features.contains("reactive_color"));
         ctx.insert("premain_code", &premain_code);

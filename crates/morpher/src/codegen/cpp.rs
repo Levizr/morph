@@ -3828,6 +3828,13 @@ impl<'a> CppTranslator<'a> {
                             _ => {}
                         }
                     }
+                    // `crypto.randomUUID()` returns a UUID string.
+                    if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "crypto")
+                        && self.builtin_name_unshadowed("crypto")
+                        && member.property.name.as_str() == "randomUUID"
+                    {
+                        return Some("JsString".to_string());
+                    }
                     // `morphDialog` methods return paths/answers synchronously.
                     if matches!(&member.object, Expression::Identifier(id) if id.name.as_str() == "morphDialog")
                         && self.builtin_name_unshadowed("morphDialog")
@@ -3932,6 +3939,18 @@ impl<'a> CppTranslator<'a> {
                 let Expression::Identifier(id) = &c.callee else {
                     return None;
                 };
+                // Global helpers keep their runtime result shapes. A local
+                // binding with the same name is not the native helper.
+                if self.builtin_name_unshadowed(id.name.as_str()) {
+                    match id.name.as_str() {
+                        "isNaN" | "isFinite" => return Some("bool".to_string()),
+                        "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent"
+                        | "atob" | "btoa" => return Some("JsString".to_string()),
+                        "structuredClone" => return Some("JsValue".to_string()),
+                        "queueMicrotask" => return Some("JsUndefined".to_string()),
+                        _ => {}
+                    }
+                }
                 // Timer handles are ints in the runtime (`task.h`): naming
                 // the type (instead of `auto`) lets escaping declarations
                 // wrap in `shared_ptr` so cleanup closures capture the
@@ -8842,7 +8861,18 @@ impl<'a> CppTranslator<'a> {
             | "requestAnimationFrame"
             | "cancelAnimationFrame"
             | "parseInt"
-            | "parseFloat" => Some("function"),
+            | "parseFloat"
+            | "isNaN"
+            | "isFinite"
+            | "encodeURI"
+            | "encodeURIComponent"
+            | "decodeURI"
+            | "decodeURIComponent"
+            | "atob"
+            | "btoa"
+            | "structuredClone"
+            | "queueMicrotask" => Some("function"),
+            "crypto" => Some("object"),
             _ => None,
         }
     }
@@ -10154,6 +10184,13 @@ impl<'a> CppTranslator<'a> {
                 };
                 Some(format!("morph::dialog::{function}(JsValue({options}))"))
             }
+            ("crypto", "randomUUID") => {
+                if spread_count > 0 || !self.builtin_name_unshadowed("crypto") {
+                    return None;
+                }
+                self.ctx.needed.insert("\"../../runtime/cpp/types/js_globals.h\"".to_string());
+                Some("morph::js_random_uuid()".to_string())
+            }
             ("Number", "isFinite") => Some(self.emit_js_unary("morph::js_is_finite", call)),
             ("Number", "isNaN") => Some(self.emit_js_unary("morph::js_is_nan", call)),
             ("Number", "isInteger") => Some(self.emit_js_unary("morph::js_is_integer", call)),
@@ -10661,6 +10698,44 @@ impl<'a> CppTranslator<'a> {
         format!("{fname}(JsValue({arg}))")
     }
 
+    /// `console.assert(condition, ...data)`: prints only when the condition
+    /// is falsy, then yields undefined. The generated lambda keeps the
+    /// statement form while preserving the JS expression result.
+    fn emit_console_assert(&mut self, call: &CallExpression<'a>) -> String {
+        self.ctx.needed.insert("<print>".to_string());
+        self.ctx.need("JsUndefined");
+        let mut args: Vec<String> = Vec::new();
+        for a in &call.arguments {
+            if let Some(expr) = a.as_expression() {
+                args.push(self.emit_expression(expr));
+            } else if let Argument::SpreadElement(s) = a {
+                args.push(self.emit_expression(&s.argument));
+            }
+        }
+        let condition =
+            args.first().cloned().unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
+        let data = &args[1..];
+        // All arguments are evaluated left-to-right before the condition is
+        // tested, matching a JavaScript call. Printing stays conditional.
+        let mut evaluate = format!("auto __morph_assert_cond = {condition};\n");
+        for (i, arg) in data.iter().enumerate() {
+            evaluate.push_str(&format!("auto __morph_assert_data_{i} = {arg};\n"));
+        }
+        let print = if data.is_empty() {
+            "std::println(stderr, \"Assertion failed\")".to_string()
+        } else {
+            let fmt = data.iter().map(|_| "{}").collect::<Vec<_>>().join(" ");
+            let values = (0..data.len())
+                .map(|i| format!("__morph_assert_data_{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("std::println(stderr, \"Assertion failed: {}\", {})", fmt, values)
+        };
+        format!(
+            "([&]() -> JsUndefined {{ {evaluate}if (!JsValue(__morph_assert_cond).truthy()) {{ {print}; }} return JsUndefined{{}}; }}())"
+        )
+    }
+
     fn emit_call(&mut self, call: &CallExpression<'a>) -> String {
         let callee_str = self.emit_expression(&call.callee);
         let type_args_str = if let Some(ta) = &call.type_arguments {
@@ -10858,6 +10933,76 @@ impl<'a> CppTranslator<'a> {
                 let arg = self.emit_argument(&call.arguments[0]);
                 return format!("morph::js_parse_float(JsValue({arg}))");
             }
+            // JavaScript global helpers. Arguments are always coerced with
+            // JsValue so the runtime conversion order matches JS.
+            if matches!(id.name.as_str(), "isNaN" | "isFinite")
+                && self.builtin_name_unshadowed(id.name.as_str())
+            {
+                self.ctx.needed.insert("\"../../runtime/cpp/types/js_globals.h\"".to_string());
+                let helper = if id.name.as_str() == "isNaN" {
+                    "morph::js_global_is_nan"
+                } else {
+                    "morph::js_global_is_finite"
+                };
+                return self.emit_js_unary(helper, call);
+            }
+            if matches!(
+                id.name.as_str(),
+                "encodeURI"
+                    | "encodeURIComponent"
+                    | "decodeURI"
+                    | "decodeURIComponent"
+                    | "atob"
+                    | "btoa"
+            ) && self.builtin_name_unshadowed(id.name.as_str())
+            {
+                self.ctx.needed.insert("\"../../runtime/cpp/types/js_globals.h\"".to_string());
+                let helper = match id.name.as_str() {
+                    "encodeURI" => "morph::js_encode_uri",
+                    "encodeURIComponent" => "morph::js_encode_uri_component",
+                    "decodeURI" => "morph::js_decode_uri",
+                    "decodeURIComponent" => "morph::js_decode_uri_component",
+                    "atob" => "morph::js_atob",
+                    _ => "morph::js_btoa",
+                };
+                return self.emit_js_unary(helper, call);
+            }
+            if id.name.as_str() == "structuredClone"
+                && self.builtin_name_unshadowed("structuredClone")
+            {
+                self.ctx.needed.insert("\"../../runtime/cpp/types/js_globals.h\"".to_string());
+                self.ctx.need("JsValue");
+                let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) else {
+                    return "morph::js_structured_clone(JsValue(JsUndefined{}))".to_string();
+                };
+                // Source-level functions and native value types cannot be
+                // cloned by DataCloneError rules; the linter rejects direct
+                // native instances, and these checks close the identifier
+                // and inline-function gaps at compile time.
+                if self.expression_is_function_value(arg)
+                    || self.is_date_like_expr(arg)
+                    || self.is_url_like_expr(arg)
+                    || self.is_url_params_like_expr(arg)
+                    || self.is_regexp_like_expr(arg)
+                    || self.collection_kind_of(arg).is_some()
+                {
+                    return "morph::js_data_clone_error(\"function values cannot be cloned\")"
+                        .to_string();
+                }
+                let value = self.emit_expression(arg);
+                return format!("morph::js_structured_clone(JsValue({value}))");
+            }
+            if id.name.as_str() == "queueMicrotask"
+                && self.builtin_name_unshadowed("queueMicrotask")
+            {
+                self.ctx.needed.insert("\"../../runtime/cpp/reactivity/microtask.h\"".to_string());
+                let callback = call
+                    .arguments
+                    .first()
+                    .map(|a| self.emit_argument(a))
+                    .unwrap_or_else(|| "[](){}".to_string());
+                return format!("morph::queue_microtask(std::function<void()>({callback}))");
+            }
             if let Some(mapped) = self.ctx.state_vars.get(id.name.as_str()).cloned() {
                 let args: Vec<String> =
                     call.arguments.iter().map(|a| self.emit_argument(a)).collect();
@@ -10875,8 +11020,14 @@ impl<'a> CppTranslator<'a> {
         }
         if let Expression::StaticMemberExpression(m) = &call.callee {
             if let Expression::Identifier(obj) = &m.object {
+                if obj.name.as_str() == "console" && m.property.name.as_str() == "assert" {
+                    return self.emit_console_assert(call);
+                }
                 if obj.name.as_str() == "console"
-                    && matches!(m.property.name.as_str(), "log" | "warn" | "error" | "info")
+                    && matches!(
+                        m.property.name.as_str(),
+                        "log" | "warn" | "error" | "info" | "debug"
+                    )
                 {
                     self.ctx.needed.insert("<print>".to_string());
                     // Formatter for Js* types is provided by js_types.h (which includes

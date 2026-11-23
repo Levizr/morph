@@ -47,6 +47,17 @@ const NATIVE_GLOBALS: &[&str] = &[
     "cancelAnimationFrame",
     "parseInt",
     "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURI",
+    "encodeURIComponent",
+    "decodeURI",
+    "decodeURIComponent",
+    "atob",
+    "btoa",
+    "structuredClone",
+    "queueMicrotask",
+    "crypto",
     "Date",
     "URL",
     "URLSearchParams",
@@ -615,7 +626,7 @@ fn check_js_members(program: &Program, file_path: &str, offsets: &[usize]) -> Ve
     for (start, root, label) in &visitor.out {
         let (line, col) = offset_to_line_col_fast(offsets, *start);
         let suggestion = if root == "console" {
-            "Use console.log/warn/error/info instead".to_string()
+            "Use console.log/warn/error/info/debug/assert instead".to_string()
         } else if root == "Promise" {
             "Await a runtime task (`fetch(...)`) or use `new Promise(...)`".to_string()
         } else {
@@ -734,6 +745,17 @@ const TYPEOF_SUPPORTED_GLOBALS: &[&str] = &[
     "cancelAnimationFrame",
     "parseInt",
     "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURI",
+    "encodeURIComponent",
+    "decodeURI",
+    "decodeURIComponent",
+    "atob",
+    "btoa",
+    "structuredClone",
+    "queueMicrotask",
+    "crypto",
 ];
 
 /// What the declarations prove about a `delete` receiver's runtime shape.
@@ -10395,6 +10417,15 @@ const DIALOG_NAMESPACE: NamespaceSpec = NamespaceSpec {
     ],
 };
 
+const CRYPTO_METHODS: &[(&str, usize)] = &[("randomUUID", 0)];
+
+const CRYPTO_NAMESPACE: NamespaceSpec = NamespaceSpec {
+    name: "crypto",
+    methods: CRYPTO_METHODS,
+    method_list: "randomUUID()",
+    option_keys: &[],
+};
+
 fn namespace_object_literal<'a, 'b>(
     argument: &'b Argument<'a>,
 ) -> Option<&'b ObjectExpression<'a>> {
@@ -10591,6 +10622,18 @@ impl NamespaceUsageVisitor<'_> {
 }
 
 impl<'a> Visit<'a> for NamespaceUsageVisitor<'_> {
+    fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
+        if e.operator == UnaryOperator::Typeof && self.spec.name == "crypto" {
+            if let Expression::Identifier(id) = unwrap_ts_expr(&e.argument) {
+                if id.name.as_str() == self.spec.name && self.roots.contains(&id.span.start) {
+                    self.consumed.insert(id.span.start);
+                    return;
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_unary_expression(self, e);
+    }
+
     fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
         if let Expression::StaticMemberExpression(m) = &e.callee {
             if self.namespace_root(&m.object).is_some() {
@@ -10775,6 +10818,10 @@ fn check_clipboard_usage(program: &Program, file_path: &str, offsets: &[usize]) 
 
 fn check_dialog_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
     check_namespace_usage(program, file_path, offsets, &DIALOG_NAMESPACE)
+}
+
+fn check_crypto_usage(program: &Program, file_path: &str, offsets: &[usize]) -> Vec<LintError> {
+    check_namespace_usage(program, file_path, offsets, &CRYPTO_NAMESPACE)
 }
 
 /// A frame callback takes the millisecond timestamp as its only argument.
@@ -11145,6 +11192,302 @@ fn check_animation_frame_usage(
         .collect()
 }
 
+/// Native global helper functions accepted only in direct-call form.
+/// Storing them as values would require callable wrappers that the
+/// translator does not emit.
+const GLOBAL_HELPERS: &[&str] = &[
+    "isNaN",
+    "isFinite",
+    "encodeURI",
+    "encodeURIComponent",
+    "decodeURI",
+    "decodeURIComponent",
+    "atob",
+    "btoa",
+    "structuredClone",
+    "queueMicrotask",
+];
+
+fn microtask_params_fit(params: &FormalParameters<'_>) -> bool {
+    params.rest.is_none() && params.items.is_empty()
+}
+
+/// Symbols whose zero-parameter declarations can be handed to
+/// `queueMicrotask` directly. Captures follow the same rules as timers and
+/// frame callbacks; only module-scope declarations are guaranteed to stay
+/// alive across the callback boundary.
+struct MicrotaskCallbackScan<'s> {
+    scoping: &'s Scoping,
+    callables: HashMap<SymbolId, bool>,
+    written: HashSet<SymbolId>,
+}
+
+impl<'a> Visit<'a> for MicrotaskCallbackScan<'_> {
+    fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &f.id {
+            if let Some(symbol) = id.symbol_id.get() {
+                let top_level =
+                    self.scoping.scope_flags(self.scoping.symbol_scope_id(symbol)).is_top();
+                self.callables
+                    .insert(symbol, top_level && !f.r#async && microtask_params_fit(&f.params));
+            }
+        }
+        oxc_ast_visit::walk::walk_function(self, f, flags);
+    }
+
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &d.id {
+            if let Some(symbol) = id.symbol_id.get() {
+                // A local callable captures the surrounding stack frame by
+                // reference and the microtask runs after that frame returns.
+                // Only module-scope declarations are guaranteed to survive.
+                let top_level =
+                    self.scoping.scope_flags(self.scoping.symbol_scope_id(symbol)).is_top();
+                let fits = top_level
+                    && match d.init.as_ref().map(unwrap_ts_expr) {
+                        Some(Expression::ArrowFunctionExpression(a)) => {
+                            !a.r#async && microtask_params_fit(&a.params)
+                        }
+                        Some(Expression::FunctionExpression(f)) => {
+                            !f.r#async && microtask_params_fit(&f.params)
+                        }
+                        _ => false,
+                    };
+                if d.init.is_some() {
+                    self.callables.insert(symbol, fits);
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, d);
+    }
+
+    fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left {
+            if let Some(symbol) = reference_symbol(self.scoping, id) {
+                self.written.insert(symbol);
+            }
+        }
+        oxc_ast_visit::walk::walk_assignment_expression(self, a);
+    }
+
+    fn visit_update_expression(&mut self, u: &UpdateExpression<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &u.argument {
+            if let Some(symbol) = reference_symbol(self.scoping, id) {
+                self.written.insert(symbol);
+            }
+        }
+        oxc_ast_visit::walk::walk_update_expression(self, u);
+    }
+}
+
+fn microtask_callback_is_callable(
+    expr: &Expression<'_>,
+    scoping: &Scoping,
+    callables: &HashMap<SymbolId, bool>,
+) -> bool {
+    match unwrap_ts_expr(expr) {
+        Expression::ArrowFunctionExpression(a) => !a.r#async && microtask_params_fit(&a.params),
+        Expression::FunctionExpression(f) => !f.r#async && microtask_params_fit(&f.params),
+        Expression::Identifier(id) => reference_symbol(scoping, id)
+            .and_then(|symbol| callables.get(&symbol))
+            .copied()
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+struct GlobalHelperUsageVisitor<'s> {
+    roots: &'s HashMap<String, HashSet<u32>>,
+    scoping: &'s Scoping,
+    callables: &'s HashMap<SymbolId, bool>,
+    consumed: HashSet<u32>,
+    out: Vec<(u32, String, String, &'static str)>,
+}
+
+impl GlobalHelperUsageVisitor<'_> {
+    fn is_root(&self, id: &IdentifierReference<'_>) -> bool {
+        self.roots.get(id.name.as_str()).is_some_and(|spans| spans.contains(&id.span.start))
+    }
+
+    fn reject(
+        &mut self,
+        span: Span,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+        code: &'static str,
+    ) {
+        self.out.push((span.start, message.into(), hint.into(), code));
+    }
+
+    fn validate_call(&mut self, name: &str, call: &CallExpression<'_>) {
+        if call.arguments.iter().any(|arg| matches!(arg, Argument::SpreadElement(_))) {
+            self.reject(
+                call.span,
+                format!("`{name}(...)` does not accept spread arguments"),
+                "Pass the argument explicitly",
+                "mx-js-syntax",
+            );
+            return;
+        }
+        match name {
+            "structuredClone" => {
+                if call.arguments.len() != 1 {
+                    self.reject(
+                        call.span,
+                        "`structuredClone()` takes exactly one argument",
+                        "Pass the value to clone; transfer options are not supported",
+                        "mx-js-syntax",
+                    );
+                    return;
+                }
+                if let Some(expression) = call.arguments[0].as_expression() {
+                    if let Expression::NewExpression(new) = unwrap_ts_expr(expression) {
+                        let supported = matches!(
+                            unwrap_ts_expr(&new.callee),
+                            Expression::Identifier(id)
+                                if matches!(id.name.as_str(), "Error" | "Object")
+                        );
+                        if !supported {
+                            self.reject(
+                                expression.span(),
+                                "`structuredClone()` cannot clone native or class instances",
+                                "Clone plain objects, arrays, and primitives; copy native values explicitly",
+                                "mx-js-syntax",
+                            );
+                        }
+                    }
+                }
+            }
+            "queueMicrotask" => {
+                if call.arguments.len() != 1 {
+                    self.reject(
+                        call.span,
+                        "`queueMicrotask()` takes exactly one argument",
+                        "Pass a zero-parameter synchronous callback",
+                        "mx-js-syntax",
+                    );
+                    return;
+                }
+                let callback = call.arguments[0].as_expression();
+                if !callback.is_some_and(|expr| {
+                    microtask_callback_is_callable(expr, self.scoping, self.callables)
+                }) {
+                    self.reject(
+                        call.arguments[0].span(),
+                        "`queueMicrotask` expects a synchronous zero-parameter function",
+                        "Pass `() => ...` or a module-scope zero-parameter function",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+            _ => {
+                if call.arguments.len() > 1 {
+                    self.reject(
+                        call.span,
+                        format!("`{name}()` takes at most one argument"),
+                        "JavaScript ignores extra arguments; remove them or use a helper",
+                        "mx-js-syntax",
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for GlobalHelperUsageVisitor<'_> {
+    fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
+        if e.operator == UnaryOperator::Typeof {
+            if let Expression::Identifier(id) = unwrap_ts_expr(&e.argument) {
+                if self.is_root(id) {
+                    self.consumed.insert(id.span.start);
+                    return;
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_unary_expression(self, e);
+    }
+
+    fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
+        if let Expression::Identifier(id) = &e.callee {
+            if self.is_root(id) {
+                self.consumed.insert(id.span.start);
+                self.validate_call(id.name.as_str(), e);
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, e);
+    }
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if self.is_root(id) && !self.consumed.contains(&id.span.start) {
+            self.consumed.insert(id.span.start);
+            self.reject(
+                id.span,
+                format!("`{}` is not a value", id.name.as_str()),
+                "Call it directly instead of storing the function",
+                "mx-js-member",
+            );
+        }
+    }
+}
+
+fn check_global_helpers_usage(
+    program: &Program,
+    file_path: &str,
+    offsets: &[usize],
+) -> Vec<LintError> {
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+    let mut roots: HashMap<String, HashSet<u32>> = HashMap::new();
+    for (atom, refs) in scoping.root_unresolved_references() {
+        if !GLOBAL_HELPERS.contains(&atom.as_str()) {
+            continue;
+        }
+        let spans = roots.entry(atom.to_string()).or_default();
+        for ref_id in refs {
+            let node_id = scoping.get_reference(*ref_id).node_id();
+            spans.insert(semantic.nodes().get_node(node_id).span().start);
+        }
+    }
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let skip = collect_skip_spans(program);
+    let mut scan =
+        MicrotaskCallbackScan { scoping, callables: HashMap::new(), written: HashSet::new() };
+    scan.visit_program(program);
+    scan.callables.retain(|symbol, _| !scan.written.contains(symbol));
+    let mut visitor = GlobalHelperUsageVisitor {
+        roots: &roots,
+        scoping,
+        callables: &scan.callables,
+        consumed: HashSet::new(),
+        out: Vec::new(),
+    };
+    visitor.visit_program(program);
+    visitor.out.retain(|(start, ..)| {
+        !skip.intrinsics.contains(start)
+            && !skip.tags.contains(start)
+            && !skip.type_ranges.iter().any(|(s, e)| *start >= *s && *start < *e)
+    });
+    visitor.out.sort_by_key(|(start, ..)| *start);
+    visitor
+        .out
+        .into_iter()
+        .map(|(start, message, hint, code)| {
+            let (line, col) = offset_to_line_col_fast(offsets, start);
+            LintError {
+                severity: "error".into(),
+                code: code.into(),
+                message,
+                suggestion: Some(hint),
+                file_path: file_path.into(),
+                line,
+                col,
+            }
+        })
+        .collect()
+}
+
 fn build_line_offsets(source: &str) -> Vec<usize> {
     let mut offsets = vec![0];
     for (i, ch) in source.char_indices() {
@@ -11251,6 +11594,11 @@ pub fn check_with_imports_and_enums(
         errors.extend(check_clipboard_usage(&ret.program, file_path, &offsets));
         // `morphDialog` surface: method-only calls with validated options.
         errors.extend(check_dialog_usage(&ret.program, file_path, &offsets));
+        // `crypto` surface: randomUUID only; typed arrays are out of scope.
+        errors.extend(check_crypto_usage(&ret.program, file_path, &offsets));
+        // Global helpers (isNaN, URI, base64, clone, microtasks): direct
+        // calls only, with JS-compatible argument shapes.
+        errors.extend(check_global_helpers_usage(&ret.program, file_path, &offsets));
         // `requestAnimationFrame` / `cancelAnimationFrame`: direct calls only.
         errors.extend(check_animation_frame_usage(&ret.program, file_path, &offsets));
         // Unemittable operators (`delete`, `>>>`, unsupported `typeof`/
@@ -11479,7 +11827,7 @@ static UNSUPPORTED_JS_ROOTS: &[&str] = &[
 ];
 
 /// `console` itself is supported, but only these methods exist natively.
-static CONSOLE_METHODS: &[&str] = &["log", "warn", "error", "info"];
+static CONSOLE_METHODS: &[&str] = &["log", "warn", "error", "info", "debug", "assert"];
 
 /// Import-surface rules: every `'morph'` binding must be a real runtime
 /// export, and every module path must map to a kind the build graph can

@@ -80,7 +80,8 @@ int main(int argc, char** argv) {
     // Top-level module side effects run before anything else, including
     // the headless self-test branch.
     __morph_run_module_inits();
-    for (int i = 1; i < argc; ++i) {
+{% if microtasks %}    morph::run_microtasks();
+{% endif %}    for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--morph-self-test") == 0) {
             return morph_self_test();
         }
@@ -121,6 +122,7 @@ int main(int argc, char** argv) {
 {% if animation_frame %}        morph::run_animation_frames();
 {% endif %}{% if tasks %}        morph::process_tasks();
 {% endif %}{% if reactive %}        morph::run_pending_effects();
+{% endif %}{% if microtasks %}        morph::run_microtasks();
 {% endif %}
         auto now = std::chrono::steady_clock::now();
         float dt = std::chrono::duration<float>(now - lastFrameTime).count();
