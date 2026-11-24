@@ -1,0 +1,14 @@
+function Card(props: { title: string }) {
+  return (<div><text>{props.title}</text></div>)
+}
+
+export default function App() {
+  return (
+    <body>
+      {/* Empty and comment-only children render nothing, so they are allowed. */}
+      <Card title="empty"></Card>
+      <Card title="comment">{/* nothing */}</Card>
+      <Card title="self" />
+    </body>
+  )
+}

@@ -105,6 +105,47 @@ not accept spreads at all — pass each attribute explicitly, because native
 attributes have generated C++ types that a runtime object cannot safely
 satisfy.
 
+### Children
+
+Native elements accept children; Morph components do not have an implicit
+`children` slot in v1. Nesting content inside a component fails
+`morph check` with `mx-component-children`:
+
+```tsx
+export function Card() {
+  return <div>card</div>;
+}
+
+export default function App() {
+  // ❌ component children are not part of the v1 contract
+  return <Card><text>nested</text></Card>;
+}
+```
+
+Pass content through typed props instead, and render it inside the component:
+
+```tsx
+export function Card(props: { title: string, body: string }) {
+  return (
+    <div>
+      <text>{props.title}</text>
+      <text>{props.body}</text>
+    </div>
+  );
+}
+
+export default function App() {
+  // ✅ content travels through the props contract
+  return <Card title="Title" body="Details" />;
+}
+```
+
+Empty and comment-only children render nothing and are allowed
+(`<Card title="x"></Card>`). The restriction applies only to component tags;
+native containers such as `<div>` and `<body>` keep their normal child tree.
+See [mx-component-children](../errors/mx-component-children.md) for the full
+rationale.
+
 ### Function props
 
 Props typed as functions accept a named function or an inline arrow:

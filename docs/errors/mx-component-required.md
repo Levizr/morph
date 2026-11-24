@@ -76,5 +76,7 @@ declare the varying props optional instead of silencing the check.
 
 - [mx-component-prop](mx-component-prop.md) — passing a prop that is not
   declared
+- [mx-component-children](mx-component-children.md) — nested content is not
+  part of the component contract
 - [Reusable Components](../elements/components.md)
 

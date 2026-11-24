@@ -1,0 +1,5 @@
+import Card from './Card.mx'
+
+export default function App() {
+  return (<body><Card><text>nested</text></Card></body>)
+}

@@ -91,6 +91,8 @@ disabling it turns every prop rename into silent dead UI.
   prop not passed
 - [mx-component-unknown](mx-component-unknown.md) — the component itself is
   missing
+- [mx-component-children](mx-component-children.md) — nested content is not
+  part of the component contract
 - [mx-prop](mx-prop.md) — the native-element equivalent
 - [Reusable Components](../elements/components.md)
 

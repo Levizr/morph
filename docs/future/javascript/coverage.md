@@ -118,10 +118,10 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **6D** | Native dialogs | 0 | platform API | ✅ Shipped as `morphDialog`: synchronous file/message/confirm/prompt dialogs with validated option objects; Linux uses `zenity`, other platforms and headless calls report the documented fallback |
 | **6E** | Global helpers | 0 | runtime helpers | ✅ Shipped: coercing `isNaN`/`isFinite`, URI helpers, `atob`/`btoa`, `structuredClone` (cycles/aliases, catchable `DataCloneError`), `queueMicrotask` (FIFO checkpoints), `crypto.randomUUID`, and `console.debug`/`assert`; unsupported arities, spreads, first-class uses, and callback shapes are rejected |
 | **6F** | JSX spread props | 0 + prop analysis | component prop analysis | ✅ Shipped: statically known spreads expand to explicit props; `<Card {...props} />` passes required-prop analysis; unsupported shapes fail `morph check` |
-| **6G** | Component children | 0 | JSX contract | Either supported or kept as an explicit v1 rejection with docs |
+| **6G** | Component children | 0 | JSX contract | ✅ Shipped as an explicit v1 rejection: non-empty component children fail `morph check` with `mx-component-children`; empty/comment-only children stay allowed; docs describe the typed-prop alternative |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
-Parts 0–5 and 6A–6F are shipped. 6G onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
+Parts 1–5 and 6A–6G are shipped. Part 0 is in progress (remaining rows are owned by 1B), and Part 7 is continuous.
 
 ## Part 0 — Contract integrity
 
@@ -571,7 +571,11 @@ Unsupported shapes fail `morph check` with `mx-js-syntax`: any native-element sp
 
 ### 6G — Component children
 
-Component `children` are rejected in v1. Either implement the slot model or keep the rejection and make the docs/error message explicit. This is a product decision, not a codegen accident.
+Shipped as an explicit v1 rejection rather than a slot model. Component tags compile to their root native node with a fixed, typed prop contract; there is no runtime container that could accept arbitrary children without inventing slots, reconciliation, and a pre-built-node value type. Native elements keep their normal child tree.
+
+`morph check` now reports `mx-component-children` for non-empty children on any component tag, before the IR builder's existing defensive rejection can turn it into a build failure. Empty and comment-only children normalize to no children and stay allowed. The fix is to pass content as data through typed props and render it inside the component; multi-region layouts declare one prop per region.
+
+**Exit:** ✅ `tests/runtime/conformance/fail-component-children` imports a component and nests content, expecting `mx-component-children`; `pass-component-children-empty` builds with empty and comment-only children. Linter tests cover local and cross-file components; `check-parity.py` expects the rejection and builds the empty-children spelling. Docs add the error page, the components guidance, and the typed-prop alternative.
 
 ## Part 7 — Docs and claims
 
@@ -672,7 +676,7 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | `Response.json()` detection and full `Response` runtime | ✅ Shipped; dot access shipped in 3A |
 | `morph check` diagnostics for rejected constructs | ✅ Shipped; grows with each part |
 | App-logic contract and docs truth-up | ✅ This pass |
-| Part 0 — contract integrity | 🚧 In progress — shipped rejections for unsupported `.then`/`.catch` forms, JSON extra args, timer args, and JSX spreads; remaining ⚠️/🟥 rows are owned by 1B (0.2.17) |
+| Part 0 — contract integrity | 🚧 In progress — shipped rejections for unsupported `.then`/`.catch` forms, JSON extra args, timer args, JSX spreads, and component children; remaining ⚠️/🟥 rows are owned by 1B (0.2.17) |
 | Part 1A — widening bindings | ✅ Shipped |
 | Part 1B — class model | ✅ Shipped; function-local class-declaration metadata follow-up tracked as 0.2.17 |
 | Part 1C — destructuring assignment and loop bindings | ✅ Shipped |
@@ -706,7 +710,7 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 6D — Native dialogs (`morphDialog`) | ✅ Shipped; synchronous native file/message dialogs, validated option objects, Linux `zenity` backend, documented fallback elsewhere |
 | Part 6E — Global helpers | ✅ Shipped; coercing number checks, URI/base64 helpers, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, `console.debug`/`assert` |
 | Part 6F — JSX spread props | ✅ Shipped; statically known object/props/const spreads expand to explicit props, order-preserving overrides, unsupported shapes rejected |
-| Part 6G — Component children | 🚧 Separate product work — browser globals stay out of scope |
+| Part 6G — Component children | ✅ Shipped as an explicit check-time rejection; typed props replace nested content, empty children allowed |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page

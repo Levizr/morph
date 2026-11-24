@@ -198,6 +198,7 @@ EXPECTED_REJECTIONS = {
     "jsx_spread_shape": {"mx-js-syntax"},
     "jsx_spread_unknown": {"mx-component-prop"},
     "jsx_spread_missing": {"mx-component-required"},
+    "component_children": {"mx-component-children"},
 }
 
 
@@ -3044,6 +3045,30 @@ case(
     }
     export default function App() {
       return (<body><Card {...{ title: "missing" }} /></body>)
+    }
+    """,
+)
+
+# ── Component children (v1 rejection) ──
+case(
+    "component_children",
+    """
+    function Card() {
+      return (<div><text>card</text></div>)
+    }
+    export default function App() {
+      return (<body><Card><text>nested</text></Card></body>)
+    }
+    """,
+)
+case(
+    "component_children_empty",
+    """
+    function Card() {
+      return (<div><text>card</text></div>)
+    }
+    export default function App() {
+      return (<body><Card></Card><Card>{/* empty */}</Card></body>)
     }
     """,
 )

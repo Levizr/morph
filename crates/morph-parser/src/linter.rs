@@ -12430,6 +12430,7 @@ fn suggest_prop_for_tag(input: &str, tag: &str) -> Option<String> {
 struct ComponentUse {
     tag: String,
     props: Vec<String>,
+    children: usize,
     line: usize,
     col: usize,
 }
@@ -12441,6 +12442,7 @@ fn collect_component_uses(node: &JsxNode, out: &mut Vec<ComponentUse>) {
                 out.push(ComponentUse {
                     tag: tag.clone(),
                     props: props.keys().cloned().collect(),
+                    children: children.len(),
                     line: *line,
                     col: *col,
                 });
@@ -12543,6 +12545,7 @@ fn lint_component_usages(source: &MxSource, file_path: &str, out: &mut Vec<LintE
         let mut uses = Vec::new();
         collect_component_uses(&comp.jsx, &mut uses);
         for u in uses {
+            check_component_children(&u, file_path, out);
             let Some(decl) = local.get(u.tag.as_str()) else {
                 if imported.contains(u.tag.as_str()) {
                     continue;
@@ -12564,6 +12567,27 @@ fn lint_component_usages(source: &MxSource, file_path: &str, out: &mut Vec<LintE
             check_call_props(decl, &u, file_path, out);
         }
     }
+}
+
+/// Component children are outside the v1 slot contract. The IR builder
+/// rejects them too; reporting here makes `morph check` fail first instead
+/// of letting a build discover the error.
+fn check_component_children(use_: &ComponentUse, file_path: &str, out: &mut Vec<LintError>) {
+    if use_.children == 0 {
+        return;
+    }
+    out.push(LintError {
+        severity: "error".into(),
+        code: "mx-component-children".into(),
+        message: format!("component `<{}>` does not accept children in v1", use_.tag),
+        suggestion: Some(format!(
+            "Pass content through a typed prop on `{}` instead of nesting it",
+            use_.tag
+        )),
+        file_path: file_path.into(),
+        line: use_.line,
+        col: use_.col,
+    });
 }
 
 /// Shared prop validation shared by single-file and graph lints.
@@ -15384,6 +15408,7 @@ pub fn lint_graph(graph: &crate::resolve::ModuleGraph) -> Vec<LintError> {
             let mut uses = Vec::new();
             collect_component_uses(&comp.jsx, &mut uses);
             for u in uses {
+                check_component_children(&u, &file, &mut out);
                 match resolve_in_graph(graph, mod_path, &u.tag) {
                     Some(decl) => check_call_props(&decl, &u, &file, &mut out),
                     None => out.push(LintError {
@@ -15926,6 +15951,47 @@ mod tests {
         let errs = lint(&src, "", "App.mx");
         assert!(codes(&errs).contains(&"mx-component-prop"));
         assert!(codes(&errs).contains(&"mx-component-required"));
+    }
+
+    #[test]
+    fn component_children_are_an_explicit_check_error() {
+        let src = crate::parse_mx_str(
+            "function Card() { return (<div/>) }\nexport default function App() { return (<body><Card><text>hi</text></Card></body>) }",
+            "App.mx",
+        )
+        .expect("parse");
+        let errs = lint(&src, "", "App.mx");
+        assert!(codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+
+        // Empty and comment-only children render nothing and stay allowed.
+        let src = crate::parse_mx_str(
+            "function Card() { return (<div/>) }\nexport default function App() { return (<body><Card></Card><Card>{/* empty */}</Card></body>) }",
+            "App.mx",
+        )
+        .expect("parse");
+        let errs = lint(&src, "", "App.mx");
+        assert!(!codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+    }
+
+    #[test]
+    fn graph_rejects_children_on_imported_component() {
+        let root = std::env::temp_dir().join(format!("morph_lint_children_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(
+            root.join("src/App.mx"),
+            "import Card from './Card.mx'\nexport default function App() { return (<body><Card><text>hi</text></Card></body>) }",
+        )
+        .expect("write");
+        std::fs::write(
+            root.join("src/Card.mx"),
+            "export default function Card() { return (<div/>) }",
+        )
+        .expect("write");
+        let graph = crate::resolve_graph(&root.join("src/App.mx"), &root).expect("graph");
+        let errs = lint_graph(&graph);
+        assert!(codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

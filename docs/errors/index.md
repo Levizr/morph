@@ -50,6 +50,8 @@ rule off or change its severity in `morph.config.json`:
 - [mx-component-unknown](mx-component-unknown.md) — unknown component tag
 - [mx-component-prop](mx-component-prop.md) — unknown prop on a component
 - [mx-component-required](mx-component-required.md) — missing required prop
+- [mx-component-children](mx-component-children.md) — nested content on a
+  component (v1 rejection)
 
 ### Window
 

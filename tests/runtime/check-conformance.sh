@@ -105,6 +105,7 @@ run_pass pass-js-6c
 run_pass pass-js-6d
 run_pass pass-js-6e
 run_pass pass-jsx-spread
+run_pass pass-component-children-empty
 run_pass pass-js-globals-shadow
 
 run_fail fail-math-member mx-js-member
@@ -323,6 +324,7 @@ run_fail fail-jsx-spread-shadow mx-js-syntax
 run_fail fail-jsx-spread-shape mx-js-syntax
 run_fail fail-jsx-spread-unknown mx-component-prop
 run_fail fail-jsx-spread-missing mx-component-required
+run_fail fail-component-children mx-component-children
 
 echo "[conformance] $checks checks, $failures failures"
 [ "$failures" -eq 0 ]
