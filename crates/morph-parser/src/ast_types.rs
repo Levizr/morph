@@ -9,6 +9,10 @@ pub struct MxSource {
     pub imports: Vec<MxImport>,
     pub window_config: Option<WindowConfig>,
     pub components: Vec<MxComponent>,
+    /// JSX spread attributes the walker could not expand into explicit
+    /// props. The linter reports each one as `mx-js-syntax`; dropping them
+    /// silently would make `morph check` disagree with the generated app.
+    pub jsx_spread_issues: Vec<JsxSpreadIssue>,
     /// Exported top-level `const [getter, setter] = morphShared<T>(init)`.
     pub shared_bindings: Vec<SharedBinding>,
     /// Exported top-level `const name = morphEvent<T>()`.
@@ -397,6 +401,16 @@ pub enum JsxPropValue {
     Template(String),
     Style(HashMap<String, StyleValue>),
     Bool,
+}
+
+/// One JSX spread attribute that could not be lowered to explicit props.
+#[derive(Debug, Clone)]
+pub struct JsxSpreadIssue {
+    pub tag: String,
+    pub message: String,
+    pub suggestion: String,
+    pub line: usize,
+    pub col: usize,
 }
 
 #[derive(Debug, Clone)]

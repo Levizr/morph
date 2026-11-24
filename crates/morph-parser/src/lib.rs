@@ -228,6 +228,7 @@ pub fn parse_mx_str(source: &str, filename: &str) -> Result<MxSource> {
         imports: walker.imports,
         window_config: walker.window_config,
         components: walker.components,
+        jsx_spread_issues: walker.jsx_spread_issues.into_inner(),
         shared_bindings: walker.shared_bindings,
         event_bindings: walker.event_bindings,
         state_vars: walker.state_vars,

@@ -751,8 +751,14 @@ pub(crate) fn translate_js<S: std::hash::BuildHasher>(
                     // object already resolved. `->` cannot occur in valid
                     // JS snippets, so the two-char check is unambiguous
                     // (`a>total` still substitutes — only `->` skips).
+                    // A word after `::` is already namespace-qualified
+                    // (module prop bindings round-trip through component
+                    // text), so substituting it would double-qualify to
+                    // `::app::app::::app::app::base`. Require both colons:
+                    // `a?b:c` must still substitute `b` and `c`.
                     let is_member = i >= 2 && bytes[i - 1] == b'>' && bytes[i - 2] == b'-';
-                    if !is_member {
+                    let is_qualified = i >= 2 && bytes[i - 1] == b':' && bytes[i - 2] == b':';
+                    if !is_member && !is_qualified {
                         if let Some(to) = state_map.get(word) {
                             res.push_str(to);
                             i = j;
@@ -4181,6 +4187,20 @@ mod tests {
         let out = translate_js("(reloadData())", &m);
         assert_eq!(out.matches("app").count(), 1, "{out}");
         assert!(out.contains("app::utility::loadData()"), "{out}");
+    }
+
+    #[test]
+    fn state_substitution_skips_namespace_qualified_words() {
+        // Component prop bindings round-trip through already-translated
+        // text. A word after `::` is resolved and must not be qualified a
+        // second time.
+        let mut m = HashMap::new();
+        m.insert("base".to_string(), "::app::app::base".to_string());
+        let out = translate_js("(::app::app::base[\"title\"])", &m);
+        assert_eq!(out.matches("::app::app::base").count(), 1, "{out}");
+        // The two-colon check must not swallow a ternary's bare `:`.
+        let out = translate_js("flag?base:base", &m);
+        assert_eq!(out.matches("::app::app::base").count(), 2, "{out}");
     }
 
     #[test]

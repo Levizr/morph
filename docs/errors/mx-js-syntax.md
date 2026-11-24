@@ -37,6 +37,12 @@ The current set is:
   callable forwarded as a value (the variadic array helpers
   `push`/`unshift`/`splice`/`concat` and `Math.min`/`Math.max` are
   supported)
+- JSX spread attributes whose keys are not statically known (call results,
+  imported objects, parameters other than the component's typed `props`),
+  any spread on a native element, and object-literal spreads with computed
+  keys, methods, accessors, or nested spreads. Spread an inline object
+  literal, the component's typed `props`, or a `const` initialized with an
+  object literal; otherwise pass each attribute explicitly.
 - `import * as ns` from runtime modules such as `morph`; namespace imports
   from source modules are supported for member reads, calls, `new`,
   statics, enum members, `typeof`, and `instanceof`, while bare namespace

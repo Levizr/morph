@@ -76,6 +76,35 @@ You can also destructure. At each call site:
 - Unknown props are rejected (`mx-component-prop`).
 - `key` is reserved for list rendering and is never passed as a prop.
 
+### Spread props
+
+`{...value}` is accepted when every key is statically known. Supported
+sources:
+
+- an object literal at the call site:
+  `<Card {...{ title: "Hi", count: 2 }} />`
+- the component's own typed `props` parameter: `<Card {...props} />`
+- a module-scope `const` initialized with an object literal:
+  `const base = { title: "Hi", count: 2 }`
+- a component-local top-level `const` initialized with an object literal
+
+Keys expand in source order and later attributes win, matching JSX:
+`<Card title="draft" {...base} />` uses `base.title`, while
+`<Card {...base} title="draft" />` uses the explicit title.
+
+Expanded keys become ordinary props, so required-prop and unknown-prop
+checks run on the full set. `<Card {...props} />` forwards exactly the keys
+declared by the current component, which lets a wrapper satisfy `Card`'s
+required props without repeating them.
+
+Other spread shapes fail `morph check` with `mx-js-syntax`: call results,
+imported objects, parameters other than `props`, object literals with
+computed keys/methods/accessors/nested spreads, and local bindings that
+shadow an object but are not `const` object literals. Native elements do
+not accept spreads at all — pass each attribute explicitly, because native
+attributes have generated C++ types that a runtime object cannot safely
+satisfy.
+
 ### Function props
 
 Props typed as functions accept a named function or an inline arrow:

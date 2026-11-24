@@ -1,0 +1,9 @@
+const base = { title: "base", count: 1 }
+
+function Card(props: { title: string, count: number }) {
+  return (<div><text>{props.title}</text></div>)
+}
+
+export default function App() {
+  return (<body><Card {...{ ...base }} /></body>)
+}

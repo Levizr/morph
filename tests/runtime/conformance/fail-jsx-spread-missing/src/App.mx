@@ -1,0 +1,7 @@
+function Card(props: { title: string, count: number }) {
+  return (<div><text>{props.title}</text></div>)
+}
+
+export default function App() {
+  return (<body><Card {...{ title: "missing-count" }} /></body>)
+}

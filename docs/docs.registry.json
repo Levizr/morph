@@ -391,16 +391,17 @@
         "file": "elements/components",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to build reusable .mx components in Morph: import components, pass props including functions, per-instance state, exported morphShared module stores, and morphEvent messaging.",
+        "description": "How to build reusable .mx components in Morph: import components, pass props including functions and statically known spread props, per-instance state, exported morphShared module stores, and morphEvent messaging.",
         "keywords": [
           "morph components",
           "morph reusable components",
           "morph props",
+          "morph jsx spread props",
           "morphShared",
           "morphEvent",
           "morph component state"
         ],
-        "lastUpdated": "2026-10-21",
+        "lastUpdated": "2026-11-24",
         "publishedAt": "2026-09-15",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -547,7 +548,7 @@
         "file": "javascript/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, tagged templates with cooked/raw segments, the `arguments` object, TypeScript enums, namespace imports (`import * as ns`), function-valued object literals with closure-preserving callable carriers, runtime `typeof` tags and RTTI-free `instanceof` class checks, `void` and unsigned-shift operators, `delete` on plain objects, `import.meta.env` build-time constants, destructured parameters, class fields, and late-assigned values.",
+        "description": "How Morph turns your TypeScript and JavaScript logic into native C++: no interpreter or JIT, your component code compiles and runs as machine code at build time — including Promise statics, fetch request options and the Response API, the native Date, RegExp, Map/Set, Object/Array statics, String/Number extras, URL/URLSearchParams, rest-parameter and spread call tails, JSX spread props, tagged templates with cooked/raw segments, the `arguments` object, TypeScript enums, namespace imports (`import * as ns`), function-valued object literals with closure-preserving callable carriers, runtime `typeof` tags and RTTI-free `instanceof` class checks, `void` and unsigned-shift operators, `delete` on plain objects, `import.meta.env` build-time constants, destructured parameters, class fields, and late-assigned values.",
         "keywords": [
           "morph javascript to c++",
           "morph typescript compile",
@@ -555,6 +556,7 @@
           "morph rest parameters",
           "morph spread arguments",
           "morph rest spread",
+          "morph jsx spread props",
           "morph tagged templates",
           "morph template tag",
           "morph string raw",
@@ -626,7 +628,7 @@
           "morph string enum",
           "morph numeric enum"
         ],
-        "lastUpdated": "2026-11-18",
+        "lastUpdated": "2026-11-24",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -2289,7 +2291,7 @@
         "file": "errors/mx-js-syntax",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, runtime-module namespace imports, function-valued object property shapes, tagged-template tags, `arguments` misuse, generators, rest-parameter limits, Promise static shapes, non-env `import.meta` fields, and C++ keyword bindings. `import.meta.env` constants are supported.",
+        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, runtime-module namespace imports, function-valued object property shapes, tagged-template tags, `arguments` misuse, generators, rest-parameter limits, opaque JSX spread attributes, Promise static shapes, non-env `import.meta` fields, and C++ keyword bindings. `import.meta.env` constants are supported.",
         "keywords": [
           "mx-js-syntax",
           "morph import.meta",
@@ -2300,6 +2302,7 @@
           "morph namespace import",
           "morph regex literal",
           "morph call spread",
+          "morph jsx spread props",
           "morph rest parameter error",
           "morph spread error",
           "morph tagged template error",
@@ -2314,7 +2317,7 @@
           "morph closure storage error",
           "morph async object function"
         ],
-        "lastUpdated": "2026-11-18",
+        "lastUpdated": "2026-11-24",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -2842,7 +2845,7 @@
         "file": "future/javascript/coverage",
         "status": "development",
         "author": "PIYUSH",
-        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, tagged templates and `arguments`, namespace imports, function-valued object literals with closure-preserving callable carriers, runtime `typeof`/`instanceof` subsets with their value-position gates, `void`/unsigned-shift/`delete` operators, `import.meta.env` build-time constants, JS global helpers (`isNaN`, URI/base64, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`), console debug/assert, standard library, language surface, platform services, JSX, and docs truth-up.",
+        "description": "The contract and dependency-ordered plan for making Morph's TypeScript subset cover ordinary app logic: check/build/semantics invariants, shipped widening bindings and class model, precise contract rejections, async/JSON, fetch request/response coverage, Promise statics, the native Date, RegExp, Map/Set, Object/Array statics, String/Number, URL, TypeScript enums, rest/spread, tagged templates and `arguments`, namespace imports, function-valued object literals with closure-preserving callable carriers, runtime `typeof`/`instanceof` subsets with their value-position gates, `void`/unsigned-shift/`delete` operators, `import.meta.env` build-time constants, JS global helpers (`isNaN`, URI/base64, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`), console debug/assert, JSX spread props, standard library, language surface, platform services, JSX, and docs truth-up.",
         "keywords": [
           "morph typescript coverage",
           "morph javascript translator",
@@ -2941,7 +2944,7 @@
           "morph atob btoa",
           "morph console assert"
         ],
-        "lastUpdated": "2026-11-23",
+        "lastUpdated": "2026-11-24",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"

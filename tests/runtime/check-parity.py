@@ -192,6 +192,12 @@ EXPECTED_REJECTIONS = {
     "js_microtask_local": {"mx-js-syntax"},
     "js_crypto_member": {"mx-js-member"},
     "js_console_method": {"mx-js-member"},
+    "jsx_spread_native": {"mx-js-syntax"},
+    "jsx_spread_opaque": {"mx-js-syntax"},
+    "jsx_spread_shadow": {"mx-js-syntax"},
+    "jsx_spread_shape": {"mx-js-syntax"},
+    "jsx_spread_unknown": {"mx-component-prop"},
+    "jsx_spread_missing": {"mx-component-required"},
 }
 
 
@@ -2884,6 +2890,160 @@ case(
     export default function App() {
       console.table([1, 2])
       return (<body><text>console</text></body>)
+    }
+    """,
+)
+
+# ── JSX spread props ──
+case(
+    "jsx_spread_literal",
+    """
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}: {props.count}</text></div>)
+    }
+    export default function App() {
+      return (<body><Card {...{ title: "inline", count: 1 }} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_module_const",
+    """
+    const base = { title: "module", count: 2 }
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}: {props.count}</text></div>)
+    }
+    export default function App() {
+      return (<body><Card {...base} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_local_const",
+    """
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}: {props.count}</text></div>)
+    }
+    export default function App() {
+      const base = { title: "local", count: 3 }
+      return (<body><Card {...base} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_props",
+    """
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}: {props.count}</text></div>)
+    }
+    function Wrapper(props: { title: string, count: number }) {
+      return <Card {...props} />
+    }
+    export default function App() {
+      return (<body><Wrapper title="forwarded" count={4} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_override",
+    """
+    const base = { title: "base", count: 5 }
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}: {props.count}</text></div>)
+    }
+    export default function App() {
+      return (<body><Card title="first" {...base} /><Card {...base} title="second" /></body>)
+    }
+    """,
+)
+module_case(
+    "jsx_spread_import",
+    {
+        "src/Card.mx": """
+export function Card(props: { title: string, count: number }) {
+  return (<div><text>{props.title}: {props.count}</text></div>)
+}
+export function Wrapper(props: { title: string, count: number }) {
+  return <Card {...props} />
+}
+""",
+        "src/App.mx": app(
+            """
+            import { Card, Wrapper } from './Card.mx'
+            const base = { title: "imported", count: 6 }
+            export default function App() {
+              return (<body><Card {...base} /><Wrapper {...base} /></body>)
+            }
+            """
+        ),
+    },
+)
+case(
+    "jsx_spread_native",
+    """
+    const box = { width: 10 }
+    export default function App() {
+      return (<body><div {...box} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_opaque",
+    """
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}</text></div>)
+    }
+    function makeProps() { return { title: "opaque", count: 1 } }
+    export default function App() {
+      return (<body><Card {...makeProps()} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_shadow",
+    """
+    const base = { title: "module", count: 1 }
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}</text></div>)
+    }
+    export default function App() {
+      const items = ["a", "b"]
+      return (<body>{items.map((base) => <Card {...base} />)}</body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_shape",
+    """
+    const base = { title: "base", count: 1 }
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}</text></div>)
+    }
+    export default function App() {
+      return (<body><Card {...{ ...base }} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_unknown",
+    """
+    const extra = { title: "extra", count: 1, subtitle: "unused" }
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}</text></div>)
+    }
+    export default function App() {
+      return (<body><Card {...extra} /></body>)
+    }
+    """,
+)
+case(
+    "jsx_spread_missing",
+    """
+    function Card(props: { title: string, count: number }) {
+      return (<div><text>{props.title}</text></div>)
+    }
+    export default function App() {
+      return (<body><Card {...{ title: "missing" }} /></body>)
     }
     """,
 )

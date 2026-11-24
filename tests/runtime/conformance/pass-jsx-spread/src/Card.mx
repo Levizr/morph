@@ -1,0 +1,15 @@
+export function Card(props: { title: string, count: number, subtitle?: string }) {
+  return (
+    <div className="card">
+      <text>{props.title}</text>
+      <text>{props.count}</text>
+      <text>{props.subtitle}</text>
+    </div>
+  )
+}
+
+// Forwarding the component's own props object is statically expandable:
+// every declared key becomes an explicit prop on <Card>.
+export function Passthrough(props: { title: string, count: number, subtitle?: string }) {
+  return <Card {...props} />
+}

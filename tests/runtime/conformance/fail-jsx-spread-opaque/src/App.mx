@@ -1,0 +1,11 @@
+function Card(props: { title: string, count: number }) {
+  return (<div><text>{props.title}</text></div>)
+}
+
+function makeProps() {
+  return { title: "opaque", count: 1 }
+}
+
+export default function App() {
+  return (<body><Card {...makeProps()} /></body>)
+}

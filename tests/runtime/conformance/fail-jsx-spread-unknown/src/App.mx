@@ -1,0 +1,9 @@
+const extra = { title: "extra", count: 1, subtitle: "unused" }
+
+function Card(props: { title: string, count: number }) {
+  return (<div><text>{props.title}</text></div>)
+}
+
+export default function App() {
+  return (<body><Card {...extra} /></body>)
+}

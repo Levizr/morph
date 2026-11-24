@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::*;
@@ -18,6 +19,21 @@ fn camel_to_kebab(s: &str) -> String {
         result.push(c.to_ascii_lowercase());
     }
     result
+}
+
+fn escape_js_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn normalize_jsx_text(raw: &str) -> Option<String> {
@@ -91,18 +107,24 @@ fn extract_string_lit(expr: &Expression) -> Option<String> {
     }
 }
 
-/// The object literal behind `windowConfig`, unwrapping the TypeScript
-/// spellings that do not change the runtime value (`as const`, `satisfies`,
-/// `!`, and parentheses).
+/// Unwrap the TypeScript spellings that do not change a runtime value
+/// (`as const`, `satisfies`, `!`, and parentheses).
+fn unwrap_paren_expr<'a, 'b>(expr: &'b Expression<'a>) -> &'b Expression<'a> {
+    match expr {
+        Expression::ParenthesizedExpression(paren) => unwrap_paren_expr(&paren.expression),
+        Expression::TSAsExpression(ts) => unwrap_paren_expr(&ts.expression),
+        Expression::TSSatisfiesExpression(ts) => unwrap_paren_expr(&ts.expression),
+        Expression::TSNonNullExpression(ts) => unwrap_paren_expr(&ts.expression),
+        _ => expr,
+    }
+}
+
+/// The object literal behind `windowConfig`.
 pub(crate) fn window_config_object<'a, 'b>(
     expr: &'b Expression<'a>,
 ) -> Option<&'b ObjectExpression<'a>> {
-    match expr {
+    match unwrap_paren_expr(expr) {
         Expression::ObjectExpression(obj) => Some(obj),
-        Expression::ParenthesizedExpression(paren) => window_config_object(&paren.expression),
-        Expression::TSAsExpression(ts) => window_config_object(&ts.expression),
-        Expression::TSSatisfiesExpression(ts) => window_config_object(&ts.expression),
-        Expression::TSNonNullExpression(ts) => window_config_object(&ts.expression),
         _ => None,
     }
 }
@@ -338,6 +360,22 @@ fn split_top_level_props(s: &str) -> Vec<&str> {
 
 // ── Walker ─────────────────────────────────────────────────────────────────
 
+/// Statically known JSX spread sources while parsing one component.
+///
+/// `objects` maps a `const` binding to the prop map its object literal
+/// would produce at a spread site (values are member expressions on the
+/// binding, so later object mutation stays visible). `shadowed` records
+/// every other top-level `const`/`let` name in the component body so a
+/// local binding never falls back to a same-named module object.
+#[derive(Default, Clone)]
+struct SpreadScope {
+    component: String,
+    props_param: String,
+    props: Vec<String>,
+    objects: HashMap<String, HashMap<String, JsxPropValue>>,
+    shadowed: HashSet<String>,
+}
+
 pub struct MxWalker<'src> {
     source: &'src str,
     line_offsets: Vec<usize>,
@@ -370,6 +408,13 @@ pub struct MxWalker<'src> {
     pub console_logs: Vec<String>,
     pub extra_headers: Vec<String>,
     pub cpp_imports: Vec<CppImport>,
+    /// Module-scope `const name = { ... }` shapes available to spreads.
+    module_spread_objects: HashMap<String, HashMap<String, JsxPropValue>>,
+    /// Component whose JSX is currently being parsed.
+    spread_scope: RefCell<SpreadScope>,
+    /// Spread attributes that could not be expanded (see
+    /// [`crate::MxSource::jsx_spread_issues`]).
+    pub jsx_spread_issues: RefCell<Vec<JsxSpreadIssue>>,
 }
 
 impl<'src> MxWalker<'src> {
@@ -400,6 +445,9 @@ impl<'src> MxWalker<'src> {
             console_logs: Vec::new(),
             extra_headers: Vec::new(),
             cpp_imports: Vec::new(),
+            module_spread_objects: HashMap::new(),
+            spread_scope: RefCell::new(SpreadScope::default()),
+            jsx_spread_issues: RefCell::new(Vec::new()),
         }
     }
 
@@ -447,6 +495,258 @@ impl<'src> MxWalker<'src> {
             }
             JSXMemberExpressionObject::ThisExpression(_) => parts.push("this".to_string()),
         }
+    }
+
+    /// Static key of a plain object-literal property. Computed keys,
+    /// methods, and accessors are not part of the spread subset.
+    fn spread_object_key(prop: &ObjectProperty) -> Option<String> {
+        if prop.computed || prop.method || prop.kind != PropertyKind::Init {
+            return None;
+        }
+        match &prop.key {
+            PropertyKey::StaticIdentifier(id) => Some(id.name.to_string()),
+            PropertyKey::Identifier(id) => Some(id.name.to_string()),
+            PropertyKey::StringLiteral(sl) => Some(sl.value.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Expand an object literal written directly inside a spread attribute.
+    /// Values keep the same representation as explicit attributes.
+    fn object_literal_props(
+        &self,
+        obj: &ObjectExpression,
+    ) -> Option<HashMap<String, JsxPropValue>> {
+        let mut out = HashMap::new();
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = prop else { return None };
+            let key = Self::spread_object_key(p)?;
+            // `{ __proto__: value }` sets the prototype and creates no own
+            // property, so spreading it must not forward the key. Shorthand
+            // `{ __proto__ }` is an ordinary own property.
+            if key == "__proto__" && !p.shorthand {
+                continue;
+            }
+            // A nested object is a runtime value, not a style map: the
+            // same rule explicit non-`style` attributes follow.
+            let value = match &p.value {
+                Expression::ObjectExpression(nested) => {
+                    JsxPropValue::Expr(self.span_text(nested.span).to_string())
+                }
+                _ => self.expr_to_prop(&p.value),
+            };
+            out.insert(key, value);
+        }
+        Some(out)
+    }
+
+    /// Expand a `const name = { ... }` shape into member expressions on
+    /// `owner`. Reads stay member accesses so later mutation of the object
+    /// observes JavaScript's live-property behavior.
+    fn const_object_props(
+        &self,
+        init: &Expression,
+        owner: &str,
+    ) -> Option<HashMap<String, JsxPropValue>> {
+        let Expression::ObjectExpression(obj) = unwrap_paren_expr(init) else {
+            return None;
+        };
+        let mut out = HashMap::new();
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = prop else { return None };
+            let key = Self::spread_object_key(p)?;
+            // Prototype setter, not an own key (see `object_literal_props`).
+            if key == "__proto__" && !p.shorthand {
+                continue;
+            }
+            // Stored functions would have to survive inside a JsObject;
+            // that value shape is outside the spread subset.
+            if matches!(
+                p.value,
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            ) {
+                return None;
+            }
+            let escaped = escape_js_string(&key);
+            out.insert(key, JsxPropValue::Expr(format!("{owner}[\"{escaped}\"]")));
+        }
+        Some(out)
+    }
+
+    /// Module-scope `const name = { ... }` bindings visible to spreads.
+    fn collect_module_spread_objects(
+        &self,
+        program: &Program<'_>,
+    ) -> HashMap<String, HashMap<String, JsxPropValue>> {
+        let mut out = HashMap::new();
+        for stmt in &program.body {
+            let vd = match stmt {
+                Statement::VariableDeclaration(vd) => vd,
+                Statement::ExportDeclaration(d) => match &d.declaration {
+                    Declaration::VariableDeclaration(vd) => vd,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if vd.kind != VariableDeclarationKind::Const {
+                continue;
+            }
+            for decl in &vd.declarations {
+                let Some(name) = binding_ident_name(&decl.id) else { continue };
+                let Some(init) = &decl.init else { continue };
+                if let Some(shape) = self.const_object_props(init, &name) {
+                    out.insert(name, shape);
+                }
+            }
+        }
+        out
+    }
+
+    /// Spread context for one component: its props parameter plus any
+    /// top-level `const` object literals in the body.
+    fn spread_scope_for(
+        &self,
+        component: &str,
+        body: Option<&FunctionBody>,
+        params: &FormalParameters,
+        props_param: &str,
+        props: &[ComponentProp],
+    ) -> SpreadScope {
+        let mut scope = SpreadScope {
+            component: component.to_string(),
+            props_param: props_param.to_string(),
+            props: props.iter().map(|p| p.name.clone()).collect(),
+            ..SpreadScope::default()
+        };
+        // Every parameter other than the props object shadows module
+        // bindings. Destructured props bind their own local names, so a
+        // spread of one of those names must not fall back to a module
+        // object with the same name.
+        for param in &params.items {
+            let mut names = Vec::new();
+            collect_binding_names(&param.pattern, &mut names);
+            scope.shadowed.extend(names);
+        }
+        scope.shadowed.remove(props_param);
+        let Some(body) = body else { return scope };
+        for stmt in &body.statements {
+            match stmt {
+                Statement::VariableDeclaration(vd) => {
+                    for decl in &vd.declarations {
+                        if vd.kind == VariableDeclarationKind::Const {
+                            if let Some(name) = binding_ident_name(&decl.id) {
+                                if let Some(shape) = decl
+                                    .init
+                                    .as_ref()
+                                    .and_then(|e| self.const_object_props(e, &name))
+                                {
+                                    scope.objects.insert(name, shape);
+                                    continue;
+                                }
+                            }
+                        }
+                        // `let`/`var`, destructuring, and unsupported const
+                        // initializers all introduce a local name.
+                        let mut names = Vec::new();
+                        collect_binding_names(&decl.id, &mut names);
+                        scope.shadowed.extend(names);
+                    }
+                }
+                Statement::FunctionDeclaration(func) => {
+                    if let Some(id) = &func.id {
+                        scope.shadowed.insert(id.name.to_string());
+                    }
+                }
+                Statement::ClassDeclaration(class) => {
+                    if let Some(id) = &class.id {
+                        scope.shadowed.insert(id.name.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        scope
+    }
+
+    fn record_spread_issue(
+        &self,
+        spread: &JSXSpreadAttribute<'_>,
+        tag: &str,
+        message: String,
+        suggestion: &str,
+    ) {
+        let (line, col) = self.line_col(spread.span.start);
+        self.jsx_spread_issues.borrow_mut().push(JsxSpreadIssue {
+            tag: tag.to_string(),
+            message,
+            suggestion: suggestion.to_string(),
+            line,
+            col,
+        });
+    }
+
+    /// Resolve one spread argument into a prop map. `Err` carries the
+    /// user-facing reason the shape is outside the supported subset.
+    fn spread_props(
+        &self,
+        expr: &Expression<'_>,
+        tag: &str,
+    ) -> Result<HashMap<String, JsxPropValue>, String> {
+        let expr = unwrap_paren_expr(expr);
+        if let Expression::ObjectExpression(obj) = expr {
+            return self.object_literal_props(obj).ok_or_else(|| {
+                format!(
+                    "cannot expand an object literal spread on `<{tag}>`: computed keys, methods, accessors, and nested spreads are not supported"
+                )
+            });
+        }
+        let Expression::Identifier(id) = expr else {
+            return Err(format!(
+                "cannot expand spread on `<{tag}>`: `{0}` is not statically known",
+                self.span_text(expr.span())
+            ));
+        };
+        let name = id.name.as_str();
+        let (locally_shadowed, props_param, props, component) = {
+            let scope = self.spread_scope.borrow();
+            (
+                scope.shadowed.contains(name),
+                scope.props_param.clone(),
+                scope.props.clone(),
+                scope.component.clone(),
+            )
+        };
+        // A local binding wins over the props parameter and every known
+        // object shape. Nested callback parameters are added to `shadowed`
+        // only while their JSX is parsed, so they never leak outward.
+        if locally_shadowed {
+            return Err(format!(
+                "cannot expand spread on `<{tag}>`: local binding `{name}` is not a `const` object literal"
+            ));
+        }
+        if !props_param.is_empty() && name == props_param {
+            if props.is_empty() {
+                return Err(format!(
+                    "cannot expand `{props_param}` on `<{tag}>`: component `<{component}>` declares no props type"
+                ));
+            }
+            return Ok(props
+                .into_iter()
+                .map(|prop| {
+                    let value = JsxPropValue::Expr(format!("{props_param}.{prop}"));
+                    (prop, value)
+                })
+                .collect());
+        }
+        let local_shape = self.spread_scope.borrow().objects.get(name).cloned();
+        if let Some(shape) = local_shape {
+            return Ok(shape);
+        }
+        self.module_spread_objects.get(name).cloned().ok_or_else(|| {
+            format!(
+                "cannot expand spread on `<{tag}>`: `{name}` is not a module or component `const` object literal"
+            )
+        })
     }
 
     fn jsx_prop_value(&self, val: &JSXAttributeValue) -> JsxPropValue {
@@ -527,7 +827,12 @@ impl<'src> MxWalker<'src> {
         }
     }
 
-    fn jsx_props(&self, opening: &JSXOpeningElement) -> HashMap<String, JsxPropValue> {
+    fn jsx_props(
+        &self,
+        opening: &JSXOpeningElement,
+        tag: &str,
+        component: bool,
+    ) -> HashMap<String, JsxPropValue> {
         let mut props = HashMap::new();
         for item in &opening.attributes {
             if let Some(attr) = item.as_attribute() {
@@ -549,6 +854,30 @@ impl<'src> MxWalker<'src> {
                     _ => attr.value.as_ref().map_or(JsxPropValue::Bool, |v| self.jsx_prop_value(v)),
                 };
                 props.insert(name, value);
+                continue;
+            }
+            let Some(spread) = item.as_spread() else { continue };
+            if !component {
+                self.record_spread_issue(
+                    spread,
+                    tag,
+                    format!("JSX spread attributes are not supported on native element `<{tag}>`"),
+                    "Pass each attribute explicitly (for example `width={box[\"width\"]}`)",
+                );
+                continue;
+            }
+            match self.spread_props(&spread.argument, tag) {
+                Ok(expanded) => {
+                    for (name, value) in expanded {
+                        props.insert(name, value);
+                    }
+                }
+                Err(message) => self.record_spread_issue(
+                    spread,
+                    tag,
+                    message,
+                    "Spread an object literal, this component's `props`, or a `const` initialized with an object literal; otherwise pass each prop explicitly",
+                ),
             }
         }
         props
@@ -556,7 +885,8 @@ impl<'src> MxWalker<'src> {
 
     fn parse_jsx_element(&self, elem: &JSXElement) -> JsxNode {
         let tag = Self::jsx_tag_name(&elem.opening_element.name);
-        let props = self.jsx_props(&elem.opening_element);
+        let component = tag.chars().next().is_some_and(char::is_uppercase);
+        let props = self.jsx_props(&elem.opening_element, &tag, component);
         let children = self.parse_jsx_children(&elem.children);
         let self_closing = elem.closing_element.is_none();
         let (line, col) = self.line_col(elem.span.start);
@@ -716,8 +1046,26 @@ impl<'src> MxWalker<'src> {
 
         // Body -> JSX
         let body_expr = arrow.body.as_expression()?;
-        // Unwrap parenthesized etc. inside expression
-        let template = self.try_jsx_from_expr(body_expr)?;
+
+        // Callback parameters shadow component props and module objects
+        // while the item template is parsed. Remove them again so a
+        // same-named binding elsewhere in the component still resolves.
+        let mut callback_names = Vec::new();
+        for param in &arrow.params.items {
+            collect_binding_names(&param.pattern, &mut callback_names);
+        }
+        let added: Vec<String> = {
+            let mut scope = self.spread_scope.borrow_mut();
+            callback_names.into_iter().filter(|name| scope.shadowed.insert(name.clone())).collect()
+        };
+        let template = self.try_jsx_from_expr(body_expr);
+        {
+            let mut scope = self.spread_scope.borrow_mut();
+            for name in added {
+                scope.shadowed.remove(&name);
+            }
+        }
+        let template = template?;
 
         // Extract key
         let mut key_expr = String::new();
@@ -976,7 +1324,16 @@ impl<'src> MxWalker<'src> {
         let mut consts = self.consts_from_body(body);
         let (body_stmts, mutable_locals) = self.split_body_flow(body, &mut consts);
         let console_logs = self.logs_from_body(body);
-        let jsx = self.jsx_from_body(body).unwrap_or_else(|| JsxNode::Fragment {
+        let previous = self.spread_scope.replace(self.spread_scope_for(
+            &name,
+            Some(body),
+            &func.params,
+            &props_param,
+            &props,
+        ));
+        let jsx = self.jsx_from_body(body);
+        self.spread_scope.replace(previous);
+        let jsx = jsx.unwrap_or_else(|| JsxNode::Fragment {
             props: HashMap::new(),
             children: vec![],
             line: 0,
@@ -1055,12 +1412,18 @@ impl<'src> MxWalker<'src> {
         if name.is_empty() {
             return;
         }
+        let (props_param, props) = self.component_props(&arrow.params);
+        let body = arrow.body.as_function_body();
+        let previous = self.spread_scope.replace(self.spread_scope_for(
+            &name,
+            body,
+            &arrow.params,
+            &props_param,
+            &props,
+        ));
         let jsx = if let Some(expr) = arrow.body.as_expression() {
-            match self.try_jsx_from_expr(expr) {
-                Some(n) => n,
-                None => return,
-            }
-        } else if let Some(body) = arrow.body.as_function_body() {
+            self.try_jsx_from_expr(expr)
+        } else if let Some(body) = body {
             let has_jsx = body.statements.iter().any(|stmt| {
                 if let Statement::ReturnStatement(ret) = stmt {
                     if let Some(arg) = &ret.argument {
@@ -1069,18 +1432,17 @@ impl<'src> MxWalker<'src> {
                 }
                 false
             });
-            if !has_jsx {
-                return;
-            }
-            match self.jsx_from_stmts(&body.statements) {
-                Some(n) => n,
-                None => return,
+            if has_jsx {
+                self.jsx_from_stmts(&body.statements)
+            } else {
+                None
             }
         } else {
-            return;
+            None
         };
+        self.spread_scope.replace(previous);
+        let Some(jsx) = jsx else { return };
 
-        let (props_param, props) = self.component_props(&arrow.params);
         let params: Vec<String> = props.iter().map(|p| p.name.clone()).collect();
 
         let (
@@ -2492,6 +2854,11 @@ impl<'a> Visit<'a> for MxWalker<'_> {
             }
         }
 
+        // Spread expansion needs the module's `const` object shapes before
+        // any component JSX is parsed.
+        let module_spread_objects = self.collect_module_spread_objects(program);
+        self.module_spread_objects = module_spread_objects;
+
         // Phase 2: components
         for stmt in &program.body {
             match stmt {
@@ -2932,6 +3299,8 @@ impl<'a> Visit<'a> for MxWalker<'_> {
 
 #[cfg(test)]
 mod walker_tests {
+    use std::collections::HashMap;
+
     use crate::ast_types::MxImportKind;
     use crate::{parse_mx_str, ComponentProp, JsxNode, JsxPropValue, MxSource};
 
@@ -3400,6 +3769,191 @@ mod walker_tests {
         assert_eq!(c.props[0].prop_type, "{ name: string, tags: string[] }");
         assert!(c.props[1].is_function());
         assert!(c.props[2].optional);
+    }
+
+    fn element_props<'a>(
+        node: &'a JsxNode,
+        tag: &str,
+    ) -> Option<&'a HashMap<String, JsxPropValue>> {
+        match node {
+            JsxNode::Element { tag: current, props, children, .. } => {
+                if current == tag {
+                    return Some(props);
+                }
+                children.iter().find_map(|child| element_props(child, tag))
+            }
+            JsxNode::Fragment { children, .. } => {
+                children.iter().find_map(|child| element_props(child, tag))
+            }
+            JsxNode::Conditional { then_branch, else_branch, .. } => {
+                then_branch.iter().chain(else_branch).find_map(|child| element_props(child, tag))
+            }
+            JsxNode::List { item_template, .. } => element_props(item_template, tag),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn jsx_spread_inline_object_expands_props() {
+        let s = parse(
+            "export default function App() { return (<div><Card {...{ title: \"x\", count: 2 }} /></div>) }",
+        );
+        let props = element_props(&s.components[0].jsx, "Card").expect("Card");
+        assert_eq!(props.len(), 2, "{props:?}");
+        assert!(
+            matches!(props.get("title"), Some(JsxPropValue::String(v)) if v == "x"),
+            "{props:?}"
+        );
+        assert!(
+            matches!(props.get("count"), Some(JsxPropValue::String(v)) if v == "2"),
+            "{props:?}"
+        );
+        assert!(s.jsx_spread_issues.is_empty(), "{:?}", s.jsx_spread_issues);
+    }
+
+    #[test]
+    fn jsx_spread_props_param_expands_declared_props() {
+        let s = parse(
+            "export function Wrapper(props: { title: string, count: number }) { return (<div><Card {...props} /></div>) }",
+        );
+        let props = element_props(&s.components[0].jsx, "Card").expect("Card");
+        assert_eq!(props.len(), 2, "{props:?}");
+        assert!(
+            matches!(props.get("title"), Some(JsxPropValue::Expr(v)) if v == "props.title"),
+            "{props:?}"
+        );
+        assert!(
+            matches!(props.get("count"), Some(JsxPropValue::Expr(v)) if v == "props.count"),
+            "{props:?}"
+        );
+        assert!(s.jsx_spread_issues.is_empty(), "{:?}", s.jsx_spread_issues);
+    }
+
+    #[test]
+    fn jsx_spread_module_and_component_const_expand_members() {
+        let s = parse(
+            "const base = { title: \"hello\", count: 3 }\nexport default function App() { const local = { title: \"local\", count: 4 }; return (<div><Card {...base} /><Card {...local} /></div>) }",
+        );
+        let cards: Vec<_> = {
+            let JsxNode::Element { children, .. } = &s.components[0].jsx else {
+                panic!("expected body");
+            };
+            children.iter().filter_map(|child| element_props(child, "Card")).collect()
+        };
+        assert_eq!(cards.len(), 2, "{:?}", s.components[0].jsx);
+        assert!(
+            matches!(cards[0].get("title"), Some(JsxPropValue::Expr(v)) if v == "base[\"title\"]"),
+            "{:?}",
+            cards[0]
+        );
+        assert!(
+            matches!(cards[1].get("count"), Some(JsxPropValue::Expr(v)) if v == "local[\"count\"]"),
+            "{:?}",
+            cards[1]
+        );
+        assert!(s.jsx_spread_issues.is_empty(), "{:?}", s.jsx_spread_issues);
+    }
+
+    #[test]
+    fn jsx_spread_ignores_prototype_setter_key() {
+        let s = parse(
+            "const base = { __proto__: null, title: \"x\", count: 2 }\nexport default function App() { return (<div><Card {...base} {...{ __proto__: null, count: 5 }} /></div>) }",
+        );
+        let props = element_props(&s.components[0].jsx, "Card").expect("Card");
+        assert!(!props.contains_key("__proto__"), "{props:?}");
+        assert_eq!(props.len(), 2, "{props:?}");
+        assert!(s.jsx_spread_issues.is_empty(), "{:?}", s.jsx_spread_issues);
+    }
+
+    #[test]
+    fn jsx_spread_attribute_order_wins() {
+        let s = parse(
+            "const base = { title: \"base\" }\nexport default function App() { return (<div><Card title=\"first\" {...base} /><Card {...base} title=\"second\" /></div>) }",
+        );
+        let JsxNode::Element { children, .. } = &s.components[0].jsx else {
+            panic!("expected body");
+        };
+        let cards: Vec<_> =
+            children.iter().filter_map(|child| element_props(child, "Card")).collect();
+        assert!(
+            matches!(cards[0].get("title"), Some(JsxPropValue::Expr(v)) if v == "base[\"title\"]"),
+            "{:?}",
+            cards[0]
+        );
+        assert!(
+            matches!(cards[1].get("title"), Some(JsxPropValue::String(v)) if v == "second"),
+            "{:?}",
+            cards[1]
+        );
+    }
+
+    #[test]
+    fn jsx_spread_native_records_issue() {
+        let s = parse(
+            "const box = { width: 10 }\nexport default function App() { return (<div {...box} />) }",
+        );
+        assert_eq!(s.jsx_spread_issues.len(), 1, "{:?}", s.jsx_spread_issues);
+        assert!(
+            s.jsx_spread_issues[0].message.contains("native element"),
+            "{:?}",
+            s.jsx_spread_issues
+        );
+        let props = element_props(&s.components[0].jsx, "div").expect("div");
+        assert!(props.is_empty(), "{props:?}");
+    }
+
+    #[test]
+    fn jsx_spread_nested_bindings_never_fall_back_to_module_shapes() {
+        for src in [
+            // List callback parameter overrides a module object.
+            "const base = { title: \"module\", count: 1 }\nexport default function App() { return (<div>{[1].map((base) => <Card {...base} />)}</div>) }",
+            // Callback parameter overrides the component's props parameter.
+            "export function App(props: { title: string }) { return (<div>{[1].map((props) => <Card {...props} />)}</div>) }",
+            // Destructuring and nested functions introduce local names too.
+            "const base = { title: \"module\" }\nexport default function App() { const { base } = { base: 1 }; return (<div><Card {...base} /></div>) }",
+            "const base = { title: \"module\" }\nexport default function App() { function base() {} return (<div><Card {...base} /></div>) }",
+        ] {
+            let s = parse(src);
+            assert_eq!(s.jsx_spread_issues.len(), 1, "{src}: {:?}", s.jsx_spread_issues);
+            assert!(
+                s.jsx_spread_issues[0].message.contains("local binding"),
+                "{src}: {:?}",
+                s.jsx_spread_issues
+            );
+        }
+
+        // A callback parameter with a different name must not hide a
+        // component top-level const after the template is parsed.
+        let s = parse(
+            "export default function App() { const base = { title: \"x\", count: 1 }; return (<div>{[1].map((item) => <Card {...base} />)}</div>) }",
+        );
+        assert!(s.jsx_spread_issues.is_empty(), "{:?}", s.jsx_spread_issues);
+    }
+
+    #[test]
+    fn jsx_spread_opaque_and_shadowed_records_issue() {
+        for (src, needle) in [
+            (
+                "export default function App() { return (<div><Card {...makeProps()} /></div>) }",
+                "not statically known",
+            ),
+            (
+                "const base = { title: \"hello\" }\nexport default function App() { const base = makeProps(); return (<div><Card {...base} /></div>) }",
+                "local binding",
+            ),
+            (
+                "export default function App() { return (<div><Card {...{ ...base }} /></div>) }",
+                "object literal spread",
+            ),
+        ] {
+            let s = parse(src);
+            assert_eq!(s.jsx_spread_issues.len(), 1, "{src}: {:?}", s.jsx_spread_issues);
+            assert!(
+                s.jsx_spread_issues[0].message.contains(needle),
+                "{src}: {:?}",
+                s.jsx_spread_issues
+            );
+        }
     }
 }
 

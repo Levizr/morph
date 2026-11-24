@@ -117,11 +117,11 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **6C** | `requestAnimationFrame` | 0 | platform API | ✅ Shipped: callbacks run once at the start of the next frame with a shared millisecond timestamp, numeric handles, next-frame scheduling, and cancellation; multi-parameter callbacks, first-class uses, and non-handle cancellation arguments are rejected |
 | **6D** | Native dialogs | 0 | platform API | ✅ Shipped as `morphDialog`: synchronous file/message/confirm/prompt dialogs with validated option objects; Linux uses `zenity`, other platforms and headless calls report the documented fallback |
 | **6E** | Global helpers | 0 | runtime helpers | ✅ Shipped: coercing `isNaN`/`isFinite`, URI helpers, `atob`/`btoa`, `structuredClone` (cycles/aliases, catchable `DataCloneError`), `queueMicrotask` (FIFO checkpoints), `crypto.randomUUID`, and `console.debug`/`assert`; unsupported arities, spreads, first-class uses, and callback shapes are rejected |
-| **6F** | JSX spread props | 0 + prop analysis | component prop analysis | `<Card {...props} />` passes required-prop analysis |
+| **6F** | JSX spread props | 0 + prop analysis | component prop analysis | ✅ Shipped: statically known spreads expand to explicit props; `<Card {...props} />` passes required-prop analysis; unsupported shapes fail `morph check` |
 | **6G** | Component children | 0 | JSX contract | Either supported or kept as an explicit v1 rejection with docs |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
-Parts 0–5 and 6A–6E are shipped. 6F onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
+Parts 0–5 and 6A–6F are shipped. 6G onward is compatibility and platform breadth; it does not block the reference apps unless a specific app needs it. Part 7 is continuous.
 
 ## Part 0 — Contract integrity
 
@@ -159,7 +159,7 @@ The statuses below were probed on 2026-11-06 with `morph check`, `morph --to cpp
 | 0.2.12 | `for (const [k, v] of Object.entries(o))` | ✅ Fixed in 1C: declaration and assignment patterns lower through a synthetic loop item; `for...in` destructuring is rejected by `morph check`. | 1C |
 | 0.2.13 | `JSON.parse(s).name`; `response.json().name` | ✅ Fixed in 3A: JSON producers infer `JsValue`, and dot access on them lowers to the same bracket lookup as `["name"]`. | 3A |
 | 0.2.14 | `await response.json()` | ✅ Fixed in 3B: awaited body readers lower to synchronous calls without `co_await`. | 3B |
-| 0.2.15 | `<Card {...props} />` with required props | `.tsx` check passes; `morph build` fails `mx-component-required`. | 6F |
+| 0.2.15 | `<Card {...props} />` with required props | ✅ Fixed in 6F: statically known spread shapes (object literals, the typed `props` parameter, and module/component `const` object literals) expand before lint and IR; required-prop analysis sees the keys. Opaque and native-element spreads are rejected by `morph check`. | 6F |
 | 0.2.16 | `JSON.parse(...)` as the only JSON use | ✅ Fixed in 3A: `JSON.parse`/`stringify` pull the runtime header. | 3A |
 | 0.2.17 | `function make() { class C { x = 0 } return new C() }` then `make().x` outside the function | Class metadata is collected from top-level declaration text, so a class value that escapes its declaring function loses field/accessor metadata and generated member access fails. | 1B follow-up: carry function-local class-declaration metadata into the enclosing translation-unit analysis. |
 
@@ -561,7 +561,13 @@ Shipped under the JavaScript names: `isNaN`, `isFinite`, `encodeURI`, `encodeURI
 
 ### 6F — JSX spread props
 
-`<Card {...props} />` must participate in required-prop analysis. Today a `.tsx` check passes and `morph build` fails `mx-component-required` because the spread is not inspected.
+Shipped as parse-time expansion of statically known spread shapes. Inline object literals, the component's typed `props` parameter, module-scope `const` object literals, and component-top-level `const` object literals expand to explicit props before lint and IR. Module/component const keys lower to member reads (`base["title"]`) so later object mutation stays visible. Attribute order is preserved: later attributes override earlier spread keys, matching JSX.
+
+`<Card {...props} />` expands to the current component's declared keys, so required-prop analysis passes and the wrapper forwards exactly its props contract. Expanded keys still go through ordinary prop checks: extras report `mx-component-prop`, missing required keys `mx-component-required`.
+
+Unsupported shapes fail `morph check` with `mx-js-syntax`: any native-element spread, opaque expressions (call results, imported objects, parameters other than `props`), object literals with computed keys/methods/accessors/nested spreads, and local bindings that shadow an object but are not `const` object literals.
+
+**Exit:** ✅ `tests/runtime/conformance/pass-jsx-spread` covers module/component const spreads, inline object literals, `{...props}` forwarding, override order, optional props, and a state-backed spread value. Six `fail-jsx-spread-*` fixtures cover native, opaque, object-shape, shadowed-binding, unknown-prop, and missing-required cases. `check-parity.py` builds the literal/module/local/props/override/import cases and expects six rejections, including a list-callback parameter that shadows a same-named module object. Parser tests pin expansion, issue reporting, and nested-binding shadowing; a codegen test pins `::`-qualified prop bindings against double qualification.
 
 ### 6G — Component children
 
@@ -592,8 +598,7 @@ Part 0 (contract gate)
 ├─ 3C, 3D, 3E, 3F
 ├─ 4A, 4B, 4C, 4D, 4E
 ├─ 5A, 5B, 5C, 5D, 5E, 5F, 5G
-└─ 6A, 6B, 6C, 6D, 6E, 6G
-   └─ 6F (after component prop analysis)
+└─ 6A, 6B, 6C, 6D, 6E, 6F, 6G
 ```
 
 After Part 0, the independent branches can run in parallel. Only the arrows above impose ordering.
@@ -617,7 +622,7 @@ A part may **add** to a seam, not change its representation. If a representation
 | Runtime containers (`JsArray`, `JsObject`, `Map`, `Set`) | 4C/4D | additive overloads only |
 | Enum emitter | 5B | no parallel edits |
 | Operator emitter | 5C/5G | add operators; no rewrites |
-| Component prop analysis | 6F | read; no parallel edits |
+| Component prop analysis | 6F (shipped) | read; no parallel edits |
 | Linter capability tables | 0 | add rows; no second copy of the table |
 | Docs registry | 7 | update with each part |
 
@@ -667,7 +672,7 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | `Response.json()` detection and full `Response` runtime | ✅ Shipped; dot access shipped in 3A |
 | `morph check` diagnostics for rejected constructs | ✅ Shipped; grows with each part |
 | App-logic contract and docs truth-up | ✅ This pass |
-| Part 0 — contract integrity | 🚧 In progress — shipped rejections for unsupported `.then`/`.catch` forms, JSON extra args, and timer args; remaining ⚠️/🟥 rows are owned by 1B (0.2.17) and 6F |
+| Part 0 — contract integrity | 🚧 In progress — shipped rejections for unsupported `.then`/`.catch` forms, JSON extra args, timer args, and JSX spreads; remaining ⚠️/🟥 rows are owned by 1B (0.2.17) |
 | Part 1A — widening bindings | ✅ Shipped |
 | Part 1B — class model | ✅ Shipped; function-local class-declaration metadata follow-up tracked as 0.2.17 |
 | Part 1C — destructuring assignment and loop bindings | ✅ Shipped |
@@ -700,7 +705,8 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 6C — `requestAnimationFrame` | ✅ Shipped; one-shot next-frame callbacks, shared timestamps, numeric handles, cancellation |
 | Part 6D — Native dialogs (`morphDialog`) | ✅ Shipped; synchronous native file/message dialogs, validated option objects, Linux `zenity` backend, documented fallback elsewhere |
 | Part 6E — Global helpers | ✅ Shipped; coercing number checks, URI/base64 helpers, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, `console.debug`/`assert` |
-| Parts 6F–6G — JSX gaps | 🚧 Separate product work — browser globals stay out of scope |
+| Part 6F — JSX spread props | ✅ Shipped; statically known object/props/const spreads expand to explicit props, order-preserving overrides, unsupported shapes rejected |
+| Part 6G — Component children | 🚧 Separate product work — browser globals stay out of scope |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page

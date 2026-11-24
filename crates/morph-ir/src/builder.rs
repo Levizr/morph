@@ -8703,6 +8703,7 @@ mod tests {
             filename: "app.mx".to_string(),
             imports: Vec::new(),
             window_config: None,
+            jsx_spread_issues: Vec::new(),
             components: vec![MxComponent {
                 name: "App".to_string(),
                 exported: true,
@@ -9039,6 +9040,7 @@ mod tests {
             filename: "app.mx".to_string(),
             imports: Vec::new(),
             window_config: None,
+            jsx_spread_issues: Vec::new(),
             components: vec![MxComponent {
                 name: "App".to_string(),
                 exported: true,

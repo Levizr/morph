@@ -11645,6 +11645,7 @@ pub fn check_with_imports_and_enums(
         imports: walker.imports,
         window_config: walker.window_config,
         components: walker.components,
+        jsx_spread_issues: walker.jsx_spread_issues.into_inner(),
         shared_bindings: walker.shared_bindings,
         event_bindings: walker.event_bindings,
         state_vars: walker.state_vars,
@@ -11935,8 +11936,27 @@ fn lint_imports(source: &MxSource, file_path: &str, out: &mut Vec<LintError>) {
     }
 }
 
+fn jsx_spread_lint(issue: &crate::ast_types::JsxSpreadIssue, file_path: &str) -> LintError {
+    LintError {
+        severity: "error".into(),
+        code: "mx-js-syntax".into(),
+        message: issue.message.clone(),
+        suggestion: Some(issue.suggestion.clone()),
+        file_path: file_path.into(),
+        line: issue.line,
+        col: issue.col,
+    }
+}
+
 pub fn lint(source: &MxSource, content: &str, file_path: &str) -> Vec<LintError> {
     let mut out = Vec::new();
+
+    // ── Unlowered JSX spreads ──
+    // The walker expands every spread it can prove; anything left over
+    // would silently disappear from the UI, so it fails the contract here.
+    for issue in &source.jsx_spread_issues {
+        out.push(jsx_spread_lint(issue, file_path));
+    }
 
     // ── mx-export: exactly one export default function ──
     // Skip for logic-only modules (.ts files, or modules that have shared/event
@@ -15357,6 +15377,9 @@ pub fn lint_graph(graph: &crate::resolve::ModuleGraph) -> Vec<LintError> {
             continue;
         };
         let file = mod_path.display().to_string();
+        for issue in &resolved.source.jsx_spread_issues {
+            out.push(jsx_spread_lint(issue, &file));
+        }
         for comp in &resolved.source.components {
             let mut uses = Vec::new();
             collect_component_uses(&comp.jsx, &mut uses);
@@ -15458,6 +15481,23 @@ mod tests {
 
     fn codes(errors: &[LintError]) -> Vec<&str> {
         errors.iter().map(|e| e.code.as_str()).collect()
+    }
+
+    #[test]
+    fn jsx_spread_native_is_a_check_error() {
+        let errs = check(
+            "const box = { width: 10 }\nexport default function App() { return (<div {...box} />) }",
+            "App.mx",
+        );
+        assert!(codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+    }
+
+    #[test]
+    fn jsx_spread_satisfies_required_component_props() {
+        let content = "function Card(props: { title: string, count: number }) { return (<div>{props.title}</div>) }\nexport default function App() { return (<div><Card {...{ title: \"x\", count: 1 }} /></div>) }";
+        let errs = check(content, "App.mx");
+        assert!(!codes(&errs).contains(&"mx-component-required"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
     }
 
     #[test]

@@ -1,0 +1,28 @@
+import { morphState } from 'morph'
+
+import { Card, Passthrough } from './Card.mx'
+
+export const windowConfig = { title: "pass-jsx-spread", width: 640, height: 480 }
+
+// Module-scope const object literal: keys expand to member reads.
+const defaults = { title: "module", count: 1 }
+const extra = { title: "module-extra", count: 2, subtitle: "sub" }
+
+export default function App() {
+  const [label, setLabel] = morphState("stateful")
+  // Component-local const object literal, including a state read.
+  const local = { title: label, count: 3 }
+
+  return (
+    <body>
+      <Card {...defaults} />
+      <Card {...extra} />
+      <Card {...{ title: "inline", count: 4 }} />
+      <Card {...local} />
+      <Passthrough {...defaults} />
+      <Card {...defaults} count={9} />
+      <Card title="before" {...defaults} />
+      <button onClick={() => setLabel("updated")}>update</button>
+    </body>
+  )
+}

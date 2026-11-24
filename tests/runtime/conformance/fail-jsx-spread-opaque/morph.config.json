@@ -1,0 +1,5 @@
+{
+  "name": "fail-jsx-spread-opaque",
+  "version": "0.1.0",
+  "entry": "src/App.mx"
+}
