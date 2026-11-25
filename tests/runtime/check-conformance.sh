@@ -91,6 +91,7 @@ run_pass pass-fetch-request
 run_pass pass-string-switch
 run_pass pass-widening
 run_pass pass-classes
+run_pass pass-class-escape
 run_pass pass-rule-warnings
 run_pass pass-lint-config
 run_pass pass-enums
@@ -132,6 +133,10 @@ run_fail fail-inline-style mx-style-prop
 run_fail fail-state-init mx-state-init
 run_fail fail-state-pattern mx-state-pattern
 run_fail fail-class-expr-position mx-js-syntax
+run_fail fail-class-component-body mx-js-syntax
+run_fail fail-local-class-module-scope mx-js-syntax
+run_fail fail-local-class-duplicate mx-js-syntax
+run_fail fail-local-class-shadow mx-js-syntax
 run_fail fail-effect-nested mx-effect-nested
 run_fail fail-img-src mx-img-src
 run_fail fail-event-value mx-event-value

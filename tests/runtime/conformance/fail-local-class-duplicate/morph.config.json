@@ -1,0 +1,7 @@
+{
+  "name": "fail-local-class-duplicate",
+  "entry": "src/App.mx",
+  "window": { "width": 800, "height": 600, "title": "fail-local-class-duplicate" },
+  "dependencies": {},
+  "cpp_sources": []
+}

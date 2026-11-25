@@ -49,7 +49,11 @@ CASES = {}
 # Values are the error codes check must report.
 EXPECTED_REJECTIONS = {
     "array_sort": {"mx-js-method"},
+    "class_component_body": {"mx-js-syntax"},
     "class_expr_const": {"mx-js-syntax"},
+    "local_class_duplicate": {"mx-js-syntax"},
+    "local_class_module_binding": {"mx-js-syntax"},
+    "local_class_shadow": {"mx-js-syntax"},
     "collection_annotation": {"mx-js-syntax"},
     "collection_condition": {"mx-js-syntax"},
     "collection_copy": {"mx-js-syntax"},
@@ -3069,6 +3073,115 @@ case(
     }
     export default function App() {
       return (<body><Card></Card><Card>{/* empty */}</Card></body>)
+    }
+    """,
+)
+case(
+    "local_class_escape",
+    """
+    function makeCounter() {
+      class Counter {
+        x = 0
+        get twice(): number { return this.x * 2 }
+        set twice(v: number) { this.x = v }
+        bump(): number { this.x += 1; return this.x }
+      }
+      return new Counter()
+    }
+    function read(): number {
+      const c = makeCounter()
+      c.x = 3
+      c.bump()
+      return c.x + c.twice
+    }
+    function readDirect(): number {
+      return makeCounter().x
+    }
+    export default function App() {
+      const c = makeCounter()
+      c.x = 4
+      return (<body><text>{`${read()}:${readDirect()}:${c.twice}`}</text></body>)
+    }
+    """,
+)
+case(
+    "local_class_caller_first",
+    """
+    function readDirect(): number {
+      return makeCounter().x
+    }
+    function makeCounter() {
+      class Counter {
+        x = 0
+      }
+      return new Counter()
+    }
+    export default function App() {
+      return (<body><text>{`${readDirect()}:${makeCounter().x}`}</text></body>)
+    }
+    """,
+)
+case(
+    "class_component_body",
+    """
+    export default function App() {
+      class C {
+        x = 0
+      }
+      const c = new C()
+      return (<body><text>{`${c.x}`}</text></body>)
+    }
+    """,
+)
+case(
+    "local_class_module_binding",
+    """
+    function make() {
+      class C {
+        x = 0
+      }
+      return new C()
+    }
+    const c = make()
+    export default function App() {
+      return (<body><text>{`${c.x}`}</text></body>)
+    }
+    """,
+)
+case(
+    "local_class_duplicate",
+    """
+    function first() {
+      class C {
+        x = 1
+      }
+      return new C()
+    }
+    function second() {
+      class C {
+        x = "s"
+      }
+      return new C()
+    }
+    export default function App() {
+      return (<body><text>{`${first().x}:${second().x}`}</text></body>)
+    }
+    """,
+)
+case(
+    "local_class_shadow",
+    """
+    class C {
+      value = 1
+    }
+    function make() {
+      class C {
+        local = 2
+      }
+      return new C()
+    }
+    export default function App() {
+      return (<body><text>{`${make().local}`}</text></body>)
     }
     """,
 )

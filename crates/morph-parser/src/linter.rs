@@ -1496,6 +1496,166 @@ impl<'a> Visit<'a> for AllowedClassExpressions {
     }
 }
 
+/// Function-local classes are emitted in place, but the module-wide
+/// class metadata table is keyed by the JS-visible class name. Two
+/// different local classes with the same name (or a local class shadowing
+/// a module-scope class) would merge field/accessor shapes that belong to
+/// different C++ types. Reject the collision instead of miscompiling.
+#[derive(Default)]
+struct LocalClassNames {
+    function_depth: usize,
+    top_level: HashSet<String>,
+    local: HashMap<String, Vec<u32>>,
+    /// Top-level functions that declare a class and return `new` instances
+    /// of it. Their C++ return type is local to the function.
+    local_factories: HashSet<String>,
+    /// Module-scope initializers that call a top-level function directly.
+    /// Resolved against `local_factories` after the walk (declarations
+    /// hoist, so the factory may appear after its call site).
+    module_calls: Vec<(u32, String)>,
+}
+
+/// Classes declared directly in one function plus the shape of every
+/// return. Nested functions, arrows, and class bodies are skipped: their
+/// returns belong to other callables.
+#[derive(Default)]
+struct LocalClassScan {
+    classes: HashSet<String>,
+    returned: Option<String>,
+    saw_return: bool,
+    saw_other_return: bool,
+}
+
+impl LocalClassScan {
+    fn returns_new_local_class(&self) -> bool {
+        self.saw_return
+            && !self.saw_other_return
+            && self.returned.as_ref().is_some_and(|name| self.classes.contains(name))
+    }
+}
+
+impl<'a> Visit<'a> for LocalClassScan {
+    fn visit_function(&mut self, _function: &Function<'a>, _flags: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _function: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(id) = &class.id {
+            self.classes.insert(id.name.to_string());
+        }
+        // Methods have their own returns; do not descend.
+    }
+
+    fn visit_return_statement(&mut self, ret: &ReturnStatement<'a>) {
+        self.saw_return = true;
+        let Some(arg) = &ret.argument else {
+            self.saw_other_return = true;
+            return;
+        };
+        if let Expression::NewExpression(new_expr) = unwrap_ts_expr(arg) {
+            if let Expression::Identifier(id) = unwrap_ts_expr(&new_expr.callee) {
+                match &self.returned {
+                    None => self.returned = Some(id.name.to_string()),
+                    Some(previous) if previous == id.name.as_str() => {}
+                    Some(_) => self.saw_other_return = true,
+                }
+                return;
+            }
+        }
+        self.saw_other_return = true;
+    }
+}
+
+impl<'a> Visit<'a> for LocalClassNames {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if self.function_depth == 0 {
+            if let (Some(id), Some(body)) = (&function.id, &function.body) {
+                let mut scan = LocalClassScan::default();
+                scan.visit_function_body(body);
+                if scan.returns_new_local_class() {
+                    self.local_factories.insert(id.name.to_string());
+                }
+            }
+        }
+        self.function_depth += 1;
+        oxc_ast_visit::walk::walk_function(self, function, flags);
+        self.function_depth -= 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+        self.function_depth += 1;
+        oxc_ast_visit::walk::walk_arrow_function_expression(self, function);
+        self.function_depth -= 1;
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(id) = &class.id {
+            let name = id.name.to_string();
+            if self.function_depth > 0 {
+                self.local.entry(name).or_default().push(id.span.start);
+            } else {
+                self.top_level.insert(name);
+            }
+        }
+        oxc_ast_visit::walk::walk_class(self, class);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if self.function_depth == 0 {
+            if let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                (&declarator.id, &declarator.init)
+            {
+                if unwrap_class_expression(init).is_some() {
+                    self.top_level.insert(id.name.to_string());
+                }
+                if let Expression::CallExpression(call) = unwrap_ts_expr(init) {
+                    if let Expression::Identifier(callee) = unwrap_ts_expr(&call.callee) {
+                        self.module_calls.push((call.span.start, callee.name.to_string()));
+                    }
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
+    }
+}
+
+/// Class names whose local metadata would collide in the module-wide table.
+fn local_class_conflicts(program: &Program) -> Vec<(u32, &'static str, &'static str)> {
+    let mut scan = LocalClassNames::default();
+    scan.visit_program(program);
+    let mut out = Vec::new();
+    for (name, spans) in &scan.local {
+        if scan.top_level.contains(name) {
+            for span in spans {
+                out.push((
+                    *span,
+                    "a function-local class that shadows a module-scope class",
+                    "Rename the local class so field and accessor metadata stays unambiguous",
+                ));
+            }
+        } else {
+            for span in spans.iter().skip(1) {
+                out.push((
+                    *span,
+                    "a duplicate function-local class name",
+                    "Rename one of the classes so field and accessor metadata stays unambiguous",
+                ));
+            }
+        }
+    }
+    for (span, factory) in &scan.module_calls {
+        if scan.local_factories.contains(factory) {
+            out.push((
+                *span,
+                "a module-scope binding initialized from a function-local class factory",
+                "Move the class to module scope, or initialize the binding inside a function",
+            ));
+        }
+    }
+    out.sort_by_key(|(span, _, _)| *span);
+    out
+}
+
 /// `import.meta` is only supported as the base of `import.meta.env` (and
 /// `import.meta.env.KEY`). Every other form stays rejected at lint time.
 struct AllowedImportMeta {
@@ -12676,6 +12836,17 @@ fn lint_state_event_scope(source: &MxSource, content: &str, file_path: &str) -> 
     // runtime conventions.
     lint_window_config(&ret.program, &offsets, file_path, &mut out);
     lint_effect_callbacks(&ret.program, &offsets, file_path, &mut out);
+    for (start, what, hint) in local_class_conflicts(&ret.program) {
+        scope_error(
+            "mx-js-syntax",
+            format!("{what} cannot be translated to C++"),
+            hint.into(),
+            file_path,
+            &offsets,
+            start,
+            &mut out,
+        );
+    }
     for stmt in &ret.program.body {
         let listed = match stmt {
             Statement::VariableDeclaration(vd) => vd.declarations.iter().any(|d| {
@@ -13622,6 +13793,7 @@ fn scope_stmt(
             );
         }
         Statement::ClassDeclaration(c) => {
+            let before = out.len();
             scope_class(
                 c,
                 components,
@@ -13632,6 +13804,21 @@ fn scope_stmt(
                 file_path,
                 out,
             );
+            // A class declared directly in a component body is dropped by
+            // the component body-flow splitter; its C++ type cannot be
+            // carried into the component's reactive consts. Report it
+            // unless a more specific class error already fired.
+            if in_component && func_depth == 1 && out.len() == before {
+                scope_error(
+                    "mx-js-syntax",
+                    "class declarations inside a component body are not supported".into(),
+                    "Declare the class at module scope, or move it into a helper function called by the component".into(),
+                    file_path,
+                    offsets,
+                    c.span.start,
+                    out,
+                );
+            }
         }
         Statement::TryStatement(t) => {
             for s in &t.block.body {
@@ -16255,7 +16442,7 @@ mod tests {
         }
 
         // The same boundaries stay quiet once they are explicitly typed.
-        let ok = "import { morphState } from 'morph'\nexport default function App() {\n  class H {\n    when: Date = new Date(0)\n    constructor(public other: Date) {}\n    make(): Date { return this.when }\n    get later(): Date { return this.other }\n  }\n  function f(when: Date = new Date(0)) { return when.getTime() }\n  const make = (): Date => new Date(1)\n  const c = true\n  const d = c ? new Date(0) : make()\n  const alias = d\n  const shifted = new Date(2020, alias)\n  const h = new H(new Date(2))\n  console.log(d.getTime(), alias.toISOString(), shifted.getTime(), f(), h.when.getTime(), h.make().getTime(), h.later.getTime())\n  return (<div>{d.getTime()}</div>)\n}\n";
+        let ok = "import { morphState } from 'morph'\nclass H {\n  when: Date = new Date(0)\n  constructor(public other: Date) {}\n  make(): Date { return this.when }\n  get later(): Date { return this.other }\n}\nexport default function App() {\n  function f(when: Date = new Date(0)) { return when.getTime() }\n  const make = (): Date => new Date(1)\n  const c = true\n  const d = c ? new Date(0) : make()\n  const alias = d\n  const shifted = new Date(2020, alias)\n  const h = new H(new Date(2))\n  console.log(d.getTime(), alias.toISOString(), shifted.getTime(), f(), h.when.getTime(), h.make().getTime(), h.later.getTime())\n  return (<div>{d.getTime()}</div>)\n}\n";
         let errs = check(ok, "App.mx");
         assert!(!errs.iter().any(|e| e.severity == "error"), "{errs:?}");
     }

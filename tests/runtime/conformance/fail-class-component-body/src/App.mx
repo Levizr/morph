@@ -1,0 +1,13 @@
+export const windowConfig = { title: "fail-class-component-body", width: 800, height: 600 }
+
+export default function App() {
+  class C {
+    x = 0
+  }
+  const c = new C()
+  return (
+    <body>
+      <div>{`${c.x}`}</div>
+    </body>
+  )
+}

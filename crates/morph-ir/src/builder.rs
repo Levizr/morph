@@ -174,7 +174,7 @@ impl IRBuilder {
                 &mut extra_headers,
                 &fd.source,
                 &ambient_vars,
-                &ambient_types,
+                &mut ambient_types,
                 &events,
                 &mut fn_types,
                 None,
@@ -189,7 +189,7 @@ impl IRBuilder {
                 &mut extra_headers,
                 gv,
                 &ambient_vars,
-                &ambient_types,
+                &mut ambient_types,
                 &events,
                 &mut fn_types,
                 None,
@@ -277,7 +277,7 @@ impl IRBuilder {
                 &mut extra_headers,
                 &f.source,
                 &ambient_vars,
-                &ambient_types,
+                &mut ambient_types,
                 &events,
                 &mut fn_types,
                 None,
@@ -531,7 +531,7 @@ impl IRBuilder {
         extra_headers: &mut Vec<String>,
         source: &str,
         ambient_vars: &HashMap<String, String>,
-        ambient_types: &HashMap<String, String>,
+        ambient_types: &mut HashMap<String, String>,
         events: &HashMap<String, String>,
         fn_types: &mut HashMap<String, String>,
         wrap_ns: Option<&str>,
@@ -550,6 +550,12 @@ impl IRBuilder {
             namespace_aliases,
         ) {
             fn_types.extend(out.fn_return_types.iter().map(|(k, v)| (k.clone(), v.clone())));
+            // Function return types are ambient to later snippets in the
+            // same translation unit: a factory that returns a class value
+            // must let its callers choose `->`/accessor lowering.
+            for (name, ty) in &out.fn_return_types {
+                ambient_types.entry(name.clone()).or_insert_with(|| ty.clone());
+            }
             extra_headers.extend(include_lines(&out.includes));
             let body = strip_static_linkage(&out.body);
             if body.is_empty() {
@@ -634,7 +640,7 @@ impl IRBuilder {
             &mut ctx,
         )?;
 
-        self.translate_module_globals(&entry_mod.source, &frame, &mut ctx, &mut extra_headers)?;
+        self.translate_module_globals(&entry_mod.source, &mut frame, &mut ctx, &mut extra_headers)?;
         ctx.modules_emitted.insert(entry_mod.path.clone());
 
         for sv in &root_comp.state_vars {
@@ -699,7 +705,7 @@ impl IRBuilder {
                 let snapshot = std::mem::take(&mut ctx.premain);
                 self.translate_module_globals(
                     &module.source,
-                    &neutral,
+                    &mut neutral,
                     &mut ctx,
                     &mut extra_headers,
                 )?;
@@ -825,7 +831,7 @@ impl IRBuilder {
             &mut ctx,
         )?;
 
-        self.translate_module_globals(&route_mod.source, &frame, &mut ctx, &mut extra_headers)?;
+        self.translate_module_globals(&route_mod.source, &mut frame, &mut ctx, &mut extra_headers)?;
         ctx.modules_emitted.insert(route_mod.path.clone());
 
         // Route root props bind to mount-time locals converted from the
@@ -925,7 +931,7 @@ impl IRBuilder {
                 let snapshot = std::mem::take(&mut ctx.premain);
                 self.translate_module_globals(
                     &module.source,
-                    &neutral,
+                    &mut neutral,
                     &mut ctx,
                     &mut extra_headers,
                 )?;
@@ -1009,12 +1015,47 @@ impl IRBuilder {
     fn translate_module_globals(
         &self,
         source: &morph_parser::MxSource,
-        frame: &InstanceFrame,
+        frame: &mut InstanceFrame,
         ctx: &mut BuilderCtx,
         extra_headers: &mut Vec<String>,
     ) -> anyhow::Result<()> {
         let ns = ns_of(ctx.graph, &frame.module).unwrap_or_default();
         let wrap = (!ns.is_empty()).then_some(ns.as_str());
+        // Function declarations hoist in JavaScript, so a module function
+        // may call one declared later. C++ has no such hoisting for a
+        // deduced (`auto`) return type: the callee must be defined before
+        // the call. Emit dependencies first, preserving source order among
+        // independent functions.
+        let fn_order = function_definition_order(&source.function_declarations);
+        // The module initializer is translated before the function bodies
+        // are emitted, but it may call them (`console.log(make().x)`).
+        // Learn their return types first so member/accessor lowering sees
+        // the same ambient types it will use later.
+        let mut pre_types = frame.types.clone();
+        for &index in &fn_order {
+            let fd = &source.function_declarations[index];
+            let Some(out) = self.translate_logic_opts(
+                &fd.source,
+                &frame.vars,
+                &pre_types,
+                &frame.events,
+                false,
+                &frame.classes,
+                false,
+                &frame.namespace_aliases,
+            ) else {
+                continue;
+            };
+            for (name, ty) in &out.fn_return_types {
+                pre_types.insert(name.clone(), ty.clone());
+                frame.types.entry(name.clone()).or_insert_with(|| ty.clone());
+            }
+        }
+        // A namespace-scope binding cannot be declared with `auto` before
+        // a deduced return type is available, and a function-local class
+        // cannot be named at namespace scope. Reject the combination
+        // instead of emitting C++ that cannot compile.
+        reject_module_globals_from_local_classes(source, &frame.classes, &pre_types)?;
         // Top-level statements execute from one guarded initializer. Its
         // hoisted declarations (late `var`s) come first: global
         // initializers may read them before the init body runs.
@@ -1038,7 +1079,7 @@ impl IRBuilder {
                 extra_headers,
                 &cd.source,
                 &frame.vars,
-                &frame.types,
+                &mut frame.types,
                 &frame.events,
                 &mut ctx.fn_types,
                 wrap,
@@ -1053,7 +1094,7 @@ impl IRBuilder {
                 extra_headers,
                 gv,
                 &frame.vars,
-                &frame.types,
+                &mut frame.types,
                 &frame.events,
                 &mut ctx.fn_types,
                 wrap,
@@ -1062,13 +1103,14 @@ impl IRBuilder {
                 &frame.namespace_aliases,
             );
         }
-        for fd in &source.function_declarations {
+        for &index in &fn_order {
+            let fd = &source.function_declarations[index];
             self.push_snippet(
                 &mut ctx.premain,
                 extra_headers,
                 &fd.source,
                 &frame.vars,
-                &frame.types,
+                &mut frame.types,
                 &frame.events,
                 &mut ctx.fn_types,
                 wrap,
@@ -1077,6 +1119,18 @@ impl IRBuilder {
                 &frame.namespace_aliases,
             );
         }
+        // Cache this module's function return types for component instance
+        // frames created later in other modules. Reusable components do not
+        // re-run module translation, but their consts still call module
+        // factories (`const c = make()`), and member access needs the
+        // pointer shape at those use sites.
+        let mut module_fn_types = HashMap::new();
+        for fd in &source.function_declarations {
+            if let Some(ty) = frame.types.get(&fd.name) {
+                module_fn_types.insert(fd.name.clone(), ty.clone());
+            }
+        }
+        ctx.module_fn_types.insert(frame.module.clone(), module_fn_types);
         // Definition last: it sees this module's globals and functions.
         // Dependencies initialize first; the done flag breaks cycles.
         let mut body = String::new();
@@ -1631,6 +1685,18 @@ impl IRBuilder {
     ) -> anyhow::Result<morpher::ClassMetadata> {
         let mut sources: Vec<&str> =
             module.class_declarations.iter().map(|c| c.source.as_str()).collect();
+        // Function-local classes are emitted in place, but a class value can
+        // escape its declaring function (`const c = make(); c.x`). Collect
+        // their field/accessor metadata into the module-wide table so the
+        // enclosing translation unit can lower later member access.
+        sources.extend(module.function_declarations.iter().map(|f| f.source.as_str()));
+        sources.extend(module.inner_functions.iter().map(|f| f.source.as_str()));
+        sources.extend(
+            module
+                .components
+                .iter()
+                .flat_map(|c| c.inner_functions.iter().map(|f| f.source.as_str())),
+        );
         sources.extend(module.global_vars.iter().map(String::as_str));
         sources.extend(module.exported_vars.iter().map(|v| v.source.as_str()));
         sources.sort_unstable();
@@ -1669,7 +1735,10 @@ impl IRBuilder {
         if local == original && frame.classes.names.contains(local) {
             return Ok(());
         }
-        let metadata = Self::collect_module_classes(target, frame)?;
+        let mut metadata = Self::collect_module_classes(target, frame)?;
+        // Function-local classes never cross a module boundary; their C++
+        // types are local to the declaring function.
+        metadata.retain_exported_classes();
         frame.classes.merge_renamed(&metadata, original, local);
         Ok(())
     }
@@ -1743,6 +1812,15 @@ impl IRBuilder {
             let qualified = format!("::{MODULE_NS_ROOT}::{ns}::{}", binding_ident(&fd.name));
             Self::seed_frame_name(frame, module_path, &fd.name, &qualified)?;
             seeded.insert(fd.name.clone());
+        }
+        // Return types of this module's functions. The defining module's
+        // translation records them; component instance frames (`<Panel />`)
+        // are built later and still call those factories before their own
+        // snippets are translated.
+        if let Some(fn_types) = ctx.module_fn_types.get(module_path) {
+            for (name, ty) in fn_types {
+                frame.types.entry(name.clone()).or_insert_with(|| ty.clone());
+            }
         }
         // Plain top-level consts (including arrow helpers) are emitted as
         // values inside the same namespace; without these mappings their use
@@ -2838,7 +2916,7 @@ impl IRBuilder {
                 let mut neutral = InstanceFrame::root(module.path.clone());
                 Self::seed_module_bindings(&module.source, &module.path, graph, &mut neutral, ctx)?;
                 let snapshot = std::mem::take(&mut ctx.premain);
-                self.translate_module_globals(&module.source, &neutral, ctx, extra_headers)?;
+                self.translate_module_globals(&module.source, &mut neutral, ctx, extra_headers)?;
                 let mut added = std::mem::replace(&mut ctx.premain, snapshot);
                 added.retain(|p| !ctx.premain.contains(p));
                 ctx.premain.extend(added);
@@ -4218,6 +4296,9 @@ struct BuilderCtx<'a> {
     const_names: Vec<String>,
     const_types: HashMap<String, String>,
     fn_types: HashMap<String, String>,
+    /// Function return types per defining module, cached during module
+    /// translation for later component instance frames.
+    module_fn_types: HashMap<PathBuf, HashMap<String, String>>,
     premain: Vec<String>,
     effects: Vec<HashMap<String, String>>,
     logs: Vec<String>,
@@ -4265,6 +4346,7 @@ impl<'a> BuilderCtx<'a> {
             const_names: Vec::new(),
             const_types: HashMap::new(),
             fn_types: HashMap::new(),
+            module_fn_types: HashMap::new(),
             premain: Vec::new(),
             effects: Vec::new(),
             logs: Vec::new(),
@@ -4829,6 +4911,172 @@ fn normalize_object_members(src: &str, types: &HashMap<String, String>) -> Strin
         i += c.len_utf8();
     }
     out
+}
+
+/// Declaration order for module functions: callees before callers.
+/// JavaScript hoists function declarations, but a C++ call cannot use a
+/// function whose deduced return type is not defined yet. Source order
+/// breaks ties and cycles (which keep their existing failure mode).
+fn function_definition_order(functions: &[morph_parser::InnerFunction]) -> Vec<usize> {
+    let dependencies: Vec<Vec<usize>> = functions
+        .iter()
+        .enumerate()
+        .map(|(index, function)| {
+            functions
+                .iter()
+                .enumerate()
+                .filter(|(other_index, other)| {
+                    *other_index != index
+                        && !other.name.is_empty()
+                        && source_calls_function(&function.source, &other.name)
+                })
+                .map(|(other_index, _)| other_index)
+                .collect()
+        })
+        .collect();
+    fn visit(index: usize, dependencies: &[Vec<usize>], state: &mut [u8], out: &mut Vec<usize>) {
+        if state[index] != 0 {
+            return;
+        }
+        state[index] = 1;
+        for &dependency in &dependencies[index] {
+            if state[dependency] == 0 {
+                visit(dependency, dependencies, state, out);
+            }
+        }
+        state[index] = 2;
+        out.push(index);
+    }
+    let mut state = vec![0u8; functions.len()];
+    let mut out = Vec::with_capacity(functions.len());
+    for index in 0..functions.len() {
+        visit(index, &dependencies, &mut state, &mut out);
+    }
+    out
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+}
+
+/// True when `source` contains an unqualified call to `name`. Used only to
+/// order function definitions; a false positive merely adds an ordering
+/// edge, and a comment/string mention is harmless.
+fn source_calls_function(source: &str, name: &str) -> bool {
+    let bytes = source.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = source[start..].find(name) {
+        let index = start + offset;
+        let before_ok = index
+            .checked_sub(1)
+            .is_none_or(|previous| !is_identifier_byte(bytes[previous]) && bytes[previous] != b'.');
+        let mut cursor = index + name.len();
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if before_ok && bytes.get(cursor) == Some(&b'(') {
+            return true;
+        }
+        start = index + name.len();
+    }
+    false
+}
+
+/// True when a variable declaration's initializer starts with a direct
+/// call to `name` (`const c = make()`, `const c = (make())`).
+fn initializer_calls(source: &str, name: &str) -> bool {
+    let bytes = source.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'=' {
+            index += 1;
+            continue;
+        }
+        let previous = index.checked_sub(1).map(|position| bytes[position]);
+        let next = bytes.get(index + 1).copied();
+        if next == Some(b'=')
+            || next == Some(b'>')
+            || previous.is_some_and(|byte| {
+                matches!(
+                    byte,
+                    b'=' | b'!'
+                        | b'<'
+                        | b'>'
+                        | b'+'
+                        | b'-'
+                        | b'*'
+                        | b'/'
+                        | b'%'
+                        | b'&'
+                        | b'|'
+                        | b'^'
+                )
+            })
+        {
+            index += 1;
+            continue;
+        }
+        let mut cursor = index + 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) == Some(&b'(') {
+            cursor += 1;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+        }
+        if source[cursor..].starts_with(name) {
+            let mut call = cursor + name.len();
+            while call < bytes.len() && bytes[call].is_ascii_whitespace() {
+                call += 1;
+            }
+            if bytes.get(call) == Some(&b'(') {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+/// True when a C++ type spells one of the module's function-local classes.
+fn type_names_local_class(ty: &str, local_classes: &HashSet<String>) -> bool {
+    ty.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+        .any(|token| local_classes.contains(token))
+}
+
+/// A namespace-scope binding cannot use `auto` before a deduced return
+/// type is available, and a function-local class cannot be named there.
+/// Report the construct instead of emitting C++ that cannot compile.
+fn reject_module_globals_from_local_classes(
+    source: &morph_parser::MxSource,
+    classes: &morpher::ClassMetadata,
+    fn_types: &HashMap<String, String>,
+) -> anyhow::Result<()> {
+    if classes.local_names.is_empty() {
+        return Ok(());
+    }
+    let factories: Vec<&str> = fn_types
+        .iter()
+        .filter(|(_, ty)| type_names_local_class(ty, &classes.local_names))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if factories.is_empty() {
+        return Ok(());
+    }
+    for snippet in
+        source.global_vars.iter().chain(source.exported_vars.iter().map(|var| &var.source))
+    {
+        for factory in &factories {
+            if initializer_calls(snippet, factory) {
+                anyhow::bail!(
+                    "mx-js-syntax: a module-scope binding is initialized from `{factory}()`, which returns a class declared inside `{factory}`; move the class to module scope or initialize the binding inside a function"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reactive-const ambient type. `JsValue` is normally dropped because most

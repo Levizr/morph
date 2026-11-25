@@ -1,0 +1,64 @@
+export const windowConfig = { title: "pass-class-escape", width: 800, height: 600 }
+
+// 0.2.17: a class declared inside a function is emitted in place. A value
+// that escapes the function (`makeCounter()`, `const c = makeCounter()`)
+// keeps its field, getter/setter, and method metadata for later member
+// access outside the declaring function.
+function makeCounter() {
+  class Counter {
+    x = 0
+    get twice(): number { return this.x * 2 }
+    set twice(v: number) { this.x = v }
+    bump(): number { this.x += 1; return this.x }
+  }
+  return new Counter()
+}
+
+// JavaScript hoists function declarations; C++ needs the deduced return
+// type of the callee defined before the call.
+function readDirect(): string {
+  return `${makeCounter().x}:${makeCounter().twice}`
+}
+
+function readConst(): number {
+  const c = makeCounter()
+  c.x = 3
+  c.bump()
+  return c.x + c.twice
+}
+
+function readSetter(): number {
+  const c = makeCounter()
+  c.twice = 7
+  return c.x
+}
+
+function readChained(): string {
+  return `${makeCounter().bump()}:${makeCounter().twice}`
+}
+
+// Module initializers run before `--morph-self-test`; expected output is
+// `direct 0:0`, `const 12`, `setter 7`, `chained 1:0`.
+console.log("direct", readDirect())
+console.log("const", readConst())
+console.log("setter", readSetter())
+console.log("chained", readChained())
+
+function Panel() {
+  // A component body is function scope too: the factory result may be
+  // stored in a component const and read through the local class shape.
+  const c = makeCounter()
+  c.x = 4
+  return <text>{`${c.x}:${c.twice}`}</text>
+}
+
+export default function App() {
+  const local = makeCounter()
+  local.x = 10
+  return (
+    <body>
+      <div>{`${local.x}:${local.twice}:${readDirect()}`}</div>
+      <Panel />
+    </body>
+  )
+}

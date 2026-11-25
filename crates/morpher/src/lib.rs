@@ -21,6 +21,11 @@ pub use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Default)]
 pub struct ClassMetadata {
     pub names: HashSet<String>,
+    /// Classes declared inside a function body. Their C++ definitions are
+    /// function-local, so the bare type name cannot be spelled in a
+    /// signature or declaration outside that function; semantic type
+    /// tracking still uses the name for member/accessor lowering.
+    pub local_names: HashSet<String>,
     pub field_types: HashMap<String, HashMap<String, String>>,
     pub accessors: HashMap<String, HashMap<String, AccessorFlags>>,
     /// Constructor shapes for classes visible in this translation unit.
@@ -36,11 +41,27 @@ pub struct ClassMetadata {
 }
 
 impl ClassMetadata {
+    /// Drop function-local classes from a snapshot before it crosses a
+    /// module boundary: their C++ types are local to the declaring
+    /// function and cannot be named by the importing module.
+    pub fn retain_exported_classes(&mut self) {
+        for name in &self.local_names {
+            self.names.remove(name);
+            self.field_types.remove(name);
+            self.accessors.remove(name);
+            self.constructors.remove(name);
+        }
+        self.local_names.clear();
+    }
+
     /// Merge `other` into `self`, renaming `from` (the class's declaring
     /// name) to `to` (the local binding name, which differs for aliased
     /// imports).
     pub fn merge_renamed(&mut self, other: &Self, from: &str, to: &str) {
         self.names.insert(to.to_string());
+        if other.local_names.contains(from) {
+            self.local_names.insert(to.to_string());
+        }
         if let Some(fields) = other.field_types.get(from) {
             self.field_types.insert(to.to_string(), fields.clone());
         }
@@ -60,6 +81,7 @@ impl ClassMetadata {
 
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
+            && self.local_names.is_empty()
             && self.field_types.is_empty()
             && self.accessors.is_empty()
             && self.constructors.is_empty()

@@ -65,6 +65,10 @@ pub struct Ctx {
     pub type_mode: TypeMode,
     pub template_params: HashSet<String>,
     pub class_names: HashSet<String>,
+    /// Classes declared inside a function body. The C++ type is local to
+    /// that function, so declarations that escape it emit `auto` while
+    /// semantic type maps keep the class name for member lowering.
+    pub local_class_names: HashSet<String>,
     pub interface_props: HashMap<String, HashMap<String, String>>, // iface name -> prop -> cpp type
     /// Inferred/declared field types per class (`#field` keys keep the `#`).
     pub class_field_types: HashMap<String, HashMap<String, String>>,
@@ -142,6 +146,7 @@ impl Default for Ctx {
             type_mode: TypeMode::Infer,
             template_params: HashSet::new(),
             class_names: HashSet::new(),
+            local_class_names: HashSet::new(),
             interface_props: HashMap::new(),
             class_field_types: HashMap::new(),
             class_accessors: HashMap::new(),
@@ -193,6 +198,7 @@ impl Ctx {
             type_mode: self.type_mode,
             template_params: self.template_params.clone(),
             class_names: self.class_names.clone(),
+            local_class_names: self.local_class_names.clone(),
             interface_props: self.interface_props.clone(),
             class_field_types: self.class_field_types.clone(),
             class_accessors: self.class_accessors.clone(),
@@ -261,6 +267,7 @@ impl Ctx {
         for (k, v) in child.fn_return_types {
             self.fn_return_types.insert(k, v);
         }
+        self.local_class_names.extend(child.local_class_names);
         for (k, v) in child.private_fields {
             self.private_fields.entry(k).or_default().extend(v);
         }

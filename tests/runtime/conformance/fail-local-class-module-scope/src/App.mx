@@ -1,0 +1,20 @@
+export const windowConfig = { title: "fail-local-class-module-scope", width: 800, height: 600 }
+
+// The class type is local to `make`; a module-scope binding cannot hold it
+// because namespace-scope declarations precede the deduced return type.
+function make() {
+  class C {
+    x = 0
+  }
+  return new C()
+}
+
+const c = make()
+
+export default function App() {
+  return (
+    <body>
+      <div>{`${c.x}`}</div>
+    </body>
+  )
+}

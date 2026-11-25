@@ -235,6 +235,11 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
 - Class expressions outside a module-scope direct `const`/`let` initializer
   (module-scope initializers lower to a named class; function-local and
   every other position are rejected)
+- Class declarations directly in a component body, duplicate function-local
+  class names, a function-local class that shadows a module-scope class,
+  and module-scope bindings initialized from a function-local class factory
+  (the class type is local to its function; move the class to module scope
+  or initialize the binding inside a function)
 - Destructuring in `for...in` (bind the key with a plain name and
   destructure inside the body)
 - C++ keywords used as JS binding or class member names (`double`,
@@ -250,8 +255,7 @@ IR pipeline.
 
 > **Known contract gaps:** some constructs still pass `morph check` and
 > fail in generated C++ — closures stored in JS arrays
-> (`Array<() => T>`; use a native `std::function` vector alias),
-> function-local class metadata that escapes its declaring function, and
+> (`Array<() => T>`; use a native `std::function` vector alias), and
 > others. The
 > [TypeScript App-Logic Coverage](../future/javascript/coverage.md) plan
 > tracks every case and gates them behind Part 0.

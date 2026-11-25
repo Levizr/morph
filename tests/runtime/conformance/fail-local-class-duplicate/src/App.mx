@@ -1,0 +1,25 @@
+export const windowConfig = { title: "fail-local-class-duplicate", width: 800, height: 600 }
+
+// Class metadata is keyed by the JS-visible name. Two functions declaring
+// `C` with different shapes cannot share one metadata entry.
+function first() {
+  class C {
+    x = 1
+  }
+  return new C()
+}
+
+function second() {
+  class C {
+    x = "s"
+  }
+  return new C()
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{`${first().x}:${second().x}`}</div>
+    </body>
+  )
+}

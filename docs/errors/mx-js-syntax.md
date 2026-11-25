@@ -53,6 +53,11 @@ The current set is:
 - class expressions outside a module-scope direct `const`/`let` initializer
   (module-scope initializers lower to a named class; function-local and
   every other position are rejected)
+- class declarations directly in a component body, duplicate function-local
+  class names, a function-local class that shadows a module-scope class,
+  and module-scope bindings initialized from a function-local class factory
+  (the class type is local to its function; move the class to module scope
+  or initialize the binding inside a function)
 - async function-valued object properties (`{ cleanup: async () => … }` —
   stored functions are called synchronously and cannot return a `Task`)
 - rest-parameter or generic function-valued object properties

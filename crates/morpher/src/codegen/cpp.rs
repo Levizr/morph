@@ -1522,13 +1522,12 @@ impl<'a> CppTranslator<'a> {
             if binding.existing || binding.alloc_type.is_empty() {
                 continue;
             }
-            lines.push(format!(
-                "{}{}{} {}{{}};",
-                self.indent(),
-                prefix,
-                binding.alloc_type,
-                binding.name
-            ));
+            let alloc_type = if self.type_names_local_class(&binding.alloc_type) {
+                "auto".to_string()
+            } else {
+                binding.alloc_type.clone()
+            };
+            lines.push(format!("{}{}{} {}{{}};", self.indent(), prefix, alloc_type, binding.name));
         }
         if lines.is_empty() { None } else { Some(lines.join("\n")) }
     }
@@ -3400,7 +3399,12 @@ impl<'a> CppTranslator<'a> {
         self.apply_declarator_storage(d, name, &storage);
 
         let prefix = if self.ctx.indent_level == 0 { "static " } else { "" };
-        let mut final_type = storage.alloc_type;
+        let mut final_type = storage.alloc_type.clone();
+        // A function-local class type is unnameable here even though its
+        // pointer shape drives member/accessor lowering through var_types.
+        if self.type_names_local_class(&final_type) {
+            final_type = "auto".to_string();
+        }
         if kind == "const"
             && matches!(
                 final_type.as_str(),
@@ -5621,13 +5625,21 @@ impl<'a> CppTranslator<'a> {
         } else {
             String::new()
         };
-        let header = if name != "main" {
-            format!("static inline\n{} {}({})", final_ret, name, params)
+        // Function-local classes cannot be named in a signature outside
+        // their body. Keep the semantic return type (recorded above) but
+        // let C++ deduce the emitted type.
+        let emit_ret = if self.type_names_local_class(&final_ret) {
+            "auto".to_string()
         } else {
-            format!("{} {}({})", final_ret, name, params)
+            final_ret.clone()
+        };
+        let header = if name != "main" {
+            format!("static inline\n{} {}({})", emit_ret, name, params)
+        } else {
+            format!("{} {}({})", emit_ret, name, params)
         };
         let result = if is_nested {
-            format!("{}auto {} = [&]({}) -> {} {};", self.indent(), name, params, final_ret, body)
+            format!("{}auto {} = [&]({}) -> {} {};", self.indent(), name, params, emit_ret, body)
         } else {
             format!("{}{}\n{}", tp, header, body)
         };
@@ -5793,8 +5805,25 @@ impl<'a> CppTranslator<'a> {
         }
         let mut ty: Option<String> = None;
         for arg in args {
+            let expr = Self::unwrap_expr(arg);
+            // A factory returning `new C()` hands back a `shared_ptr<C>`.
+            // Naming that type lets callers lower `make().x` as `->x` and
+            // keeps the class alive across the function boundary. Only
+            // user class constructors qualify; `new Date()`/`new Map()`
+            // stay on their existing value paths.
+            if let Expression::NewExpression(n) = expr
+                && let Expression::Identifier(id) = Self::unwrap_expr(&n.callee)
+                && self.ctx.class_names.contains(id.name.as_str())
+            {
+                let this = self.infer_type_from_init(arg)?;
+                if ty.as_ref().is_some_and(|prev| prev != &this) {
+                    return None;
+                }
+                ty = Some(this);
+                continue;
+            }
             let literal = matches!(
-                Self::unwrap_expr(arg),
+                expr,
                 Expression::ObjectExpression(_)
                     | Expression::ArrayExpression(_)
                     | Expression::StringLiteral(_)
@@ -5802,10 +5831,7 @@ impl<'a> CppTranslator<'a> {
                     | Expression::BooleanLiteral(_)
                     | Expression::NumericLiteral(_)
                     | Expression::NullLiteral(_)
-            ) || matches!(
-                Self::unwrap_expr(arg),
-                Expression::Identifier(id) if id.name.as_str() == "undefined"
-            );
+            ) || matches!(expr, Expression::Identifier(id) if id.name.as_str() == "undefined");
             if !literal {
                 return None;
             }
@@ -6250,12 +6276,28 @@ impl<'a> CppTranslator<'a> {
         }
         struct Finder<'t, 'a> {
             translator: &'t mut CppTranslator<'a>,
+            function_depth: usize,
         }
         impl<'a> Visit<'a> for Finder<'_, 'a> {
+            fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+                self.function_depth += 1;
+                oxc_ast_visit::walk::walk_function(self, function, flags);
+                self.function_depth -= 1;
+            }
+
+            fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+                self.function_depth += 1;
+                oxc_ast_visit::walk::walk_arrow_function_expression(self, function);
+                self.function_depth -= 1;
+            }
+
             fn visit_class(&mut self, class: &Class<'a>) {
                 if let Some(id) = &class.id {
                     let name = id.name.to_string();
                     self.translator.register_class_metadata(class, &name);
+                    if self.function_depth > 0 {
+                        self.translator.ctx.local_class_names.insert(name);
+                    }
                 }
                 oxc_ast_visit::walk::walk_class(self, class);
             }
@@ -6269,6 +6311,9 @@ impl<'a> CppTranslator<'a> {
                 {
                     let name = id.name.to_string();
                     self.translator.register_class_metadata(class, &name);
+                    if self.function_depth > 0 {
+                        self.translator.ctx.local_class_names.insert(name);
+                    }
                 }
                 oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
             }
@@ -6278,7 +6323,7 @@ impl<'a> CppTranslator<'a> {
         names.visit_program(program);
         self.ctx.class_names.extend(names.names);
 
-        let mut finder = Finder { translator: self };
+        let mut finder = Finder { translator: self, function_depth: 0 };
         finder.visit_program(program);
     }
 
@@ -6287,6 +6332,7 @@ impl<'a> CppTranslator<'a> {
     pub(crate) fn class_metadata(&self) -> crate::ClassMetadata {
         crate::ClassMetadata {
             names: self.ctx.class_names.clone(),
+            local_names: self.ctx.local_class_names.clone(),
             field_types: self.ctx.class_field_types.clone(),
             accessors: self.ctx.class_accessors.clone(),
             constructors: self.ctx.class_constructors.clone(),
@@ -8065,7 +8111,25 @@ impl<'a> CppTranslator<'a> {
                 })
                 .unwrap_or(false);
         }
-        false
+        // Chained class values (`make().x`, `c().x`) carry their pointer
+        // type through inference; scalar carriers (JsValue/JsLateValue)
+        // stay on bracket access and must not take the arrow path.
+        self.infer_type_from_init(obj_node).is_some_and(|ty| {
+            let ty = ty.trim();
+            let inner = ty
+                .strip_prefix("std::shared_ptr<")
+                .or_else(|| ty.strip_prefix("std::unique_ptr<"))
+                .and_then(|value| value.strip_suffix('>'))
+                .map(str::trim);
+            inner.is_some_and(|inner| {
+                !Self::is_scalar_pointee(inner)
+                    && (self.ctx.class_names.contains(inner)
+                        || inner
+                            .rsplit("::")
+                            .next()
+                            .is_some_and(|bare| self.ctx.class_names.contains(bare)))
+            })
+        })
     }
 
     /// True for pointees that read and write as plain values.
@@ -11613,8 +11677,32 @@ impl<'a> CppTranslator<'a> {
             Expression::TSAsExpression(a) => self.accessor_receiver_class(&a.expression),
             Expression::TSSatisfiesExpression(s) => self.accessor_receiver_class(&s.expression),
             Expression::TSNonNullExpression(n) => self.accessor_receiver_class(&n.expression),
-            _ => None,
+            // Class values returned by factories (`make().value`) keep
+            // their accessor metadata through the inferred pointer type.
+            _ => {
+                let ty = self.infer_type_from_init(object)?;
+                self.class_name_from_cpp_type(&ty).map(|class| (class, false))
+            }
         }
+    }
+
+    /// True when a storage type names a class declared inside a function.
+    /// Such types are valid only in that function's scope, so declarations
+    /// and signatures that escape it must deduce (`auto`) instead.
+    fn type_names_local_class(&self, ty: &str) -> bool {
+        let ty = ty.trim();
+        let inner = ty
+            .strip_prefix("std::shared_ptr<")
+            .or_else(|| ty.strip_prefix("std::unique_ptr<"))
+            .and_then(|value| value.strip_suffix('>'))
+            .unwrap_or(ty)
+            .trim_start_matches("const ")
+            .trim_end_matches('&')
+            .trim();
+        if self.ctx.local_class_names.contains(inner) {
+            return true;
+        }
+        inner.rsplit("::").next().is_some_and(|bare| self.ctx.local_class_names.contains(bare))
     }
 
     /// Class name inside a C++ storage type (`std::shared_ptr<C>`, `C&`, ...).

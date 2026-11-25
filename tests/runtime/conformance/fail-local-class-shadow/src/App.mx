@@ -1,0 +1,22 @@
+export const windowConfig = { title: "fail-local-class-shadow", width: 800, height: 600 }
+
+class C {
+  value = 1
+}
+
+// The local `C` shadows the module class; both would share one metadata
+// entry even though the C++ types are distinct.
+function make() {
+  class C {
+    local = 2
+  }
+  return new C()
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{`${make().local}`}</div>
+    </body>
+  )
+}

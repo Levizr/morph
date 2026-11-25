@@ -161,7 +161,7 @@ The statuses below were probed on 2026-11-06 with `morph check`, `morph --to cpp
 | 0.2.14 | `await response.json()` | ✅ Fixed in 3B: awaited body readers lower to synchronous calls without `co_await`. | 3B |
 | 0.2.15 | `<Card {...props} />` with required props | ✅ Fixed in 6F: statically known spread shapes (object literals, the typed `props` parameter, and module/component `const` object literals) expand before lint and IR; required-prop analysis sees the keys. Opaque and native-element spreads are rejected by `morph check`. | 6F |
 | 0.2.16 | `JSON.parse(...)` as the only JSON use | ✅ Fixed in 3A: `JSON.parse`/`stringify` pull the runtime header. | 3A |
-| 0.2.17 | `function make() { class C { x = 0 } return new C() }` then `make().x` outside the function | Class metadata is collected from top-level declaration text, so a class value that escapes its declaring function loses field/accessor metadata and generated member access fails. | 1B follow-up: carry function-local class-declaration metadata into the enclosing translation-unit analysis. |
+| 0.2.17 | `function make() { class C { x = 0 } return new C() }` then `make().x` outside the function | ✅ Fixed in 1B follow-up: function-local class declarations feed the enclosing translation-unit metadata; factories returning `new C()` infer `shared_ptr<C>` so `make().x`, getters/setters, methods, and `const c = make(); c.x` lower outside the declaring function, including caller-before-callee order and reusable-component consts. Module-scope bindings from local-class factories, duplicate local class names, local classes shadowing module classes, and component-body class declarations are rejected by `morph check`. | 1B |
 
 ### 0.3 One capability table
 
@@ -214,19 +214,18 @@ x = "hello";        // emits JsLateValue x = 0; x = "hello";
 - `static` fields and methods, including static `this` resolving to the class (`Class::member`);
 - `#private` fields and methods mangle to `__private_<Class>_<field>` and use `->` on instances / `::` on the class;
 - constructor parameter properties (`public`/`private`/`readonly`) become real fields;
-- module-scope class expressions in direct `const`/`let` initializers lower to a named class declaration; every other class-expression position (function-local and component-body consts included) stays `mx-js-syntax`;
+- module-scope class expressions in direct `const`/`let` initializers lower to a named class declaration; class expressions in function-local and component-body initializers stay `mx-js-syntax`;
+- class declarations inside functions emit in place and contribute their field/accessor metadata to the enclosing translation-unit analysis, so a factory that returns `new C()` supports `make().x`, `const c = make(); c.x`, getters/setters, and methods outside the declaring function; module-scope bindings initialized from local-class factories, duplicate local class names, and local classes shadowing module classes are rejected by `morph check`;
 - getters/setters lower to accessor methods, including compound assignment and `++`/`--`, with the receiver evaluated once;
 - fields annotated `any`/`unknown`/unions/intersections store a JS carrier (`JsValue`/`JsLateValue`) instead of `auto`.
 
 Class metadata (names, field types, accessors) crosses translation units through `TranslateOptions.classes`, so `new C()` and member access lower correctly in module functions, imported modules, and snippets translated outside the class-declaration unit.
 
-**Known gap (0.2.17):** a class declared inside a function is emitted in place, but metadata collection starts from top-level declaration text. If the class value escapes its declaring function (`const c = make(); c.x`), later member access can lose field/accessor metadata. The follow-up keeps the 1B class emitter as owner and carries function-local declarations into the enclosing translation-unit analysis.
-
 **Depends on:** 1A.
 
 **Owns:** class emitter.
 
-**Exit:** ✅ `class A { x = 0 }`, `static count = 0`, `#x`, `constructor(public x: number)`, a module-scope `const Pair = class { ... }`, and getter/setter classes compile and run. Function-local and component-body class-expression consts are rejected because their class metadata cannot escape the function. Covered by `tests/runtime/conformance/pass-classes` plus translator tests; the runtime probe output matches Node (`8:primary:s:1:0:3:7:ready`).
+**Exit:** ✅ `class A { x = 0 }`, `static count = 0`, `#x`, `constructor(public x: number)`, a module-scope `const Pair = class { ... }`, and getter/setter classes compile and run. `tests/runtime/conformance/pass-class-escape` covers local fields, getters/setters, methods, `make().x`, `const c = make(); c.x`, caller-before-callee, and component consts; `pass-classes` covers the module-level shapes. `fail-local-class-module-scope`, `fail-local-class-duplicate`, `fail-local-class-shadow`, and `fail-class-component-body` pin the rejections. The runtime probe output matches Node (`0:0`, `12`, `7`, `1:0`), and `check-parity.py` builds the escape/caller-first cases.
 
 ### 1C — Destructuring assignment and loop bindings
 
@@ -676,9 +675,9 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | `Response.json()` detection and full `Response` runtime | ✅ Shipped; dot access shipped in 3A |
 | `morph check` diagnostics for rejected constructs | ✅ Shipped; grows with each part |
 | App-logic contract and docs truth-up | ✅ This pass |
-| Part 0 — contract integrity | 🚧 In progress — shipped rejections for unsupported `.then`/`.catch` forms, JSON extra args, timer args, JSX spreads, and component children; remaining ⚠️/🟥 rows are owned by 1B (0.2.17) |
+| Part 0 — contract integrity | 🚧 In progress — shipped rejections for unsupported `.then`/`.catch` forms, JSON extra args, timer args, JSX spreads, component children, and function-local class escapes; the remaining 🟥 row (0.1.7 codegen placeholders) stays on the contract-gate checklist |
 | Part 1A — widening bindings | ✅ Shipped |
-| Part 1B — class model | ✅ Shipped; function-local class-declaration metadata follow-up tracked as 0.2.17 |
+| Part 1B — class model | ✅ Shipped; function-local class metadata (0.2.17) shipped |
 | Part 1C — destructuring assignment and loop bindings | ✅ Shipped |
 | Part 1D — per-iteration closures | ✅ Shipped |
 | Part 2A — string `switch` | ✅ Shipped |
