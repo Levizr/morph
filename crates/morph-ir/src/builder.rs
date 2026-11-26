@@ -25,6 +25,19 @@ pub struct IRBuilder {
     app_id: String,
 }
 
+/// Defense in depth: every embedded snippet is translated during IR
+/// construction. If one still carries an internal unsupported marker, fail
+/// `morph check` preflight instead of letting the marker reach codegen.
+fn reject_unsupported_ir(window: &IRWindow, context: &str) -> anyhow::Result<()> {
+    let serialized = serde_json::to_string(window)?;
+    if let Some(kind) = morpher::first_unsupported_marker(&serialized) {
+        anyhow::bail!(
+            "mx-js-syntax: unsupported `{kind}` construct in {context}; this shape has no C++ lowering"
+        );
+    }
+    Ok(())
+}
+
 impl IRBuilder {
     pub fn new() -> Self {
         Self {
@@ -785,6 +798,7 @@ impl IRBuilder {
             cpp_imports,
             keyframes: self.convert_keyframes(css_keyframes),
         };
+        reject_unsupported_ir(&window, &entry_mod.path.display().to_string())?;
         Ok(vec![window])
     }
 
@@ -1005,6 +1019,7 @@ impl IRBuilder {
             cpp_imports,
             keyframes: self.convert_keyframes(css_keyframes),
         };
+        reject_unsupported_ir(&window, &format!("route `{}`", route.id))?;
         Ok(window)
     }
 
@@ -1662,7 +1677,7 @@ impl IRBuilder {
                 sub.event
             );
         };
-        if out.body.contains("/* destructuring not supported */") {
+        if morpher::contains_unsupported_marker(&out.body) {
             anyhow::bail!(
                 "`{}.on(...)` handler uses a destructuring pattern that cannot be lowered (in `{comp_name}`); use a plain parameter or a supported object/array pattern",
                 sub.event
@@ -3353,7 +3368,7 @@ impl IRBuilder {
             );
         };
         let cpp = strip_static_linkage(&out.body);
-        if cpp.contains("/* destructuring not supported */") {
+        if morpher::contains_unsupported_marker(&cpp) {
             anyhow::bail!(
                 "function prop `{}` on <{tag}> ({}:{}): the destructured parameter could not be lowered (unsupported pattern shape)",
                 prop.name,
@@ -11148,7 +11163,7 @@ export default function App() {
         let body = win.channel_subs[0].get("body").expect("channel body");
         assert!(body.contains("is_undefined()"), "{body}");
         assert!(body.contains(r#"JsValue("fallback")"#), "{body}");
-        assert!(!body.contains("destructuring not supported"), "{body}");
+        assert!(!morpher::contains_unsupported_marker(&body), "{body}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

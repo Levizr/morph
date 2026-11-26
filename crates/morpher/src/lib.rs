@@ -12,6 +12,36 @@ pub use parser::{
 };
 pub use std::collections::{HashMap, HashSet};
 
+/// Internal marker emitted when the translator cannot lower a construct.
+///
+/// It is deliberately not valid C++ so a generated-output scan can catch
+/// any path that slips past `morph check`; the linter and IR builder reject
+/// every reachable shape before a build reaches the compiler.
+pub const UNSUPPORTED_MARKER_PREFIX: &str = "/*__MORPH_UNSUPPORTED:";
+/// Closing delimiter for [`UNSUPPORTED_MARKER_PREFIX`].
+pub const UNSUPPORTED_MARKER_SUFFIX: &str = "__*/";
+
+/// Build the internal marker for one unsupported construct.
+#[must_use]
+pub fn unsupported_marker(kind: &str) -> String {
+    format!("{UNSUPPORTED_MARKER_PREFIX}{kind}{UNSUPPORTED_MARKER_SUFFIX}")
+}
+
+/// True when `text` contains any internal unsupported-construct marker.
+#[must_use]
+pub fn contains_unsupported_marker(text: &str) -> bool {
+    text.contains(UNSUPPORTED_MARKER_PREFIX)
+}
+
+/// The kind of the first internal unsupported-construct marker in `text`.
+#[must_use]
+pub fn first_unsupported_marker(text: &str) -> Option<&str> {
+    let start = text.find(UNSUPPORTED_MARKER_PREFIX)? + UNSUPPORTED_MARKER_PREFIX.len();
+    let rest = &text[start..];
+    let end = rest.find(UNSUPPORTED_MARKER_SUFFIX)?;
+    Some(&rest[..end])
+}
+
 /// Field and accessor metadata for classes visible to a snippet.
 ///
 /// Class bodies are translated separately from the functions that use them

@@ -61,14 +61,14 @@ fn advanced_destructuring_in_event_and_function_prop_handlers() {
     morph_codegen::CppEmitter::new(&windows).emit(&out_dir).expect("emit C++");
     let app_cpp = std::fs::read_to_string(out_dir.join("app.cpp")).expect("read app.cpp");
 
-    assert!(!app_cpp.contains("/* destructuring not supported */"), "{app_cpp}");
+    assert!(!morpher::contains_unsupported_marker(&app_cpp), "{app_cpp}");
     assert!(app_cpp.contains("morph::js_object_rest"), "missing object rest:\n{app_cpp}");
     assert!(app_cpp.contains("morph::js_to_string"), "missing computed key:\n{app_cpp}");
     assert!(app_cpp.contains(".is_undefined()"), "missing default guard:\n{app_cpp}");
     assert!(app_cpp.contains("inst0_prop_onPick"), "missing function-prop adapter:\n{app_cpp}");
 
     let logic = morph_codegen::logic_emitter::emit_logic(&windows);
-    assert!(!logic.source.contains("/* destructuring not supported */"), "{}", logic.source);
+    assert!(!morpher::contains_unsupported_marker(&logic.source), "{}", logic.source);
     assert!(logic.source.contains("morph::js_object_rest"), "missing dev-path rest");
     assert!(logic.source.contains(".is_undefined()"), "missing dev-path default");
 

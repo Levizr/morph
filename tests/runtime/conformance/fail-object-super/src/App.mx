@@ -1,0 +1,15 @@
+export const windowConfig = { title: "fail-object-super", width: 800, height: 600 }
+
+const helper = {
+  describe(): string {
+    return `object:${super.toString()}`
+  },
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{helper.describe()}</div>
+    </body>
+  )
+}

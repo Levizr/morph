@@ -1,0 +1,18 @@
+export const windowConfig = { title: "pass-chain-nonnull", width: 800, height: 600 }
+
+class Box {
+  x = 7
+}
+
+function readBox(): number {
+  const box = new Box()
+  return box?.x!
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{`${readBox()}`}</div>
+    </body>
+  )
+}

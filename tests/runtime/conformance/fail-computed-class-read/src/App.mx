@@ -1,0 +1,19 @@
+export const windowConfig = { title: "fail-computed-class-read", width: 800, height: 600 }
+
+class Box {
+  x = 1
+}
+
+function readComputed(): number {
+  const box = new Box()
+  const key = "x"
+  return box[key]
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{`${readComputed()}`}</div>
+    </body>
+  )
+}

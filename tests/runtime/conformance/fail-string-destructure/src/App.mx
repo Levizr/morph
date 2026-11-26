@@ -1,0 +1,14 @@
+export const windowConfig = { title: "fail-string-destructure", width: 800, height: 600 }
+
+function initials(): string {
+  const [first, second] = "hi"
+  return `${first}${second}`
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{initials()}</div>
+    </body>
+  )
+}

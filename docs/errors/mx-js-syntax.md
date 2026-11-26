@@ -58,6 +58,13 @@ The current set is:
   and module-scope bindings initialized from a function-local class factory
   (the class type is local to its function; move the class to module scope
   or initialize the binding inside a function)
+- class static initialization blocks (`static { … }`), `accessor`
+  auto-accessor fields, and `#private in obj` brand checks
+- computed reads/writes on a class instance (`instance[key]`,
+  `instance[key] = value`), and `super` inside an object-literal method
+- string/iterable destructuring (`const [a, b] = "hi"`), object rest from
+  a class instance (`const { x, ...rest } = instance`), and destructuring
+  in a classic `for` initializer (`for (const { a } = obj; …)`)
 - async function-valued object properties (`{ cleanup: async () => … }` —
   stored functions are called synchronously and cannot return a `Task`)
 - rest-parameter or generic function-valued object properties
@@ -109,8 +116,9 @@ error : mx-js-syntax : enum object `Color` used as a value
   Learn more: https://morph.levizr.com/docs/errors/mx-js-syntax
 ```
 
-These lower correctly and are **not** errors: optional chaining `?.`,
-nullish coalescing `??`, `for...in` over objects and arrays / `for...of`, `new.target`
+These lower correctly and are **not** errors: optional chaining `?.`
+(including a non-null assertion on the chain result, `a?.b!`), nullish
+coalescing `??`, `for...in` over objects and arrays / `for...of`, `new.target`
 in constructors and functions, `switch` on
 strings, numbers, and mixed case values (JavaScript `===` semantics with
 fallthrough), array spread, object spread and computed keys, getters and setters,
@@ -237,6 +245,14 @@ const load = async () => Promise.resolve(1)
 | `const C = class { … }` | a module-scope direct `const`/`let` initializer (supported), or a class declaration |
 | `{ handler: fn }` | keep `fn` as its own const and call it directly |
 | `for (const [k] in object)` | `for (const k in object) { … }` — bind the key plainly; destructure the value inside the body |
+| `for (const { a } = obj; …)` | declare `const { a } = obj` before the loop |
+| `const [a, b] = "hi"` | index the string (`"hi"[0]`) or destructure an array |
+| `const { x, ...rest } = instance` | read fields individually or copy them into a `JsObject` |
+| `class C { static { … } }` | a static method called from module initialization |
+| `class C { accessor x = 1 }` | an explicit getter/setter pair |
+| `#x in obj` | `obj instanceof C` |
+| `instance[key]` / `instance[key] = value` | read or assign a declared field (`instance.x`) |
+| `super` inside an object-literal method | a class method that calls `super` |
 | `fetch(...).then(...)` as a value | a statement-level chain inside an async function (supported), or `const r = await fetch(...)` inside `try`/`catch` |
 | `Promise.all([...])` as a value | `const xs = await Promise.all([...])` inside an async function (supported), with `fetch(...)`, `Promise.resolve(value)`, or plain elements |
 | `async () => Promise.resolve(value)` | `async (): Promise<T> => Promise.resolve(value)`, or `async function f(): Promise<T> { return Promise.resolve(value) }` |

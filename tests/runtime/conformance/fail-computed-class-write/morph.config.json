@@ -1,0 +1,7 @@
+{
+  "name": "fail-computed-class-write",
+  "entry": "src/App.mx",
+  "window": { "width": 800, "height": 600, "title": "fail-computed-class-write" },
+  "dependencies": {},
+  "cpp_sources": []
+}

@@ -246,12 +246,12 @@ def test_returned_class_moves_out_unique(tmp_path: Path):
     )
     code = code_without_strings(cpp)
     assert "std::unique_ptr<User> createUser" in code
-    assert "std::unique_ptr<User> u = std::make_unique<User>()" in code
+    assert 'std::unique_ptr<User> u = morph::js_new_unique<User>("")' in code
     assert "return u;" in code
     assert "std::shared_ptr<User> u" not in code
 
 
-def test_shared_factory_result_wraps(tmp_path: Path):
+def test_factory_result_stays_unique(tmp_path: Path):
     cpp = translate_source(
         "class User {\n"
         "    name: string = \"\";\n"
@@ -271,7 +271,8 @@ def test_shared_factory_result_wraps(tmp_path: Path):
         "shared_wrap",
     )
     code = code_without_strings(cpp)
-    assert "std::shared_ptr<User> guest = std::shared_ptr<User>(createUser" in code
+    assert 'std::unique_ptr<User> guest = createUser("")' in code
+    assert "std::shared_ptr<User> guest" not in code
 
 
 def test_escaping_closure_captures_shared_by_value(tmp_path: Path):
@@ -351,10 +352,10 @@ def test_destructuring_binds_each_name(tmp_path: Path):
     assert "auto a = 1;" in code
     assert "auto b = 2;" in code
     assert 'auto x = point[""];' in code
-    assert "destructuring not supported" not in code
+    assert "__MORPH_UNSUPPORTED:" not in code
 
 
-def test_exotic_destructuring_keeps_fallback(tmp_path: Path):
+def test_defaulted_destructuring_lowers(tmp_path: Path):
     cpp = translate_source(
         "async function main(): Promise<void> {\n"
         "    const obj = { x: 1 };\n"
@@ -365,7 +366,9 @@ def test_exotic_destructuring_keeps_fallback(tmp_path: Path):
         tmp_path,
         "defaulted",
     )
-    assert "destructuring not supported" in code_without_strings(cpp)
+    code = code_without_strings(cpp)
+    assert "__MORPH_UNSUPPORTED:" not in code
+    assert ".is_undefined()" in code
 
 
 def test_nested_function_keeps_return_value(tmp_path: Path):

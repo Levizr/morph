@@ -1,0 +1,7 @@
+{
+  "name": "fail-string-destructure",
+  "entry": "src/App.mx",
+  "window": { "width": 800, "height": 600, "title": "fail-string-destructure" },
+  "dependencies": {},
+  "cpp_sources": []
+}

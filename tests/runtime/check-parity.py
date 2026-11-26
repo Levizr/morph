@@ -203,6 +203,15 @@ EXPECTED_REJECTIONS = {
     "jsx_spread_unknown": {"mx-component-prop"},
     "jsx_spread_missing": {"mx-component-required"},
     "component_children": {"mx-component-children"},
+    "static_block": {"mx-js-syntax"},
+    "private_in": {"mx-js-syntax"},
+    "auto_accessor": {"mx-js-syntax"},
+    "string_destructure": {"mx-js-syntax"},
+    "class_object_rest": {"mx-js-syntax"},
+    "computed_class_write": {"mx-js-syntax"},
+    "computed_class_read": {"mx-js-syntax"},
+    "object_super": {"mx-js-syntax"},
+    "for_init_destructure": {"mx-js-syntax"},
 }
 
 
@@ -303,6 +312,19 @@ case(
     export default function App() {
       const user = { name: "ada", greet() { return "hi " + this.name } }
       return (<body><text>{user.greet()}</text></body>)
+    }
+    """,
+)
+case(
+    "object_this_computed_write",
+    """
+    const box = {
+      x: 1,
+      set(k: string, v: number) { this[k] = v },
+    }
+    export default function App() {
+      box.set("x", 2)
+      return (<body><text>{`${box.x}`}</text></body>)
     }
     """,
 )
@@ -3182,6 +3204,154 @@ case(
     }
     export default function App() {
       return (<body><text>{`${make().local}`}</text></body>)
+    }
+    """,
+)
+
+# ── optional-chain non-null and codegen gap rejections ──
+case(
+    "chain_nonnull",
+    """
+    class Box {
+      x = 7
+    }
+    function readBox(): number {
+      const box = new Box()
+      return box?.x!
+    }
+    export default function App() {
+      return (<body><text>{`${readBox()}`}</text></body>)
+    }
+    """,
+)
+case(
+    "static_block",
+    """
+    class Counter {
+      static count = 0
+      static {
+        Counter.count = 1
+      }
+    }
+    export default function App() {
+      return (<body><text>{`${Counter.count}`}</text></body>)
+    }
+    """,
+)
+case(
+    "private_in",
+    """
+    class Token {
+      #value = 1
+      has(other: Token): boolean {
+        return #value in other
+      }
+    }
+    export default function App() {
+      const token = new Token()
+      return (<body><text>{`${token.has(token)}`}</text></body>)
+    }
+    """,
+)
+case(
+    "auto_accessor",
+    """
+    class Model {
+      accessor value = 1
+    }
+    export default function App() {
+      const model = new Model()
+      return (<body><text>{`${model.value}`}</text></body>)
+    }
+    """,
+)
+case(
+    "string_destructure",
+    """
+    function initials(): string {
+      const [first, second] = "hi"
+      return `${first}${second}`
+    }
+    export default function App() {
+      return (<body><text>{initials()}</text></body>)
+    }
+    """,
+)
+case(
+    "class_object_rest",
+    """
+    class Point {
+      x = 1
+      y = 2
+    }
+    function restOf(point: Point): string {
+      const { x, ...rest } = point
+      return `${x}:${rest.y}`
+    }
+    export default function App() {
+      return (<body><text>{restOf(new Point())}</text></body>)
+    }
+    """,
+)
+case(
+    "computed_class_write",
+    """
+    class Box {
+      x = 1
+    }
+    function writeComputed(): number {
+      const box = new Box()
+      const key = "x"
+      box[key] = 2
+      return box.x
+    }
+    export default function App() {
+      return (<body><text>{`${writeComputed()}`}</text></body>)
+    }
+    """,
+)
+case(
+    "computed_class_read",
+    """
+    class Box {
+      x = 1
+    }
+    function readComputed(): number {
+      const box = new Box()
+      const key = "x"
+      return box[key]
+    }
+    export default function App() {
+      return (<body><text>{`${readComputed()}`}</text></body>)
+    }
+    """,
+)
+case(
+    "object_super",
+    """
+    const helper = {
+      describe(): string {
+        return `object:${super.toString()}`
+      },
+    }
+    export default function App() {
+      return (<body><text>{helper.describe()}</text></body>)
+    }
+    """,
+)
+case(
+    "for_init_destructure",
+    """
+    function run(): string {
+      const source = { a: 1 }
+      let out = ""
+      for (const { a } = source; out.length < 1; out += "x") {
+        out += `${a}`
+      }
+      return out
+    }
+    export default function App() {
+      return (<body><text>{run()}</text></body>)
     }
     """,
 )

@@ -22,6 +22,18 @@ fn zero_value_for_type(ty: &str) -> &'static str {
 
 const TEMPLATE: &str = include_str!("../../templates/app_main.cpp.tera");
 
+/// Defense in depth: no generated translation unit may contain an internal
+/// unsupported-construct marker. `morph check` rejects these shapes before
+/// the build; this scan catches codegen-only paths that bypass the IR.
+pub fn reject_generated_markers(label: &str, text: &str) -> Result<()> {
+    if let Some(kind) = morpher::first_unsupported_marker(text) {
+        anyhow::bail!(
+            "mx-js-syntax: generated {label} contains an unsupported `{kind}` marker; this construct has no C++ lowering"
+        );
+    }
+    Ok(())
+}
+
 pub struct CppEmitter<'a> {
     windows: &'a [IRWindow],
     routes: &'a [RouteEntry],
@@ -722,6 +734,7 @@ impl<'a> CppEmitter<'a> {
         // must not carry namespace-scope `morph::js_cmp` helpers.
         let rendered = morpher::codegen::js_comparison::hoist_js_cmp_preludes(&rendered);
 
+        reject_generated_markers("app.cpp", &rendered)?;
         std::fs::write(output_dir.join("app.cpp"), rendered)?;
 
         // Per-project native contract: signal/channel definitions +
@@ -739,6 +752,7 @@ impl<'a> CppEmitter<'a> {
             &wrapped,
         );
         let api_header = morpher::codegen::js_comparison::hoist_js_cmp_preludes(&api_header);
+        reject_generated_markers("morph_api.h", &api_header)?;
         std::fs::write(output_dir.join("morph_api.h"), api_header)?;
 
         // Route manifest: RID consts for every route.mx (`app::routes::`).
@@ -753,12 +767,14 @@ impl<'a> CppEmitter<'a> {
             .map(|((route, _), ns)| (ns.as_str(), route.const_name.as_str()))
             .collect();
         let routes_header = generate_morph_routes_header(self.routes, &mount_decls);
+        reject_generated_markers("morph_routes.h", &routes_header)?;
         std::fs::write(output_dir.join("morph_routes.h"), routes_header)?;
 
         // Generate _morph_state.h for native mode (signals + JSX wrappers;
         // module function decls live namespaced via split parsing now).
         if native_mode {
             let state_header = logic_emitter::generate_state_header(self.windows, &kept_entries);
+            reject_generated_markers("_morph_state.h", &state_header)?;
             std::fs::write(output_dir.join("_morph_state.h"), state_header)?;
         }
         Ok(())

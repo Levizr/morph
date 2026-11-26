@@ -387,7 +387,9 @@ fn push_windows(
 ) -> Result<String> {
     let started = Instant::now();
     let logic = morph_codegen::logic_emitter::emit_logic_with_app(windows, &cmd.env, &cmd.app_id);
+    morph_codegen::cpp::reject_generated_markers("app_logic.cpp", &logic.source)?;
     if let Some(header) = logic.state_header.as_deref() {
+        morph_codegen::cpp::reject_generated_markers("_morph_state.h", header)?;
         std::fs::create_dir_all(&cmd.cache_dir)
             .with_context(|| format!("creating logic cache {}", cmd.cache_dir.display()))?;
         std::fs::write(cmd.cache_dir.join(morph_codegen::logic_emitter::STATE_HEADER_NAME), header)
@@ -401,6 +403,7 @@ fn push_windows(
         let premain: Vec<String> =
             windows.iter().flat_map(|w| w.premain_functions.clone()).collect();
         let api = morph_codegen::cpp::generate_morph_api_header_dev(windows, &premain);
+        morph_codegen::cpp::reject_generated_markers("morph_api.h", &api)?;
         std::fs::create_dir_all(&cmd.cache_dir)
             .with_context(|| format!("creating logic cache {}", cmd.cache_dir.display()))?;
         std::fs::write(cmd.cache_dir.join("morph_api.h"), &api)

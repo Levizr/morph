@@ -1,0 +1,7 @@
+{
+  "name": "pass-chain-nonnull",
+  "entry": "src/App.mx",
+  "window": { "width": 800, "height": 600, "title": "pass-chain-nonnull" },
+  "dependencies": {},
+  "cpp_sources": []
+}

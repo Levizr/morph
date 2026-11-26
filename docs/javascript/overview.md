@@ -102,7 +102,7 @@ This module is provided by `node_modules/morph/index.d.ts` — it ships with eve
 - `for...of` declaration and assignment patterns, such as
   `for (const [key, value] of Object.entries(object))`
 - Object/array literal consts, including nested object member access
-- Classes with constructors, methods, `super()`, `this`, inferred or annotated fields, `static` and `#private` members, constructor parameter properties, getters/setters, and module-scope class expressions in direct `const`/`let` initializers
+- Classes with constructors, methods, `super()`, `this`, inferred or annotated fields, `static` and `#private` members, constructor parameter properties, getters/setters, and module-scope class expressions in direct `const`/`let` initializers. Class static initialization blocks, `accessor` auto-accessors, `#private in obj` brand checks, computed reads/writes on class instances, and `super` in object-literal methods are rejected by `morph check`
 - Interfaces and type aliases
 - Type-only imports and exports (`import type`, inline `type`, `export type`)
 - Module-scope TypeScript `enum` declarations (numeric and string), including
@@ -136,7 +136,7 @@ Inside a component body, statements written between the declarations (branches, 
 
 ### Expressions
 
-Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), unary (`!`, `-`, `++`, `--`), ternary (`? :`), template literals, array/object literals (including object spread `{ ...base }` and computed keys `{ [key]: value }`), `new`, member access, function calls, rest-argument spread tails (`f(1, ...xs)` on rest callables), optional chaining / nullish coalescing, and logical assignments `&&=`, `||=`, `??=`. Object literals can store functions (`{ handler: save }`, `{ greet() { return this.name } }`): values become callable carriers, so captures, arguments, and method `this` survive storage and invocation. Inline arrows/function expressions and method shorthand work directly; referenced functions need typed parameters (and a declared return type at module scope), while async, rest-parameter, generic, and conditionally selected function values are rejected with [mx-js-syntax](../errors/mx-js-syntax.md).
+Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), unary (`!`, `-`, `++`, `--`), ternary (`? :`), template literals, array/object literals (including object spread `{ ...base }` and computed keys `{ [key]: value }`), `new`, member access, function calls, rest-argument spread tails (`f(1, ...xs)` on rest callables), optional chaining / nullish coalescing (including a non-null assertion on the chain result, `a?.b!`), and logical assignments `&&=`, `||=`, `??=`. Object literals can store functions (`{ handler: save }`, `{ greet() { return this.name } }`): values become callable carriers, so captures, arguments, and method `this` survive storage and invocation. Inline arrows/function expressions and method shorthand work directly; referenced functions need typed parameters (and a declared return type at module scope), while async, rest-parameter, generic, and conditionally selected function values are rejected with [mx-js-syntax](../errors/mx-js-syntax.md).
 
 ### JS Runtime Semantics
 
@@ -242,6 +242,12 @@ Binary (`+`, `-`, `*`, `/`, `**`, `===`, `!==`, `==`, `!=`, `<`, `>`, etc.), una
   or initialize the binding inside a function)
 - Destructuring in `for...in` (bind the key with a plain name and
   destructure inside the body)
+- Destructuring in a classic `for` initializer
+  (`for (const { a } = obj; …)`) — declare the binding before the loop
+- String/iterable destructuring (`const [a, b] = "hi"`) — index the string
+  explicitly or destructure an array
+- Object rest from a class instance (`const { x, ...rest } = instance`) —
+  read fields individually or copy them into a `JsObject`
 - C++ keywords used as JS binding or class member names (`double`,
   `template`, `delete`, …)
 - Assigning URL fields (`url.href = ...`), direct `String.raw(...)`

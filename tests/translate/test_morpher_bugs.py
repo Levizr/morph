@@ -194,7 +194,7 @@ def test_destructured_defaults_rest_and_computed_keys(tmp_path: Path):
         "console.log(f({ c: 6 }), g([7, 8]), n, ns.m);\n"
     )
     cpp = translate_source(src, tmp_path, "advanced_destr")
-    assert "/* destructuring not supported */" not in cpp, cpp
+    assert "__MORPH_UNSUPPORTED:" not in cpp, cpp
     assert "morph::js_object_rest" in cpp, f"missing object rest:\n{cpp}"
     assert "morph::js_array_rest" in cpp, f"missing array rest:\n{cpp}"
     assert ".is_undefined()" in cpp, f"missing default guard:\n{cpp}"
@@ -228,8 +228,8 @@ def test_generator_rejected_or_lowered(tmp_path: Path):
     non-coroutine: `Generator does not name a type`. Must error or lower."""
     src = "function* gen(): Generator<number> { yield 1; }\n"
     cpp = translate_source(src, tmp_path, "fn_gen")
-    # Should emit a clear error comment, not invalid C++
-    assert "generators not supported" in cpp, f"should reject generators:\n{cpp}"
+    # Should emit the shared unsupported marker, not invalid C++
+    assert "__MORPH_UNSUPPORTED:generator" in cpp, f"should reject generators:\n{cpp}"
 
 
 def test_mutual_recursion_forward_declared(tmp_path: Path):

@@ -4394,6 +4394,367 @@ fn check_js_syntax(
         .collect()
 }
 
+/// Reject shapes that the C++ translator can only represent with an
+/// internal placeholder. Every rule here has a matching fail fixture and
+/// keeps `morph check` in agreement with `morph build`.
+fn check_codegen_gaps(
+    program: &Program,
+    source: &str,
+    file_path: &str,
+    offsets: &[usize],
+) -> Vec<LintError> {
+    let semantic = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+    let scoping = semantic.scoping();
+    let mut names = ClassNameCollector { names: HashSet::new() };
+    names.visit_program(program);
+    let mut instances = ClassInstanceCollector {
+        source,
+        scoping,
+        classes: &names.names,
+        instances: HashMap::new(),
+    };
+    instances.visit_program(program);
+    let mut visitor = CodegenGapVisitor {
+        scoping,
+        classes: &names.names,
+        instances: &instances.instances,
+        this_is_class: Vec::new(),
+        computed_write_spans: HashSet::new(),
+        out: Vec::new(),
+    };
+    visitor.visit_program(program);
+    visitor
+        .out
+        .into_iter()
+        .map(|(start, what, hint)| {
+            let (line, col) = offset_to_line_col_fast(offsets, start);
+            LintError {
+                severity: "error".into(),
+                code: "mx-js-syntax".into(),
+                message: format!("{what} cannot be translated to C++"),
+                suggestion: Some(hint.into()),
+                file_path: file_path.into(),
+                line,
+                col,
+            }
+        })
+        .collect()
+}
+
+/// Class names declared in the file, including `const C = class { … }`.
+struct ClassNameCollector {
+    names: HashSet<String>,
+}
+
+impl<'a> Visit<'a> for ClassNameCollector {
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(id) = &class.id {
+            self.names.insert(id.name.to_string());
+        }
+        oxc_ast_visit::walk::walk_class(self, class);
+    }
+
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &d.id {
+            if let Some(init) = &d.init {
+                if unwrap_class_expression(init).is_some() {
+                    self.names.insert(id.name.to_string());
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, d);
+    }
+}
+
+/// Symbols that hold a class instance: `new C()`, `const c = other`, and
+/// parameters annotated with a class name.
+struct ClassInstanceCollector<'s> {
+    source: &'s str,
+    scoping: &'s Scoping,
+    classes: &'s HashSet<String>,
+    instances: HashMap<SymbolId, String>,
+}
+
+impl<'a> Visit<'a> for ClassInstanceCollector<'_> {
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &d.id {
+            if let Some(symbol) = id.symbol_id.get() {
+                if let Some(init) = &d.init {
+                    if let Some(class) = self.class_of(init) {
+                        self.instances.insert(symbol, class);
+                    }
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, d);
+    }
+
+    fn visit_formal_parameter(&mut self, p: &FormalParameter<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &p.pattern {
+            if let Some(symbol) = id.symbol_id.get() {
+                if let Some(ann) = &p.type_annotation {
+                    let text = gap_annotation_text(self.source, ann);
+                    if self.classes.contains(text) {
+                        self.instances.insert(symbol, text.to_string());
+                    }
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_formal_parameter(self, p);
+    }
+}
+
+impl ClassInstanceCollector<'_> {
+    fn class_of(&self, expr: &Expression<'_>) -> Option<String> {
+        match unwrap_ts_expr(expr) {
+            Expression::NewExpression(n) => match unwrap_ts_expr(&n.callee) {
+                Expression::Identifier(id) if self.classes.contains(id.name.as_str()) => {
+                    Some(id.name.to_string())
+                }
+                _ => None,
+            },
+            Expression::Identifier(id) => {
+                let symbol = gap_reference_symbol(self.scoping, id)?;
+                self.instances.get(&symbol).cloned()
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Finds `super` in an object-literal method. Nested classes are skipped:
+/// their `super` belongs to the class, not the object literal.
+struct ObjectSuperFinder {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ObjectSuperFinder {
+    fn visit_expression(&mut self, e: &Expression<'a>) {
+        if matches!(e, Expression::Super(_)) {
+            self.found = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_expression(self, e);
+    }
+
+    fn visit_class(&mut self, _class: &Class<'a>) {}
+}
+
+struct CodegenGapVisitor<'s> {
+    scoping: &'s Scoping,
+    classes: &'s HashSet<String>,
+    instances: &'s HashMap<SymbolId, String>,
+    /// Whether `this` in the current scope is a class instance. Object-literal
+    /// methods push `false`: their `this` is a `JsObject`, and computed writes
+    /// lower through `_jsThis[key]`.
+    this_is_class: Vec<bool>,
+    /// Computed assignment targets already reported as writes; their span is
+    /// visited again as a read by `walk_assignment_expression`.
+    computed_write_spans: HashSet<u32>,
+    out: Vec<(u32, &'static str, &'static str)>,
+}
+
+impl CodegenGapVisitor<'_> {
+    fn class_instance(&self, expr: &Expression<'_>) -> Option<String> {
+        match unwrap_ts_expr(expr) {
+            Expression::NewExpression(n) => match unwrap_ts_expr(&n.callee) {
+                Expression::Identifier(id) if self.classes.contains(id.name.as_str()) => {
+                    Some(id.name.to_string())
+                }
+                _ => None,
+            },
+            Expression::Identifier(id) => {
+                let symbol = gap_reference_symbol(self.scoping, id)?;
+                self.instances.get(&symbol).cloned()
+            }
+            // `this[key]` has no valid C++ lowering in a class method;
+            // object-literal methods lower it through `_jsThis[key]`.
+            Expression::ThisExpression(_) if self.this_is_class.last() == Some(&true) => {
+                Some("this".to_string())
+            }
+            _ => None,
+        }
+    }
+
+    fn is_string_like(&self, expr: &Expression<'_>) -> bool {
+        matches!(
+            unwrap_ts_expr(expr),
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+        )
+    }
+}
+
+impl<'a> Visit<'a> for CodegenGapVisitor<'_> {
+    fn visit_class(&mut self, class: &Class<'a>) {
+        for element in &class.body.body {
+            match element {
+                ClassElement::StaticBlock(b) => {
+                    self.out.push((
+                        b.span.start,
+                        "class static initialization block",
+                        "Move the statements into a static method or module-level initialization",
+                    ));
+                }
+                ClassElement::AccessorProperty(a) => {
+                    self.out.push((
+                        a.span.start,
+                        "auto-accessor property (`accessor x`)",
+                        "Use an explicit getter/setter pair or a plain field",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        self.this_is_class.push(true);
+        oxc_ast_visit::walk::walk_class(self, class);
+        self.this_is_class.pop();
+    }
+
+    fn visit_expression(&mut self, e: &Expression<'a>) {
+        if let Expression::PrivateInExpression(p) = e {
+            self.out.push((
+                p.span.start,
+                "private brand check (`#field in object`)",
+                "Use `instanceof` to test whether a value is an instance of the class",
+            ));
+        }
+        oxc_ast_visit::walk::walk_expression(self, e);
+    }
+
+    fn visit_object_expression(&mut self, e: &ObjectExpression<'a>) {
+        for property in &e.properties {
+            match property {
+                ObjectPropertyKind::ObjectProperty(p) => {
+                    let mut finder = ObjectSuperFinder { found: false };
+                    finder.visit_expression(&p.value);
+                    if finder.found {
+                        self.out.push((
+                            p.span.start,
+                            "`super` in an object-literal method",
+                            "Call the base method from a class method, or name the object explicitly",
+                        ));
+                    }
+                    if let Some(key) = p.key.as_expression() {
+                        self.visit_expression(key);
+                    }
+                    // Methods and function-valued properties bind their own
+                    // `this` to the object; arrows inherit the surrounding one.
+                    let own_this = matches!(&p.value, Expression::FunctionExpression(_));
+                    if own_this {
+                        self.this_is_class.push(false);
+                    }
+                    self.visit_expression(&p.value);
+                    if own_this {
+                        self.this_is_class.pop();
+                    }
+                }
+                ObjectPropertyKind::SpreadProperty(s) => self.visit_expression(&s.argument),
+            }
+        }
+    }
+
+    fn visit_for_statement(&mut self, s: &ForStatement<'a>) {
+        if let Some(ForStatementInit::VariableDeclaration(decl)) = &s.init {
+            if decl
+                .declarations
+                .iter()
+                .any(|d| !matches!(&d.id, BindingPattern::BindingIdentifier(_)))
+            {
+                self.out.push((
+                    s.span.start,
+                    "destructuring in a for-loop initializer",
+                    "Declare and destructure the values before the loop, then use the bound names in the initializer",
+                ));
+            }
+        }
+        oxc_ast_visit::walk::walk_for_statement(self, s);
+    }
+
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let Some(init) = &d.init {
+            match &d.id {
+                BindingPattern::ArrayPattern(_) if self.is_string_like(init) => {
+                    self.out.push((
+                        d.span.start,
+                        "string/iterable destructuring",
+                        "Index the string explicitly (`text[0]`) or destructure an array",
+                    ));
+                }
+                BindingPattern::ObjectPattern(object)
+                    if object.rest.is_some() && self.class_instance(init).is_some() =>
+                {
+                    self.out.push((
+                        d.span.start,
+                        "object rest from a class instance",
+                        "Read the fields individually; class instances have no runtime property bag",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, d);
+    }
+
+    fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+        if !self.computed_write_spans.contains(&m.span.start)
+            && self.class_instance(&m.object).is_some()
+        {
+            self.out.push((
+                m.span.start,
+                "computed access on a class instance (`obj[key]`)",
+                "Use a declared field name; class instances have fixed C++ members",
+            ));
+        }
+        oxc_ast_visit::walk::walk_computed_member_expression(self, m);
+    }
+
+    fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+        match &a.left {
+            AssignmentTarget::ComputedMemberExpression(m)
+                if self.class_instance(&m.object).is_some() =>
+            {
+                self.computed_write_spans.insert(m.span.start);
+                self.out.push((
+                    a.span.start,
+                    "computed write to a class instance (`obj[key] = value`)",
+                    "Use a declared field name; class instances have fixed C++ members",
+                ));
+            }
+            AssignmentTarget::ArrayAssignmentTarget(_) if self.is_string_like(&a.right) => {
+                self.out.push((
+                    a.span.start,
+                    "string/iterable destructuring assignment",
+                    "Index the string explicitly (`text[0]`) or destructure an array",
+                ));
+            }
+            AssignmentTarget::ObjectAssignmentTarget(object)
+                if object.rest.is_some() && self.class_instance(&a.right).is_some() =>
+            {
+                self.out.push((
+                    a.span.start,
+                    "object rest assignment from a class instance",
+                    "Read the fields individually; class instances have no runtime property bag",
+                ));
+            }
+            _ => {}
+        }
+        oxc_ast_visit::walk::walk_assignment_expression(self, a);
+    }
+}
+
+fn gap_annotation_text<'s>(source: &'s str, ann: &TSTypeAnnotation<'_>) -> &'s str {
+    let span = ann.span();
+    source
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or_default()
+        .trim_start_matches(':')
+        .trim()
+}
+
+fn gap_reference_symbol(scoping: &Scoping, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+    id.reference_id.get().and_then(|reference| scoping.get_reference(reference).symbol_id())
+}
+
 /// Collector for `Date` reference spans used in unsupported positions.
 /// Supported positions (`new Date(...)`, direct `Date.now()` /
 /// `Date.parse(...)` calls, and statics owned by `mx-js-member`) mark
@@ -11772,6 +12133,10 @@ pub fn check_with_imports_and_enums(
         ));
         // Unhandleable syntax (generators, `with`, call spread, ...).
         errors.extend(check_js_syntax(&ret.program, file_path, &offsets, imported_rest));
+        // Shapes the C++ translator would otherwise leave as a placeholder:
+        // static blocks, auto-accessors, private-in, object-literal `super`,
+        // string destructuring, class-instance rest, and computed class writes.
+        errors.extend(check_codegen_gaps(&ret.program, source, file_path, &offsets));
         // TypeScript enums: supported declarations inline to member values.
         errors.extend(check_enums(&ret.program, file_path, &offsets, imported_enums));
         // `Date` construction/static subset gates.

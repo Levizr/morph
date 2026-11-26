@@ -1,0 +1,20 @@
+export const windowConfig = { title: "fail-computed-class-write", width: 800, height: 600 }
+
+class Box {
+  x = 1
+}
+
+function writeComputed(): number {
+  const box = new Box()
+  const key = "x"
+  box[key] = 2
+  return box.x
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{`${writeComputed()}`}</div>
+    </body>
+  )
+}

@@ -1,0 +1,19 @@
+export const windowConfig = { title: "fail-class-object-rest", width: 800, height: 600 }
+
+class Point {
+  x = 1
+  y = 2
+}
+
+function restOf(point: Point): string {
+  const { x, ...rest } = point
+  return `${x}:${rest.y}`
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{restOf(new Point())}</div>
+    </body>
+  )
+}

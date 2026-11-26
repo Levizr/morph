@@ -1,0 +1,18 @@
+export const windowConfig = { title: "fail-private-in", width: 800, height: 600 }
+
+class Token {
+  #value = 1
+
+  has(other: Token): boolean {
+    return #value in other
+  }
+}
+
+export default function App() {
+  const token = new Token()
+  return (
+    <body>
+      <div>{`${token.has(token)}`}</div>
+    </body>
+  )
+}

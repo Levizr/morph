@@ -36,6 +36,7 @@ run_pass() {
     local bout rc=0
     bout="$(cd "$dir" && "$MORPH" build --no-upx 2>&1)" || rc=$?
     check "[ $rc -eq 0 ]" "$name build succeeds (rc=$rc)"
+    check "! grep -rq '__MORPH_UNSUPPORTED:' \"\$dir/.morph/output\"" "$name generated output has no unsupported markers"
     rm -rf "$dir/.morph"
 }
 
@@ -108,6 +109,7 @@ run_pass pass-js-6e
 run_pass pass-jsx-spread
 run_pass pass-component-children-empty
 run_pass pass-js-globals-shadow
+run_pass pass-chain-nonnull
 
 run_fail fail-math-member mx-js-member
 run_fail fail-window-member mx-window-member
@@ -330,6 +332,15 @@ run_fail fail-jsx-spread-shape mx-js-syntax
 run_fail fail-jsx-spread-unknown mx-component-prop
 run_fail fail-jsx-spread-missing mx-component-required
 run_fail fail-component-children mx-component-children
+run_fail fail-static-block mx-js-syntax
+run_fail fail-private-in mx-js-syntax
+run_fail fail-auto-accessor mx-js-syntax
+run_fail fail-string-destructure mx-js-syntax
+run_fail fail-class-object-rest mx-js-syntax
+run_fail fail-computed-class-write mx-js-syntax
+run_fail fail-computed-class-read mx-js-syntax
+run_fail fail-object-super mx-js-syntax
+run_fail fail-for-init-destructure mx-js-syntax
 
 echo "[conformance] $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

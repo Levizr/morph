@@ -1,0 +1,7 @@
+{
+  "name": "fail-static-block",
+  "entry": "src/App.mx",
+  "window": { "width": 800, "height": 600, "title": "fail-static-block" },
+  "dependencies": {},
+  "cpp_sources": []
+}

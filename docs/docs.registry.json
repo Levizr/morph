@@ -583,6 +583,13 @@
           "morph class fields",
           "morph class expressions",
           "morph private fields",
+          "morph class static block",
+          "morph class auto accessor",
+          "morph private in",
+          "morph computed class read",
+          "morph computed class write",
+          "morph object super",
+          "morph chain nonnull",
           "morph late-assigned window handles",
           "morph late-assigned variables",
           "morph uninitialized let",
@@ -629,7 +636,7 @@
           "morph string enum",
           "morph numeric enum"
         ],
-        "lastUpdated": "2026-11-24",
+        "lastUpdated": "2026-11-26",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -2311,7 +2318,7 @@
         "file": "errors/mx-js-syntax",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, runtime-module namespace imports, function-valued object property shapes, tagged-template tags, `arguments` misuse, generators, rest-parameter limits, opaque JSX spread attributes, Promise static shapes, non-env `import.meta` fields, and C++ keyword bindings. `import.meta.env` constants are supported.",
+        "description": "Fix mx-js-syntax: rewrite rejected enum forms, regex literals, runtime-module namespace imports, function-valued object property shapes, tagged-template tags, `arguments` misuse, generators, rest-parameter limits, opaque JSX spread attributes, Promise static shapes, non-env `import.meta` fields, class static blocks, auto-accessors, private brand checks, computed class reads/writes, object-literal `super`, unsupported destructuring shapes, and C++ keyword bindings. `import.meta.env` constants are supported.",
         "keywords": [
           "mx-js-syntax",
           "morph import.meta",
@@ -2335,9 +2342,18 @@
           "morph promise all",
           "morph function object property",
           "morph closure storage error",
-          "morph async object function"
+          "morph async object function",
+          "morph class static block",
+          "morph class auto accessor",
+          "morph private in",
+          "morph computed class read",
+          "morph computed class write",
+          "morph object super",
+          "morph string destructuring",
+          "morph class object rest",
+          "morph for init destructuring"
         ],
-        "lastUpdated": "2026-11-24",
+        "lastUpdated": "2026-11-26",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"

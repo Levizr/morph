@@ -1,0 +1,16 @@
+export const windowConfig = { title: "fail-static-block", width: 800, height: 600 }
+
+class Counter {
+  static count = 0
+  static {
+    Counter.count = 1
+  }
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{`${Counter.count}`}</div>
+    </body>
+  )
+}

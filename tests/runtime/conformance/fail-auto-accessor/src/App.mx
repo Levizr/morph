@@ -1,0 +1,14 @@
+export const windowConfig = { title: "fail-auto-accessor", width: 800, height: 600 }
+
+class Model {
+  accessor value = 1
+}
+
+export default function App() {
+  const model = new Model()
+  return (
+    <body>
+      <div>{`${model.value}`}</div>
+    </body>
+  )
+}

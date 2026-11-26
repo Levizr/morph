@@ -1,0 +1,18 @@
+export const windowConfig = { title: "fail-for-init-destructure", width: 800, height: 600 }
+
+function run(): string {
+  const source = { a: 1 }
+  let out = ""
+  for (const { a } = source; out.length < 1; out += "x") {
+    out += `${a}`
+  }
+  return out
+}
+
+export default function App() {
+  return (
+    <body>
+      <div>{run()}</div>
+    </body>
+  )
+}

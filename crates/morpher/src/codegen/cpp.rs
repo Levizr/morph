@@ -1740,7 +1740,7 @@ impl<'a> CppTranslator<'a> {
             }
             Statement::TSNamespaceDeclaration(n) => self.emit_namespace(n),
             Statement::WithStatement(_) => {
-                Some(format!("{}/* with not supported */", self.indent()))
+                Some(format!("{}{}", self.indent(), crate::unsupported_marker("with")))
             }
             Statement::DebuggerStatement(_) => None,
             Statement::ImportDeclaration(_) => None,
@@ -1833,15 +1833,20 @@ impl<'a> CppTranslator<'a> {
                 // redeclare the prelude binding. `morph check` rejects this
                 // precisely before codegen.
                 return Some(format!(
-                    "{}/* error: destructured var declarations are not supported */",
-                    self.indent()
+                    "{}{}",
+                    self.indent(),
+                    crate::unsupported_marker("destructured_var")
                 ));
             }
             return self.emit_destructured(d, kind);
         }
         let (name, _) = self.binding_to_identifier(&d.id);
         if name.starts_with("/*") {
-            return Some(format!("{}/* destructuring not supported */", self.indent()));
+            return Some(format!(
+                "{}{}",
+                self.indent(),
+                crate::unsupported_marker("destructuring")
+            ));
         }
         // Hoisted `var`: the declaration became a prelude binding at the
         // top of the function/program, so the original site only assigns.
@@ -1918,7 +1923,8 @@ impl<'a> CppTranslator<'a> {
     /// Bindings emit plain `auto` regardless of `kind`, matching how the
     /// typed declarator treats deduced locals, so later moves keep working.
     fn emit_destructured(&mut self, d: &VariableDeclarator<'a>, _kind: &str) -> Option<String> {
-        let fallback = || Some(format!("{}/* destructuring not supported */", self.indent()));
+        let fallback =
+            || Some(format!("{}{}", self.indent(), crate::unsupported_marker("destructuring")));
         let Some(init) = d.init.as_ref() else {
             return fallback();
         };
@@ -1992,7 +1998,7 @@ impl<'a> CppTranslator<'a> {
         pattern: &BindingPattern<'a>,
         init: &Expression<'a>,
     ) -> String {
-        let fallback = format!("{}/* destructuring not supported */", self.indent());
+        let fallback = format!("{}{}", self.indent(), crate::unsupported_marker("destructuring"));
         let container_type = self.advanced_container_type(init);
         let temp = format!("__destructure_{}", self.destructure_count);
         self.destructure_count += 1;
@@ -2231,7 +2237,11 @@ impl<'a> CppTranslator<'a> {
         let ok = self.emit_assignment_pattern(&a.left, &temp, &container_type, &mut assignments);
         self.ctx.indent_level = old_indent;
         if !ok {
-            return format!("{}/* destructuring assignment not supported */", self.indent());
+            return format!(
+                "{}{}",
+                self.indent(),
+                crate::unsupported_marker("destructuring_assignment")
+            );
         }
         lines.extend(assignments);
         lines.push(format!("{inner_indent}return {temp};"));
@@ -2766,7 +2776,8 @@ impl<'a> CppTranslator<'a> {
         container_type: &str,
         staged_line: Option<String>,
     ) -> Option<String> {
-        let fallback = || Some(format!("{}/* destructuring not supported */", self.indent()));
+        let fallback =
+            || Some(format!("{}{}", self.indent(), crate::unsupported_marker("destructuring")));
         let dot = match Self::destructure_dot(container_type, &self.ctx.class_names) {
             Some(dot) => dot,
             None => return fallback(),
@@ -3326,9 +3337,12 @@ impl<'a> CppTranslator<'a> {
                     if storage.shared_wrap_call {
                         format!("{}({})", storage.alloc_type, self.emit_expression(init))
                     } else if storage.cpp_type.starts_with("std::vector<")
-                        && matches!(init, Expression::ArrayExpression(_))
+                        && matches!(unwrap_ts_expression(init), Expression::ArrayExpression(_))
                     {
-                        self.emit_vector_literal_typed(init, Some(&storage.cpp_type))
+                        self.emit_vector_literal_typed(
+                            unwrap_ts_expression(init),
+                            Some(&storage.cpp_type),
+                        )
                     } else if storage.cpp_type == "char"
                         && matches!(init, Expression::StringLiteral(_))
                     {
@@ -3346,13 +3360,16 @@ impl<'a> CppTranslator<'a> {
                     }
                 }
                 EscapeKind::Return | EscapeKind::Global => {
-                    if matches!(init, Expression::ArrayExpression(_)) {
+                    if matches!(unwrap_ts_expression(init), Expression::ArrayExpression(_)) {
                         format!(
                             "std::make_unique<{}>(std::vector{{{}}})",
                             storage.cpp_type,
-                            self.emit_vector_literal_typed(init, Some(&storage.cpp_type))
-                                .trim_start_matches('{')
-                                .trim_end_matches('}')
+                            self.emit_vector_literal_typed(
+                                unwrap_ts_expression(init),
+                                Some(&storage.cpp_type)
+                            )
+                            .trim_start_matches('{')
+                            .trim_end_matches('}')
                         )
                     } else {
                         format!(
@@ -3981,8 +3998,12 @@ impl<'a> CppTranslator<'a> {
         match pat {
             BindingPattern::BindingIdentifier(id) => (id.name.to_string(), None),
             BindingPattern::AssignmentPattern(a) => self.binding_to_identifier(&a.left),
-            BindingPattern::ObjectPattern(_) => ("/* object destructuring */".to_string(), None),
-            BindingPattern::ArrayPattern(_) => ("/* array destructuring */".to_string(), None),
+            BindingPattern::ObjectPattern(_) => {
+                (crate::unsupported_marker("binding_object_pattern"), None)
+            }
+            BindingPattern::ArrayPattern(_) => {
+                (crate::unsupported_marker("binding_array_pattern"), None)
+            }
         }
     }
 
@@ -4559,7 +4580,7 @@ impl<'a> CppTranslator<'a> {
         }
 
         if !bindings_ok {
-            return format!("{}/* destructuring not supported */", self.indent());
+            return format!("{}{}", self.indent(), crate::unsupported_marker("destructuring"));
         }
         let await_prefix = if is_await { "co_await " } else { "" };
         let mut lines = vec![format!(
@@ -4600,7 +4621,11 @@ impl<'a> CppTranslator<'a> {
         self.ctx.var_types.remove(&temp);
 
         if !assignments_ok {
-            return format!("{}/* destructuring assignment not supported */", self.indent());
+            return format!(
+                "{}{}",
+                self.indent(),
+                crate::unsupported_marker("destructuring_assignment")
+            );
         }
         let await_prefix = if is_await { "co_await " } else { "" };
         let mut lines = vec![format!(
@@ -5476,7 +5501,7 @@ impl<'a> CppTranslator<'a> {
         }
         // Generators not supported - reject with clear error
         if f.generator {
-            return Some(format!("/* error: generators not supported (function {}) */", name));
+            return Some(crate::unsupported_marker("generator"));
         }
         // Functions own their `new.target`: only a `new` call on this
         // function would make it defined, and Morph lowers `new` for
@@ -7258,14 +7283,13 @@ impl<'a> CppTranslator<'a> {
                     .accessibility
                     .map(|x| format!("{:?}", x).to_lowercase())
                     .unwrap_or_else(|| "public".to_string());
-                (access, format!("/* accessor {} */", name))
+                (access, crate::unsupported_marker("auto_accessor"))
             }
             ClassElement::StaticBlock(_) => {
-                ("public".to_string(), "/* static block */".to_string())
+                ("public".to_string(), crate::unsupported_marker("static_block"))
             }
-            ClassElement::TSIndexSignature(_) => {
-                ("public".to_string(), "/* index signature */".to_string())
-            }
+            // Index signatures are type-only; no runtime member exists.
+            ClassElement::TSIndexSignature(_) => ("public".to_string(), String::new()),
         }
     }
 
@@ -7555,7 +7579,7 @@ impl<'a> CppTranslator<'a> {
             }
             Expression::ChainExpression(chain) => self.emit_chain(chain),
             Expression::TaggedTemplateExpression(t) => self.emit_tagged_template(t),
-            Expression::ImportExpression(_) => "/* import */".to_string(),
+            Expression::ImportExpression(_) => crate::unsupported_marker("import_expression"),
             Expression::YieldExpression(y) => {
                 if let Some(arg) = &y.argument {
                     format!("co_yield {}", self.emit_expression(arg))
@@ -7563,16 +7587,16 @@ impl<'a> CppTranslator<'a> {
                     "co_yield".to_string()
                 }
             }
-            Expression::PrivateInExpression(p) => {
-                format!("{} in {}", p.left.name, self.emit_expression(&p.right))
+            Expression::PrivateInExpression(_) => crate::unsupported_marker("private_in"),
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => {
+                crate::unsupported_marker("jsx_expression")
             }
-            Expression::JSXElement(_) | Expression::JSXFragment(_) => "/* jsx */".to_string(),
             Expression::TSAsExpression(a) => self.emit_expression(&a.expression),
             Expression::TSSatisfiesExpression(s) => self.emit_expression(&s.expression),
             Expression::TSTypeAssertion(a) => self.emit_expression(&a.expression),
             Expression::TSNonNullExpression(n) => self.emit_expression(&n.expression),
             Expression::TSInstantiationExpression(e) => self.emit_expression(&e.expression),
-            Expression::V8IntrinsicExpression(_) => "/* v8 intrinsic */".to_string(),
+            Expression::V8IntrinsicExpression(_) => crate::unsupported_marker("v8_intrinsic"),
             Expression::NewTarget(_) => {
                 // Only constructors observe a target; the lowering for
                 // `new` installs it for the most-derived class. Plain
@@ -7584,7 +7608,7 @@ impl<'a> CppTranslator<'a> {
                     "JsUndefined{}".to_string()
                 }
             }
-            Expression::ImportMeta(_) => "/* import.meta */".to_string(),
+            Expression::ImportMeta(_) => crate::unsupported_marker("import_meta"),
             Expression::RegExpLiteral(r) => {
                 self.ctx.need("morph::RegExp");
                 let flags = r.regex.flags.to_string();
@@ -7608,7 +7632,7 @@ impl<'a> CppTranslator<'a> {
                     self.span_text(b.span).to_string()
                 }
             }
-            _ => "/* unhandled expression */".to_string(),
+            _ => crate::unsupported_marker("unhandled_expression"),
         }
     }
 
@@ -9785,13 +9809,7 @@ impl<'a> CppTranslator<'a> {
         } else {
             right
         };
-        let op = match a.operator.as_str() {
-            "&&=" => "/* &&= */",
-            "||=" => "/* ||= */",
-            "??=" => "/* ??= */",
-            x => x,
-        };
-        format!("({} {} {})", left, op, right)
+        format!("({} {} {})", left, a.operator.as_str(), right)
     }
 
     /// Lower an assignment whose target is an accessor property. Returns
@@ -9967,7 +9985,10 @@ impl<'a> CppTranslator<'a> {
                 let prop = self.emit_expression(&m.expression);
                 // check shared_ptr
                 if self.ptr_arrow_access(&m.object, &obj) {
-                    format!("{}->{}[{}]", obj, "/*computed*/", prop) // fallback
+                    // A class instance has named C++ fields, so a dynamic
+                    // key has no lowering. The linter rejects this shape;
+                    // the marker keeps any missed path from compiling.
+                    format!("{}{}", obj, crate::unsupported_marker("computed_write"))
                 } else {
                     format!("{}[{}]", obj, prop)
                 }
@@ -9991,7 +10012,7 @@ impl<'a> CppTranslator<'a> {
                     if let Some(cls) = &self.ctx.class_name {
                         return format!("{}::{}", cls, prop);
                     }
-                    return format!("/* super */{}", prop);
+                    return crate::unsupported_marker("super");
                 }
                 // For shared_ptr variables, use ->
                 if self.ptr_arrow_access(&m.object, &obj_str) {
@@ -11393,13 +11414,17 @@ impl<'a> CppTranslator<'a> {
     fn emit_argument(&mut self, arg: &Argument<'a>) -> String {
         match arg {
             Argument::SpreadElement(s) => {
-                format!("/* spread */ {}", self.emit_expression(&s.argument))
+                format!(
+                    "{} {}",
+                    crate::unsupported_marker("spread_argument"),
+                    self.emit_expression(&s.argument)
+                )
             }
             _ => {
                 if let Some(expr) = arg.as_expression() {
                     self.emit_expression(expr)
                 } else {
-                    "/* arg */".to_string()
+                    crate::unsupported_marker("argument")
                 }
             }
         }
@@ -11942,7 +11967,7 @@ impl<'a> CppTranslator<'a> {
             if let Some(cls) = &self.ctx.class_name {
                 return format!("{}::{}", cls, prop);
             }
-            return format!("/* super */{}", prop);
+            return crate::unsupported_marker("super");
         }
         // Window-handle properties: `closed` and `title` lower to registry
         // reads on every handle shape; anything else keeps default emission
@@ -12095,7 +12120,7 @@ impl<'a> CppTranslator<'a> {
                 let field_name = p.field.name.to_string();
                 self.private_field_access(&p.object, &field_name, &obj)
             }
-            _ => "/* chain */".to_string(),
+            ChainElement::TSNonNullExpression(n) => self.emit_expression(&n.expression),
         }
     }
 

@@ -121,13 +121,13 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **6G** | Component children | 0 | JSX contract | ✅ Shipped as an explicit v1 rejection: non-empty component children fail `morph check` with `mx-component-children`; empty/comment-only children stay allowed; docs describe the typed-prop alternative |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
-Parts 1–5 and 6A–6G are shipped. Part 0 is in progress (remaining rows are owned by 1B), and Part 7 is continuous.
+Parts 1–5 and 6A–6G are shipped. Part 0's silent-wrong and check-pass/build-fail rows (0.1 and 0.2) are closed; the shared capability tables (0.3) remain, and Part 7 is continuous.
 
 ## Part 0 — Contract integrity
 
 **This is the gate.** Every item below is a known violation of the contract. Part 0 either lowers it correctly or rejects it with a precise `morph check` error. Each later part removes its own rejection and adds a pass fixture; no part is allowed to leave a check-pass/build-fail gap in between.
 
-The statuses below were probed on 2026-11-06 with `morph check`, `morph --to cpp`, and `g++ -std=c++23 -fsyntax-only`. Re-probe before changing a row. Rows marked ⛔ now fail `morph check` with a precise error and a conformance fail fixture; rows marked ✅ are lowered and covered by a pass fixture. The remaining ⚠️/🟥 rows are owned by the part named in the table and stay on the contract-gate checklist.
+The statuses below were probed on 2026-11-26 with `morph check`, `morph --to cpp`, and `g++ -std=c++23 -fsyntax-only`. Re-probe before changing a row. Rows marked ⛔ now fail `morph check` with a precise error and a conformance fail fixture; rows marked ✅ are lowered and covered by a pass fixture. The remaining ⚠️/🟥 rows are owned by the part named in the table and stay on the contract-gate checklist.
 
 ### 0.1 Silent-wrong behavior
 
@@ -139,7 +139,7 @@ The statuses below were probed on 2026-11-06 with `morph check`, `morph --to cpp
 | 0.1.4 | `JSON.stringify(v, replacer, 2)` | ⛔ Rejected with a hint. | Implement `replacer`/`space` when needed. |
 | 0.1.5 | `JSON.parse(text, reviver)` | ⛔ Rejected with a hint. | Implement `reviver` when needed. |
 | 0.1.6 | Top-level statements in an imported `.ts` | ✅ Fixed in 2E: bare statements and late `var` declarations run from a per-module guarded initializer, dependency-first and exactly once (cycles included). | 2E |
-| 0.1.7 | Codegen placeholders (`/* destructuring not supported */`, `/* spread */`, …) | 🟥 Some reach generated C++. | Every placeholder must become real lowering or a check error in the same change. |
+| 0.1.7 | Codegen placeholders (`/* destructuring not supported */`, `/* spread */`, …) | ✅ Fixed: every emission site lowers or is rejected. `a?.b!` unwraps the non-null assertion; static blocks, auto-accessors, `#x in obj`, computed class-instance reads and writes, object-literal `super`, string/iterable destructuring, class-instance object rest, and for-init destructuring fail `morph check` with `mx-js-syntax`. Dead fallbacks are gone, and a shared `__MORPH_UNSUPPORTED` sentinel is scanned in IR, generated output, and the conformance sweep. | 1B |
 
 ### 0.2 Check-pass/build-fail behavior
 
