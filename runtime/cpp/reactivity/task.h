@@ -17,6 +17,13 @@ struct Task;
 void process_tasks();
 void schedule_coroutine(Task t) noexcept;
 
+// True when a coroutine is waiting for the next frame.
+bool has_pending_tasks();
+// Seconds until the earliest active timer fires, or -1 when no timer is
+// scheduled. The generated main loop sleeps exactly this long instead of
+// waking every 16 ms to check.
+double next_timer_delay();
+
 // ── next_frame awaiter ──
 // Suspends the current coroutine and resumes it on the next process_tasks() tick.
 struct next_frame {

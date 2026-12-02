@@ -2,6 +2,7 @@
 #ifdef MORPH_FEATURE_MICROTASKS
 #include "microtask.h"
 #endif
+#include "../core/wake.h"
 #include <algorithm>
 #include <vector>
 
@@ -30,9 +31,30 @@ static std::atomic<int> s_next_timer_id{1};
 // ── next_frame awaiter ──
 
 bool next_frame::await_suspend(std::coroutine_handle<> h) noexcept {
-    std::lock_guard<std::mutex> lock(s_mutex);
-    s_pending.push_back(h);
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_pending.push_back(h);
+    }
+    wake_main();
     return true; // always suspend
+}
+
+bool has_pending_tasks() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return !s_pending.empty();
+}
+
+double next_timer_delay() {
+    std::lock_guard<std::mutex> lock(s_timer_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    double best = -1.0;
+    for (const auto& t : s_timers) {
+        if (!t.active) continue;
+        const double d = std::chrono::duration<double>(t.next_fire - now).count();
+        if (d <= 0.0) return 0.0;
+        if (best < 0.0 || d < best) best = d;
+    }
+    return best;
 }
 
 // ── process_tasks ──
@@ -111,28 +133,35 @@ void process_tasks() {
 
 int set_timeout(std::function<void()> fn, int ms) {
     int id = s_next_timer_id++;
-    std::lock_guard<std::mutex> lock(s_timer_mutex);
-    s_timers.push_back(TimerEntry{
-        .id = id,
-        .fn = std::move(fn),
-        .next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms),
-        .interval_ms = 0,
-        .active = true,
-    });
+    {
+        std::lock_guard<std::mutex> lock(s_timer_mutex);
+        s_timers.push_back(TimerEntry{
+            .id = id,
+            .fn = std::move(fn),
+            .next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms),
+            .interval_ms = 0,
+            .active = true,
+        });
+    }
+    // Recompute the main loop's sleep deadline (timer may come from a worker).
+    wake_main();
     return id;
 }
 
 int set_interval(std::function<void()> fn, int ms) {
     int id = s_next_timer_id++;
     auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(s_timer_mutex);
-    s_timers.push_back(TimerEntry{
-        .id = id,
-        .fn = std::move(fn),
-        .next_fire = now + std::chrono::milliseconds(ms),
-        .interval_ms = ms,
-        .active = true,
-    });
+    {
+        std::lock_guard<std::mutex> lock(s_timer_mutex);
+        s_timers.push_back(TimerEntry{
+            .id = id,
+            .fn = std::move(fn),
+            .next_fire = now + std::chrono::milliseconds(ms),
+            .interval_ms = ms,
+            .active = true,
+        });
+    }
+    wake_main();
     return id;
 }
 

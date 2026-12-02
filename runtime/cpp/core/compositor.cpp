@@ -17,6 +17,7 @@ void Compositor::start() {
 
 void Compositor::stop() {
     m_running.store(false);
+    if (m_channel) m_channel->frameCv.notify_all();
     if (m_thread.joinable()) m_thread.join();
 }
 
@@ -26,18 +27,20 @@ double Compositor::getTime() const {
 }
 
 void Compositor::run() {
+    std::unique_lock<std::mutex> lock(m_channel->wakeMutex);
     while (m_running.load()) {
-        // Wait for a pending frame (CPU-only, no GL). Sleep instead of
-        // spinning so idle uses ~0% CPU; interpolation latency stays under
-        // ~1 ms (negligible vs the 16 ms frame period).
-        while (!m_channel->framePending.load(std::memory_order_acquire) && m_running.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        // Park until the main thread commits a frame (or asks us to stop).
+        // A static window therefore costs zero wakeups: no polling, no timer.
+        m_channel->frameCv.wait(lock, [this] {
+            return m_channel->framePending.load(std::memory_order_acquire)
+                || !m_running.load();
+        });
         if (!m_running.load()) break;
 
         // Consume the signal immediately so we don't re-interpolate
         // while the main thread is still rendering this frame.
         m_channel->framePending.store(false, std::memory_order_release);
+        lock.unlock();
 
         auto* frame = m_channel->frontFrame.load(std::memory_order_acquire);
         if (frame) {
@@ -84,7 +87,12 @@ void Compositor::run() {
                 }
             }
 
-            m_channel->frameInterpolated.store(true, std::memory_order_release);
         }
+
+        // Publish completion even for a null front frame: a presenter that
+        // committed before the first flatten must never park forever.
+        m_channel->frameInterpolated.store(true, std::memory_order_release);
+        m_channel->interpolatedCv.notify_one();
+        lock.lock();
     }
 }

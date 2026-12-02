@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <type_traits>
 #include "../types/js_types.h"
+#include "../core/wake.h"
 namespace morph {
 
 // ── Thread-local effect tracking for auto-subscription ──
@@ -231,6 +232,10 @@ private:
 
 // ── Run all pending effects ──
 void run_pending_effects();
+
+// True when an effect is queued (a worker wrote a signal while the main
+// loop was blocked). The generated loop uses this to schedule another turn.
+bool has_pending_effects();
 
 // ── Destroy all effects (cleanup at shutdown) ──
 void destroy_all_effects();

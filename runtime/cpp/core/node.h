@@ -391,6 +391,34 @@ public:
         return true;
     }
 
+    // True while time-driven work needs update() every frame (transitions,
+    // keyframe animations, smooth scrolling). Unlike the dirty flags this
+    // survives a commit: the main loop uses it to decide whether to keep the
+    // 60 Hz cadence or block until an event.
+    bool isAnimating() const
+    {
+        if (m_isTransitioning || m_hasLayoutTransition) return true;
+#ifdef MORPH_FEATURE_SCROLL
+        if (scrollTargetX != scrollX || scrollTargetY != scrollY) return true;
+#endif
+        for (auto* c : children)
+            if (c->isAnimating()) return true;
+        return false;
+    }
+
+    // Shortest delay until this subtree needs update() for sparse time-based
+    // work (a focused input's caret blink). -1 = nothing scheduled.
+    virtual double nextUpdateDelay() const
+    {
+        double best = -1.0;
+        for (auto* c : children)
+        {
+            const double d = c->nextUpdateDelay();
+            if (d >= 0.0 && (best < 0.0 || d < best)) best = d;
+        }
+        return best;
+    }
+
     #ifdef MORPH_FEATURE_DEV
     // Geometry that was current when this node's display list was last
     // recorded. After a layout pass these are compared against the live box:

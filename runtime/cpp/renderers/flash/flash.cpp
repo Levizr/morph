@@ -44,7 +44,7 @@ void flash::flashCommit(MorphWindow& win)
     // Phase 4: Atomic swap — compositor will interpolate, then main thread renders
     channel.frontFrame.store(&frame, std::memory_order_release);
     channel.backIndex.store((backIdx + 1) % 2, std::memory_order_release);
-    channel.framePending.store(true, std::memory_order_release);
+    channel.notifyFramePending();
 
     // This frame has been consumed; only re-render on a new dirty event.
     win.clearPendingRender();

@@ -227,6 +227,12 @@ public:
     void clearPendingRender() { m_pendingRender = false; }
     void notifyPendingRender() { m_pendingRender = true; }
 
+    // True while the tree has time-driven work even if the last commit left
+    // every dirty flag clean (running transitions/animations, smooth scroll).
+    bool isAnimating() const { return m_root && m_root->isAnimating(); }
+    // Seconds until the tree next needs update() for sparse work, or -1.
+    double nextUpdateDelay() const { return m_root ? m_root->nextUpdateDelay() : -1.0; }
+
     // Test hook: when MORPH_SCREENSHOT is set, saves the Nth presented
     // frame (MORPH_SCREENSHOT_FRAMES, default 1) to that path as binary
     // PPM and keeps running. Captures only this window's backbuffer —

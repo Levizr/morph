@@ -1,4 +1,5 @@
 #include "animation_frame.h"
+#include "wake.h"
 #ifdef MORPH_FEATURE_MICROTASKS
 #include "../reactivity/microtask.h"
 #endif
@@ -41,7 +42,20 @@ int request_animation_frame_impl(std::function<void(double)> callback)
 {
     const int handle = s_next_handle++;
     s_requests.push_back(FrameRequest{handle, true, std::move(callback)});
+    wake_main();
     return handle;
+}
+
+bool has_pending_animation_frames()
+{
+    for (const FrameRequest& request : s_requests)
+    {
+        if (request.active)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void cancel_animation_frame(int handle)

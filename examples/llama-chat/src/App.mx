@@ -1,4 +1,4 @@
-import { morphEffect, morphState, useWindow } from 'morph'
+import { morphEffect, morphState } from 'morph'
 
 import { messages, setMessages, reply, setReply, busy, setBusy, status, setStatus } from './ChatStore.mx'
 import { loadModel, startCompletion, stopCompletion, clearHistory } from './native.cpp'
@@ -38,12 +38,6 @@ function clearMessages(): void {
 
 export default function App() {
   const [draft, setDraft] = morphState("")
-  const [showSettings, setShowSettings] = morphState(false);
-
-  const win = useWindow();
-
-  console.log(win, win.title)
-  win.show();
 
   morphEffect(() => { loadModel() }, [])
 
@@ -64,15 +58,11 @@ export default function App() {
 
   function reset(): void {
     clearHistory()
-    clearMessages()
   }
 
   return (
     <body onKeyDown={(e) => handleKey(e)}>
       <div className="app" id="app">
-        <h1>
-          {}
-        </h1>
         <div className="header" id="header">
           <div className="title" id="title">llama-chat</div>
           <div className="status" id="status">{status}</div>

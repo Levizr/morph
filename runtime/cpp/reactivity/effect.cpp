@@ -21,14 +21,27 @@ static std::vector<EffectNode*> s_pending;
 static std::mutex s_pending_mutex;
 
 void SignalBase::notify_all() {
-    // Caller (set()) already holds m_mutex — no deadlock
-    std::lock_guard<std::mutex> lock(s_pending_mutex);
-    for (auto* sub : subscribers_) {
-        if (!sub->pending) {
-            sub->pending = true;
-            s_pending.push_back(sub);
+    bool queued = false;
+    {
+        // Caller (set()) already holds m_mutex — no deadlock
+        std::lock_guard<std::mutex> lock(s_pending_mutex);
+        for (auto* sub : subscribers_) {
+            if (!sub->pending) {
+                sub->pending = true;
+                s_pending.push_back(sub);
+            }
+            queued = true;
         }
     }
+    // A native worker can write a signal while the main loop is blocked in
+    // glfwWaitEvents(). Break that block so the effect runs now instead of
+    // on the next input event.
+    if (queued) wake_main();
+}
+
+bool has_pending_effects() {
+    std::lock_guard<std::mutex> lock(s_pending_mutex);
+    return !s_pending.empty();
 }
 
 EffectNode* create_effect(std::function<void()> fn) {

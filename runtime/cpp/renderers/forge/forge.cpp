@@ -717,7 +717,7 @@ void forgeCommit(MorphWindow& win)
 
     channel.frontFrame.store(&frame, std::memory_order_release);
     channel.backIndex.store((backIdx + 1) % 2, std::memory_order_release);
-    channel.framePending.store(true, std::memory_order_release);
+    channel.notifyFramePending();
 
     state.m_frameId++;
     win.clearPendingRender();
@@ -731,11 +731,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
     }
 
     auto& channel = win.frameChannel();
-    while (!channel.frameInterpolated.load(std::memory_order_acquire))
-    {
-        std::this_thread::yield();
-    }
-    channel.frameInterpolated.store(false, std::memory_order_release);
+    channel.waitForInterpolation();
 
     RenderFrame* frame = channel.frontFrame.load(std::memory_order_acquire);
     if (frame == nullptr)

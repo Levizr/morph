@@ -4,6 +4,7 @@
 #include <string>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
 #include <cmath>
 #include "draw_op.h"
 #include "event.h"
@@ -232,6 +233,31 @@ struct FrameChannel {
     std::atomic<RenderFrame*> frontFrame{nullptr};
     std::atomic<bool> framePending{false};
     std::atomic<bool> frameInterpolated{false};
+
+    // The atomics carry the handshake; the mutex + condvars only park the
+    // compositor and the presenting thread. Without them the compositor had
+    // to poll framePending every millisecond (a permanent ~1.5% CPU wakeup
+    // even for a static window).
+    std::mutex wakeMutex;
+    std::condition_variable frameCv;        // main -> compositor: frame ready
+    std::condition_variable interpolatedCv; // compositor -> main: frame eased
+
+    // Publish a freshly committed frame and wake the compositor.
+    void notifyFramePending()
+    {
+        framePending.store(true, std::memory_order_release);
+        frameCv.notify_one();
+    }
+
+    // Block until the compositor finished easing the published frame, then
+    // consume the flag. Called on the presenting (main) thread.
+    void waitForInterpolation()
+    {
+        std::unique_lock<std::mutex> lock(wakeMutex);
+        interpolatedCv.wait(lock, [this]
+                            { return frameInterpolated.load(std::memory_order_acquire); });
+        frameInterpolated.store(false, std::memory_order_release);
+    }
 };
 
 // ── SPSC event queues (lock-free) ──

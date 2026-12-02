@@ -17,6 +17,9 @@ int request_animation_frame_impl(std::function<void(double)> callback);
 void cancel_animation_frame(int handle);
 void run_animation_frames();
 
+// True when a frame callback is queued (possibly by a worker thread).
+bool has_pending_animation_frames();
+
 namespace animation_frame_detail
 {
 

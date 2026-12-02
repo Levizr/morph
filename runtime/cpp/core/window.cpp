@@ -1684,13 +1684,10 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
 #endif
 #endif
 
-    // Wait for compositor to finish interpolation
-    // (typically already done by the time we get here, but spin if not)
-    while (!m_frameChannel.frameInterpolated.load(std::memory_order_acquire))
-    {
-        std::this_thread::yield();
-    }
-    m_frameChannel.frameInterpolated.store(false, std::memory_order_release);
+    // Wait for the compositor to finish interpolation. The condvar parks the
+    // main thread; the old yield() loop burned CPU whenever the compositor
+    // was a few microseconds behind.
+    m_frameChannel.waitForInterpolation();
 
     auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
     if (!frame)

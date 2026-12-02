@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../types/js_value.h"
+#include "../core/wake.h"
 
 namespace morph
 {
@@ -32,9 +33,19 @@ inline std::mutex& queue_mutex()
 // keeps its value semantics.
 inline JsUndefined queue_microtask(std::function<void()> fn)
 {
-    std::lock_guard<std::mutex> lock(microtask_detail::queue_mutex());
-    microtask_detail::queue().push_back(std::move(fn));
+    {
+        std::lock_guard<std::mutex> lock(microtask_detail::queue_mutex());
+        microtask_detail::queue().push_back(std::move(fn));
+    }
+    wake_main();
     return JsUndefined{};
+}
+
+// True when a microtask is queued (possibly by a worker thread).
+inline bool has_pending_microtasks()
+{
+    std::lock_guard<std::mutex> lock(microtask_detail::queue_mutex());
+    return !microtask_detail::queue().empty();
 }
 
 // Drains until the queue is empty. A microtask that queues another

@@ -9,6 +9,7 @@
 #endif
 #include <unordered_set>
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <cmath>
 
@@ -196,7 +197,11 @@ public:
     size_t caret = 0;            // insertion point (byte offset into value)
     size_t selAnchor = 0;        // selection anchor; range = [min, max] of {anchor, caret}
     float scrollX = 0;           // horizontal follow-scroll
-    double m_caretTimer = 0.0;
+    // Caret blink uses an absolute deadline: the main loop may sleep for the
+    // full blink interval (instead of waking every 16 ms), so a dt-based
+    // accumulator would miss the toggle after a long idle sleep.
+    std::chrono::steady_clock::time_point m_caretNext{};
+    std::chrono::steady_clock::time_point m_lastUpdate{};
     bool m_caretOn = true;
     bool m_dragSelecting = false;
 
@@ -443,14 +448,35 @@ public:
 
     virtual void update(float dt) override {
         MorphNode::update(dt);
-        m_idleSinceEdit += dt;
-        if (!focused) { m_dragSelecting = false; return; }
-        m_caretTimer += dt;
-        if (m_caretTimer >= 0.53) {
-            m_caretTimer -= 0.53;
+        // Wall-clock delta for edit idle/undo grouping. `dt` can be 0 on the
+        // first pump after the main loop blocked for a long time, but the
+        // user's pause still has to count.
+        const auto now = std::chrono::steady_clock::now();
+        if (m_lastUpdate != std::chrono::steady_clock::time_point{}) {
+            m_idleSinceEdit +=
+                std::chrono::duration<float>(now - m_lastUpdate).count();
+        }
+        m_lastUpdate = now;
+        if (!focused) { m_dragSelecting = false; m_caretNext = {}; return; }
+        if (m_caretNext == std::chrono::steady_clock::time_point{}) {
+            m_caretNext = now + std::chrono::milliseconds(530);
+        }
+        while (now >= m_caretNext) {
             m_caretOn = !m_caretOn;
             markDirty(PaintDirty);
+            m_caretNext += std::chrono::milliseconds(530);
         }
+    }
+
+    // The main loop sleeps until this deadline when nothing else is active.
+    double nextUpdateDelay() const override {
+        if (!focused || disabled) return MorphNode::nextUpdateDelay();
+        const auto now = std::chrono::steady_clock::now();
+        if (m_caretNext == std::chrono::steady_clock::time_point{} ||
+            now >= m_caretNext) {
+            return 0.0;
+        }
+        return std::chrono::duration<double>(m_caretNext - now).count();
     }
 
     // ── Cached text layout, shared by every render path ─────────
@@ -992,7 +1018,10 @@ private:
         markDirty(PaintDirty);
     }
 
-    void resetBlink() { m_caretTimer = 0.0; m_caretOn = true; }
+    void resetBlink() {
+        m_caretOn = true;
+        m_caretNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(530);
+    }
 
     void insertText(const std::string& text) {
         // Sanitize first (paste and script paths share the same policy).

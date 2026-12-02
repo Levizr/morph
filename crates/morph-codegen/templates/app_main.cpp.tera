@@ -12,6 +12,7 @@
 #include "core/window_manager.h"
 #include "core/window.h"
 #include "core/renderer.h"
+#include "core/wake.h"
 {% if channels %}#include "reactivity/channel.h"
 {% endif %}#include "style/style.h"
 // Per-project native contract (signal/channel definitions + wrappers for
@@ -107,6 +108,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Native worker threads (streaming tokens, sockets) wake the event loop
+    // with an empty event after queueing a signal/microtask/timer. Before
+    // this point the main thread is in setup and cannot be blocked.
+    morph::set_wake_hook(&glfwPostEmptyEvent);
+
     auto& wm = WindowManager::get();
     auto lastFrameTime = std::chrono::steady_clock::now();
 
@@ -123,17 +129,45 @@ int main(int argc, char** argv) {
     wm.startAllCompositors(true);
 
     while (!wm.allClosed()) {
-        // Block until an input event arrives, or ~16ms elapses so timers,
-        // effects and CSS transitions keep advancing. Sleeping here instead of
-        // spinning on glfwPollEvents() keeps idle CPU usage near 0%.
-        glfwWaitEventsTimeout(0.016);
+        // Block until input arrives or timed work is due. A static window
+        // with no timers/animations/effects waits indefinitely: waking every
+        // 16 ms just to find nothing to draw is a permanent ~0.4% CPU tax.
+        bool frameWork = wm.needsFrame();
+{% if animation_frame %}        frameWork = frameWork || morph::has_pending_animation_frames();
+{% endif %}{% if tasks %}        frameWork = frameWork || morph::has_pending_tasks();
+{% endif %}{% if reactive %}        frameWork = frameWork || morph::has_pending_effects();
+{% endif %}{% if microtasks %}        frameWork = frameWork || morph::has_pending_microtasks();
+{% endif %}        double wait = frameWork ? 0.016 : -1.0;
+{% if tasks %}        // Sleep exactly until the next timer instead of polling it at 60 Hz.
+        const double timerDelay = morph::next_timer_delay();
+        if (timerDelay >= 0.0 && (wait < 0.0 || timerDelay < wait)) {
+            wait = timerDelay;
+        }
+{% endif %}        if (!frameWork) {
+            // Sparse UI work such as a focused input's caret blink.
+            const double idleDelay = wm.nextUpdateDelay();
+            if (idleDelay >= 0.0 && (wait < 0.0 || idleDelay < wait)) {
+                wait = idleDelay;
+            }
+        }
+
+        if (wait < 0.0) {
+            glfwWaitEvents();
+        } else {
+            glfwWaitEventsTimeout(wait);
+        }
 {% if animation_frame %}        morph::run_animation_frames();
 {% endif %}{% if tasks %}        morph::process_tasks();
 {% endif %}{% if reactive %}        morph::run_pending_effects();
 {% endif %}{% if microtasks %}        morph::run_microtasks();
 {% endif %}
         auto now = std::chrono::steady_clock::now();
-        float dt = std::chrono::duration<float>(now - lastFrameTime).count();
+        // A wake from an idle sleep starts a new frame: pass dt = 0 so a
+        // transition/animation created by that wake (timer callback, worker
+        // token) begins at t=0 instead of jumping by the idle duration.
+        float dt = frameWork
+            ? std::chrono::duration<float>(now - lastFrameTime).count()
+            : 0.0f;
         lastFrameTime = now;
         if (dt > 0.1f) dt = 0.1f;
 
@@ -143,6 +177,9 @@ int main(int argc, char** argv) {
         wm.sweepClosed();
     }
 
+    // Workers may still write signals during teardown; never call into a
+    // terminated GLFW.
+    morph::set_wake_hook(nullptr);
 {% if reactive %}    morph::destroy_all_effects();
 {% endif %}    wm.stopAllCompositors();
     // glfwTerminate() runs inside ~WindowManager after every window is

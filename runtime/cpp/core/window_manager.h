@@ -756,6 +756,39 @@ public:
         (void)routeId;
     }
 
+    // True while any visible window has a dirty tree or time-driven work.
+    // The generated main loop uses this to choose between the 16 ms frame
+    // cadence and blocking indefinitely on input.
+    bool needsFrame() const
+    {
+        for (const auto& [wid, w] : m_windows)
+        {
+            (void)wid;
+            if (!w->isVisible())
+                continue;
+            if (w->hasPendingRender() || w->isAnimating())
+                return true;
+        }
+        return false;
+    }
+
+    // Shortest sparse-update delay across visible windows (focused caret
+    // blink), or -1 when nothing is scheduled.
+    double nextUpdateDelay() const
+    {
+        double best = -1.0;
+        for (const auto& [wid, w] : m_windows)
+        {
+            (void)wid;
+            if (!w->isVisible())
+                continue;
+            const double d = w->nextUpdateDelay();
+            if (d >= 0.0 && (best < 0.0 || d < best))
+                best = d;
+        }
+        return best;
+    }
+
     // Pump every visible window: advance animations, render when dirty.
     // The generated main loop calls this instead of touching a static
     // window list, so dynamically created windows render too.
