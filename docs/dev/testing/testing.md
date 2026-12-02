@@ -49,7 +49,7 @@ Full-app smoke projects (`.mx` apps with configs), each a visual/contract test f
 |---|---|---|
 | `app/` | `component-test`, `native-interop`, `window-test`, `route-test` | The app spine: reusable components with cross-file shared store + events, bidirectional C++/JSX (`native` config block, `MID_*` constants, cross-thread state), window management + navigation, file-based routing |
 | `render/` | `culltest`, `opacity-test`, `transform-test`, `zindex-test`, `test-hover` | Paint order and visual-property contracts: viewport culling stress (870+ nodes, flash renderer), opacity, `transform`, CSS 2.1 `z-index` stacking, `:hover`/`:active` with transitions |
-| `layout/` | `flex-test`, `ui-test` | The historically mis-laid-out flex cases (reverse/wrap-reverse/flex-basis/align-self) and a full landing-page UI breadth check |
+| `layout/` | `flex-test`, `grid-test`, `box-model`, `conditional-flex`, `ui-test` | Flex geometry (reverse/wrap-reverse/flex-basis/align-self), grid tracks/areas/gaps, margin collapse + formatting contexts + content-box clamps against Chrome, hidden conditional branches in flow/flex, and a full landing-page UI breadth check |
 | `reactivity/` | `list-test` | Keyed reconciliation + effects |
 | `widgets/` | `input-test`, `event-test` | `<input>` behavior (caret, focus, selection, validation, password) and the DOM event surface (click/dblclick/wheel/key/modifier + relatedTarget) |
 | `animation/` | `animation-test`, `animation-test-2.0` | Keyframes, multi-animation, iteration counts, fill modes, hover swaps |

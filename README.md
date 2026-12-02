@@ -166,6 +166,7 @@ Check out the included examples under `examples/`:
 | **login** | Forms, input handling, screen transitions |
 | **dynamic** | Dynamic classes, template literals, Tailwind integration |
 | **dynamic-styles** | Reactive inline styles and class bindings |
+| **bench** | Startup benchmark: first-frame `BENCH_OUT` signal and a click counter |
 
 ```bash
 cd examples/calculator

@@ -1,0 +1,159 @@
+body {
+  margin: 0;
+  padding: 8px;
+  background-color: #ffffff;
+  font-family: "DejaVu Sans", sans-serif;
+  line-height: 1.4;
+}
+
+.scene {
+  margin-bottom: 16px;
+}
+
+.neg-scene {
+  width: 300px;
+  background-color: #111111;
+  overflow: hidden;
+}
+.neg-a {
+  width: 120px;
+  height: 20px;
+  background-color: #e11d48;
+  margin-bottom: -10px;
+}
+.neg-b {
+  width: 120px;
+  height: 20px;
+  background-color: #22c55e;
+  margin-top: 20px;
+}
+.neg-c {
+  width: 120px;
+  height: 20px;
+  background-color: #3b82f6;
+  margin-bottom: -10px;
+}
+.neg-d {
+  width: 120px;
+  height: 20px;
+  background-color: #eab308;
+  margin-top: -20px;
+}
+
+.bfc-scene {
+  width: 240px;
+  background-color: #444444;
+  overflow: hidden;
+}
+.bfc-child {
+  height: 30px;
+  margin-top: 20px;
+  background-color: #06b6d4;
+}
+
+.flex-bottom,
+.flex-center,
+.flex-right {
+  display: flex;
+  width: 300px;
+  height: 48px;
+  background-color: #222222;
+}
+.flex-bottom-item {
+  width: 40px;
+  height: 16px;
+  background-color: #e11d48;
+  margin-top: auto;
+}
+.flex-center-item {
+  width: 40px;
+  height: 16px;
+  background-color: #22c55e;
+  margin-top: auto;
+  margin-bottom: auto;
+}
+.flex-right {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.flex-right-item {
+  width: 40px;
+  height: 16px;
+  background-color: #3b82f6;
+  margin-left: auto;
+}
+
+.cb-scene {
+  width: 400px;
+  background-color: #333333;
+  overflow: hidden;
+}
+.cb-min {
+  box-sizing: content-box;
+  width: 0;
+  min-width: 100px;
+  height: 20px;
+  padding: 20px;
+  background-color: #e11d48;
+  margin-bottom: 12px;
+}
+.cb-max {
+  box-sizing: content-box;
+  width: 300px;
+  max-width: 100px;
+  height: 20px;
+  padding: 20px;
+  background-color: #22c55e;
+  margin-bottom: 12px;
+}
+.cb-maxh {
+  box-sizing: content-box;
+  width: 100px;
+  height: 300px;
+  max-height: 44px;
+  padding: 20px;
+  background-color: #3b82f6;
+}
+
+.inline-scene {
+  padding: 20px 0;
+  background-color: #333333;
+  font-size: 16px;
+}
+.inline-pad {
+  padding: 16px 0;
+  background-color: #e11d48;
+  color: #e11d48;
+}
+
+.auto-scene {
+  width: 400px;
+  background-color: #333333;
+  overflow: hidden;
+}
+.auto-box {
+  width: 100px;
+  height: 24px;
+  margin: auto;
+  margin-left: 10px;
+  background-color: #e11d48;
+}
+
+.pad-scene {
+  width: 400px;
+  background-color: #333333;
+  overflow: hidden;
+}
+.pad-bad {
+  width: 100px;
+  height: 20px;
+  padding: 10px -20px;
+  background-color: #e11d48;
+  margin-bottom: 12px;
+}
+.pad-good {
+  width: 100px;
+  height: 20px;
+  padding: 10px;
+  background-color: #22c55e;
+}

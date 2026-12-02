@@ -21,7 +21,7 @@
 
 | Function group | Job |
 |---|---|
-| `set_style` | The big one: every `IRStyle` field → setter calls (plus `emit_hover_style`, `emit_active_style`, `conditional_flex_passthrough`) |
+| `set_style` | The big one: every `IRStyle` field → setter calls (plus `emit_hover_style`, `emit_active_style`, `conditional_flex_passthrough`, `conditional_wrapper_display`) |
 | `emit_conditional`, `emit_list` | Branch and keyed-list emission (`list_key_uses_actual_callback_params`, member access normalized to subscripts) |
 | `emit_transition`, `anim_easing` / `anim_direction` / `anim_fill` / `anim_iterations`, `emit_animations`, `emit_hover_animations`, `keyframe_registration_code`, `keyframe_style_value` | Transition + `@keyframes` wiring |
 | `emit_reactive_effects` | Reactive text/class/style/attr effects with state substitution that skips string literals (and never double-qualifies overlapping keys) |

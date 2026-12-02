@@ -25,9 +25,9 @@ All three proposals in this record have landed. The notes below are retained as 
 
 **Shipped** behind `MORPH_FEATURE_MARGIN_COLLAPSE` in `runtime/cpp/core/node/layout.cpp` (CSS 2.1 §8.3.1):
 
-- Adjacent vertical margins collapse to the larger of the two
-- Parent–child collapse-through via `m_computedMargin`
-- Collapsing suppressed by padding/border, inline content before/after, and flex containers
+- Adjacent vertical margins collapse per CSS 2.1: the largest positive plus the smallest negative
+- Parent–child collapse-through via `m_computedMargin`, including negative margins
+- Collapsing suppressed by padding/border, inline content before/after, and formatting-context roots (flex, grid, inline-block, out-of-flow, and `overflow != visible`)
 - Provisional-then-final child layout keeps the first pass correct
 
 ## Current state

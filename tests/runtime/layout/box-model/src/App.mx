@@ -1,0 +1,49 @@
+import "./style.css"
+
+export const windowConfig = { title: "Box Model", width: 640, height: 800 }
+
+export default function App() {
+  return (
+    <body>
+      <div className="neg-scene scene" id="neg-scene">
+        <div className="neg-a" id="neg-a"></div>
+        <div className="neg-b" id="neg-b"></div>
+        <div className="neg-c" id="neg-c"></div>
+        <div className="neg-d" id="neg-d"></div>
+      </div>
+
+      <div className="bfc-scene scene" id="bfc-scene">
+        <div className="bfc-child" id="bfc-child"></div>
+      </div>
+
+      <div className="flex-bottom scene" id="flex-bottom">
+        <div className="flex-bottom-item" id="flex-bottom-item"></div>
+      </div>
+      <div className="flex-center scene" id="flex-center">
+        <div className="flex-center-item" id="flex-center-item"></div>
+      </div>
+      <div className="flex-right scene" id="flex-right">
+        <div className="flex-right-item" id="flex-right-item"></div>
+      </div>
+
+      <div className="cb-scene scene" id="cb-scene">
+        <div className="cb-min" id="cb-min"></div>
+        <div className="cb-max" id="cb-max"></div>
+        <div className="cb-maxh" id="cb-maxh"></div>
+      </div>
+
+      <div className="inline-scene scene" id="inline-scene">
+        <span className="inline-pad" id="inline-pad">AA</span>
+      </div>
+
+      <div className="auto-scene scene" id="auto-scene">
+        <div className="auto-box" id="auto-box"></div>
+      </div>
+
+      <div className="pad-scene scene" id="pad-scene">
+        <div className="pad-bad" id="pad-bad"></div>
+        <div className="pad-good" id="pad-good"></div>
+      </div>
+    </body>
+  )
+}

@@ -238,87 +238,100 @@ impl FeatureSet {
     /// Over-approx is safe: an unused rule only keeps a small behavior linked.
     pub fn scan_css_map(&mut self, props: &HashMap<String, String>) {
         for (prop, val) in props {
-            for f in Self::reactive_feature(prop) {
-                self.features.insert(f.into());
-            }
-            if prop.contains("color") {
-                self.features.insert("reactive_color".into());
-            }
-            // Static rules carry their value: only real gradients need it.
-            if (prop == "background" || prop == "background-image") && val.contains("gradient(") {
-                self.features.insert("gradient".into());
-            }
-            if prop == "border-image" && val.contains("gradient(") {
-                self.features.insert("gradient".into());
-            }
-            // Any real shadow list needs the shadow pipeline; `none`
-            // clears without emitting anything.
-            if prop == "box-shadow" && !val.trim().eq_ignore_ascii_case("none") {
-                self.features.insert("shadow".into());
-            }
-            if prop.starts_with("outline") {
-                self.features.insert("outline".into());
-                // Outline geometry reuses the border-box/paint path.
-                self.features.insert("border".into());
-            }
-            if prop == "text-shadow" && !val.trim().eq_ignore_ascii_case("none") {
-                self.features.insert("textshadow".into());
-            }
-            if prop == "display" && val.trim() == "none" {
-                self.features.insert("display_none".into());
-            }
-            match prop.as_str() {
-                "flex" | "flex-grow" | "flex-shrink" | "flex-basis" => {
-                    self.features.insert("flex".into());
-                }
-                "border"
-                | "border-top"
-                | "border-right"
-                | "border-bottom"
-                | "border-left"
-                | "border-top-width"
-                | "border-right-width"
-                | "border-bottom-width"
-                | "border-left-width"
-                | "border-top-color"
-                | "border-right-color"
-                | "border-bottom-color"
-                | "border-left-color"
-                | "border-top-style"
-                | "border-right-style"
-                | "border-bottom-style"
-                | "border-left-style"
-                | "border-image"
-                | "border-image-slice" => {
-                    self.features.insert("border".into());
-                }
-                "grid-template-columns"
-                | "grid-template-rows"
-                | "grid-auto-columns"
-                | "grid-auto-rows"
-                | "grid-auto-flow"
-                | "grid-template-areas"
-                | "grid-area"
-                | "grid-column"
-                | "grid-column-start"
-                | "grid-column-end"
-                | "grid-row"
-                | "grid-row-start"
-                | "grid-row-end"
-                | "align-content"
-                | "justify-items"
-                | "justify-self"
-                | "row-gap"
-                | "column-gap" => {
-                    self.features.insert("grid".into());
-                }
-                "overflow-x" | "overflow-y" => {
-                    self.features.insert("scroll".into());
-                }
-                _ => {}
-            }
+            self.scan_css_prop(prop, val);
         }
         self.derive_features();
+    }
+
+    /// Same scan for stylesheet rules, whose declarations are an ordered
+    /// slice (later declarations win).
+    pub fn scan_css_pairs(&mut self, props: &[(String, String)]) {
+        for (prop, val) in props {
+            self.scan_css_prop(prop, val);
+        }
+        self.derive_features();
+    }
+
+    fn scan_css_prop(&mut self, prop: &String, val: &String) {
+        for f in Self::reactive_feature(prop) {
+            self.features.insert(f.into());
+        }
+        if prop.contains("color") {
+            self.features.insert("reactive_color".into());
+        }
+        // Static rules carry their value: only real gradients need it.
+        if (prop == "background" || prop == "background-image") && val.contains("gradient(") {
+            self.features.insert("gradient".into());
+        }
+        if prop == "border-image" && val.contains("gradient(") {
+            self.features.insert("gradient".into());
+        }
+        // Any real shadow list needs the shadow pipeline; `none`
+        // clears without emitting anything.
+        if prop == "box-shadow" && !val.trim().eq_ignore_ascii_case("none") {
+            self.features.insert("shadow".into());
+        }
+        if prop.starts_with("outline") {
+            self.features.insert("outline".into());
+            // Outline geometry reuses the border-box/paint path.
+            self.features.insert("border".into());
+        }
+        if prop == "text-shadow" && !val.trim().eq_ignore_ascii_case("none") {
+            self.features.insert("textshadow".into());
+        }
+        if prop == "display" && val.trim() == "none" {
+            self.features.insert("display_none".into());
+        }
+        match prop.as_str() {
+            "flex" | "flex-grow" | "flex-shrink" | "flex-basis" => {
+                self.features.insert("flex".into());
+            }
+            "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-top-width"
+            | "border-right-width"
+            | "border-bottom-width"
+            | "border-left-width"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "border-top-style"
+            | "border-right-style"
+            | "border-bottom-style"
+            | "border-left-style"
+            | "border-image"
+            | "border-image-slice" => {
+                self.features.insert("border".into());
+            }
+            "grid-template-columns"
+            | "grid-template-rows"
+            | "grid-auto-columns"
+            | "grid-auto-rows"
+            | "grid-auto-flow"
+            | "grid-template-areas"
+            | "grid-area"
+            | "grid-column"
+            | "grid-column-start"
+            | "grid-column-end"
+            | "grid-row"
+            | "grid-row-start"
+            | "grid-row-end"
+            | "align-content"
+            | "justify-items"
+            | "justify-self"
+            | "row-gap"
+            | "column-gap" => {
+                self.features.insert("grid".into());
+            }
+            "overflow-x" | "overflow-y" => {
+                self.features.insert("scroll".into());
+            }
+            _ => {}
+        }
     }
 
     pub fn scan<'a>(&mut self, windows: impl IntoIterator<Item = &'a IRWindow>) {
@@ -771,6 +784,9 @@ impl FeatureSet {
         if self.features.contains("input") {
             d.push("MORPH_FEATURE_INPUT".into());
         }
+        if self.features.contains("event") {
+            d.push("MORPH_FEATURE_EVENT".into());
+        }
         if self.features.contains("dirty_rendering") || self.features.contains("scroll") {
             d.push("MORPH_FEATURE_DIRTY_RENDERING".into());
         }
@@ -1021,6 +1037,27 @@ mod tests {
                 "{target:?} should enable ownership"
             );
         }
+    }
+
+    #[test]
+    fn keyboard_handler_enables_event_define() {
+        // Key callbacks are registered under MORPH_FEATURE_EVENT. Keyboard
+        // handlers must not depend on an <input> being present.
+        use morph_ir::IREvent;
+        let mut win = text_window("plain", "__text__");
+        win.nodes[0].events.push(IREvent {
+            trigger: "keydown".to_string(),
+            action: "call".to_string(),
+            target: "keyDown(e)".to_string(),
+            shadowed: vec![],
+            ..Default::default()
+        });
+        let mut fs = FeatureSet::new();
+        fs.scan(std::slice::from_ref(&win));
+        assert!(
+            fs.required_defines().contains(&"MORPH_FEATURE_EVENT".to_string()),
+            "keyboard handlers should enable the event feature"
+        );
     }
 
     #[test]

@@ -1,0 +1,95 @@
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #11151c;
+  color: #e8edf5;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #171d27;
+  border-bottom: 1px solid #2a3342;
+}
+
+.title { font-size: 18px; font-weight: 700; }
+.status { flex: 1; font-size: 13px; color: #8fa0b8; }
+
+.ghost {
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: #252e3b;
+  color: #c8d3e4;
+}
+
+.settings {
+  position: absolute;
+  top: 50px;
+}
+
+.transcript {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  overflow-y: auto;
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 78%;
+}
+
+.msg.user { align-self: flex-end; align-items: flex-end; }
+.msg.bot { align-self: flex-start; }
+
+.role { font-size: 11px; color: #8fa0b8; }
+
+.bubble {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #222b38;
+  font-size: 14px;
+}
+
+.msg.user .bubble { background: #3657d6; color: #ffffff; }
+
+.typing, .empty { font-size: 13px; color: #8fa0b8; }
+
+.composer {
+  display: flex;
+  gap: 10px;
+  padding: 14px 18px;
+  background: #171d27;
+  border-top: 1px solid #2a3342;
+}
+
+.prompt {
+  flex: 1;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #0e131a;
+  color: #e8edf5;
+  border: 1px solid #2a3342;
+}
+
+.action {
+  padding: 10px 18px;
+  border-radius: 8px;
+  background: #6d7cff;
+  color: #ffffff;
+}
+
+.action.stop { background: #d2574a; }

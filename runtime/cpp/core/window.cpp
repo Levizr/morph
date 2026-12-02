@@ -25,10 +25,14 @@
 // Supports both X11 and Wayland backends.
 #if defined(__linux__) && !defined(__ANDROID__)
 #define GLFW_EXPOSE_NATIVE_X11
+#ifndef MORPH_GLFW_X11_ONLY
 #define GLFW_EXPOSE_NATIVE_WAYLAND
+#endif
 #include <GLFW/glfw3native.h>
 #include <X11/Xlib.h>
+#ifndef MORPH_GLFW_X11_ONLY
 #include <wayland-client.h>
+#endif
 #endif
 #include <algorithm>
 #include <cstdio>
@@ -72,6 +76,7 @@ static void grabPointerForDrag(GLFWwindow* win)
     {
         return;
     }
+#ifndef MORPH_GLFW_X11_ONLY
     // Try Wayland first (preferred on Wayland sessions)
     struct wl_display* wl_dpy = glfwGetWaylandDisplay();
     struct wl_surface* wl_surf = glfwGetWaylandWindow(win);
@@ -82,6 +87,7 @@ static void grabPointerForDrag(GLFWwindow* win)
         // TODO: Implement proper Wayland pointer confinement via zwp_pointer_constraints_v1
         return;
     }
+#endif
     // Fallback to X11
     Display* dpy = glfwGetX11Display();
     ::Window xw = glfwGetX11Window(win);
@@ -108,6 +114,7 @@ static void ungrabPointerForDrag()
     {
         return;
     }
+#ifndef MORPH_GLFW_X11_ONLY
     // Try Wayland first
     struct wl_display* wl_dpy = glfwGetWaylandDisplay();
     if (wl_dpy)
@@ -116,6 +123,7 @@ static void ungrabPointerForDrag()
         s_pointerGrabActive = false;
         return;
     }
+#endif
     // Fallback to X11
     Display* dpy = glfwGetX11Display();
     if (dpy)
@@ -782,8 +790,10 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
         // them (TEXT_INPUT for fields, CLICK for any onClick/link, HOVER
         // for hover styles/cursor shapes, SCROLL for scrollables).
         glfwSetMouseButtonCallback(m_handle, mouseButtonCb);
-#ifdef MORPH_FEATURE_INPUT
+#if defined(MORPH_FEATURE_INPUT) || defined(MORPH_FEATURE_EVENT)
         glfwSetKeyCallback(m_handle, KeyCb);
+#endif
+#ifdef MORPH_FEATURE_INPUT
         glfwSetCharCallback(m_handle, CharCb);
 #endif
 #ifdef MORPH_FEATURE_HOVER

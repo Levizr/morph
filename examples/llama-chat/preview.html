@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>llama-chat — static UI preview</title>
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  background: #11151c;
+  color: #e8edf5;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #171d27;
+  border-bottom: 1px solid #2a3342;
+}
+
+.title { font-size: 18px; font-weight: 700; }
+.status { flex: 1; font-size: 13px; color: #8fa0b8; }
+
+.ghost {
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: #252e3b;
+  color: #c8d3e4;
+}
+
+.ghost.btn > div {
+  margin:  2px;
+  width: 5px;
+  height: 5px;
+  border: 1px solid white;
+  border-radius: 100%;
+}
+
+.transcript {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  overflow-y: auto;
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 78%;
+}
+
+.msg.user { align-self: flex-end; align-items: flex-end; }
+.msg.bot { align-self: flex-start; }
+
+.role { font-size: 11px; color: #8fa0b8; }
+
+.bubble {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #222b38;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.msg.user .bubble { background: #3657d6; color: #ffffff; }
+
+.typing, .empty { font-size: 13px; color: #8fa0b8; }
+
+.composer {
+  display: flex;
+  gap: 10px;
+  padding: 14px 18px;
+  background: #171d27;
+  border-top: 1px solid #2a3342;
+}
+
+.prompt {
+  flex: 1;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #0e131a;
+  color: #e8edf5;
+  border: 1px solid #2a3342;
+}
+
+.action {
+  padding: 10px 18px;
+  border-radius: 8px;
+  background: #6d7cff;
+  color: #ffffff;
+}
+
+.action.stop { background: #d2574a; }
+
+button { font: inherit; cursor: pointer; }
+input { font: inherit; }
+</style>
+</head>
+<body>
+  <div class="app">
+    <div class="header">
+      <div class="title">llama-chat</div>
+      <div class="status">Ready — Qwen2.5 0.5B on CPU</div>
+      <button class="ghost">Clear</button>
+       <button class="ghost btn">
+        <div></div>
+        <div></div>
+        <div></div>
+       </button>
+    </div>
+
+    <div class="transcript">
+      <div class="msg user">
+        <div class="role">You</div>
+        <div class="bubble">What is Morph?</div>
+      </div>
+      <div class="msg bot">
+        <div class="role">Assistant</div>
+        <div class="bubble">Morph compiles JSX, CSS, and TypeScript into a native OpenGL binary. No browser, Electron, or WebView is involved.</div>
+      </div>
+      <div class="msg user">
+        <div class="role">You</div>
+        <div class="bubble">Can it call C++?</div>
+      </div>
+      <div class="msg bot">
+        <div class="role">Assistant</div>
+        <div class="bubble">Yes. Import a .cpp file and call its functions directly. Native code can also stream state back into the UI from a worker thread.</div>
+      </div>
+      <div class="msg bot">
+        <div class="role">Assistant</div>
+        <div class="bubble">A local llama.cpp model works the same way — tokens arrive as they are generated<span style="color:#8fa0b8">▍</span></div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <input class="prompt" placeholder="Ask something…">
+      <button class="action stop">Stop</button>
+    </div>
+  </div>
+</body>
+</html>

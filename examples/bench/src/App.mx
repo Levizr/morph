@@ -1,0 +1,28 @@
+import { morphState } from 'morph'
+import { signalReady } from './ready.cpp'
+
+import "style.css"
+
+export const windowConfig = { title: "Bench app", width: 800, height: 600 }
+
+// The second frame callback runs after the first frame has been presented,
+// matching the double requestAnimationFrame in the benchmark reference app.
+requestAnimationFrame(() => {
+  requestAnimationFrame(() => {
+    signalReady()
+  })
+})
+
+export default function App() {
+  const [count, setCount] = morphState(0)
+
+  return (
+    <body>
+      <div className="page">
+        <h1>Bench app</h1>
+        <p>Clicks: <span id="count">{count}</span></p>
+        <button id="add" onClick={() => setCount(count + 1)}>Add one</button>
+      </div>
+    </body>
+  )
+}

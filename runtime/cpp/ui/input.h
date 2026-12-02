@@ -367,7 +367,10 @@ public:
         if (keyIs(k, "up"))    { moveHomeEnd(0, shift); return true; }
         if (keyIs(k, "down"))  { moveHomeEnd(1, shift); return true; }
         if (keyIs(k, "enter") || keyIs(k, "kp_enter") || keyIs(k, "return")) {
-            return true;   // single-line: consume, no newline
+            // Single-line inputs never insert a newline (onTextChar rejects
+            // control characters), but the keydown must still reach app-level
+            // onKeyDown handlers so forms can submit on Enter.
+            return false;
         }
         if (ctrl && !k.empty()) {
             if (keyIs(k, "a")) {

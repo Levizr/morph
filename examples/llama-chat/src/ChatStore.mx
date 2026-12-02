@@ -1,0 +1,6 @@
+import { morphShared } from 'morph'
+
+export const [messages, setMessages] = morphShared<string[]>([])
+export const [reply, setReply] = morphShared("")
+export const [busy, setBusy] = morphShared(false)
+export const [status, setStatus] = morphShared("Starting…")

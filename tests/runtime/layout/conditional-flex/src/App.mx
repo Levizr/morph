@@ -1,0 +1,31 @@
+import "./style.css"
+import { morphState } from "morph"
+
+export const windowConfig = { title: "Conditional Flex", width: 640, height: 300 }
+
+export default function App() {
+  const [showMiddle, setShowMiddle] = morphState(true)
+
+  return (
+    <body>
+      <div className="row" id="gap-row">
+        <button className="sized" id="gap-one">One</button>
+        {showMiddle && <button className="sized" id="gap-two">Two</button>}
+        <button className="sized" id="gap-three">Three</button>
+      </div>
+      <div className="plain" id="plain-row">
+        <button className="sized" id="plain-one">One</button>
+        {showMiddle && <button className="sized" id="plain-two">Two</button>}
+        <button className="sized" id="plain-three">Three</button>
+      </div>
+      <div className="row" id="grow-row">
+        <button className="grow" id="grow-one">One</button>
+        {showMiddle && <button className="grow" id="grow-two">Two</button>}
+        <button className="grow" id="grow-three">Three</button>
+      </div>
+      <button id="toggle" onClick={() => setShowMiddle(!showMiddle)}>
+        toggle middle
+      </button>
+    </body>
+  )
+}

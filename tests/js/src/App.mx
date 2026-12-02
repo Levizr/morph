@@ -1,0 +1,13 @@
+import { morphState } from 'morph'
+
+export default function App() {
+  let [a, setA] = morphState(1);
+
+  return (
+    <div>
+      
+      {a}
+      <button onClick={()=>{ setA(a + 1) }}>+ 1</button>
+    </div>
+  );
+}

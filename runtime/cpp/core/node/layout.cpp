@@ -39,6 +39,30 @@ static float vBonus(const MorphNode* n, float pctBase, Renderer* r) {
 #endif
 }
 
+static float collapseMargins(float a, float b)
+{
+    return fmaxf(0.0f, fmaxf(a, b)) + fminf(0.0f, fminf(a, b));
+}
+
+static bool establishesBfc(const MorphNode* n)
+{
+    if (n->style.display == CSS::Display::Flex || n->style.display == CSS::Display::Grid
+        || n->style.display == CSS::Display::InlineBlock)
+        return true;
+#ifdef MORPH_FEATURE_POSITION
+    if (n->style.position == CSS::Position::Absolute || n->style.position == CSS::Position::Fixed)
+        return true;
+#endif
+    // `overflow: clip` clips paint but does not create a formatting
+    // context; only scroll containers (hidden/scroll/auto) contain a
+    // child's collapsing margins.
+    auto isScrollContainer = [](CSS::Overflow o) {
+        return o == CSS::Overflow::Hidden || o == CSS::Overflow::Scroll
+               || o == CSS::Overflow::Auto;
+    };
+    return isScrollContainer(n->style.overflowX) || isScrollContainer(n->style.overflowY);
+}
+
 #ifdef MORPH_FEATURE_INLINE
 // Translate every descendant by (dx, dy) so the subtree keeps the relative
 // layout its own passes computed (inline runs stay side-by-side, blocks
@@ -445,6 +469,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     float bwB = 0.0f;
     float bwL = 0.0f;
 #endif
+    // A border box can never be smaller than its own padding + border:
+    // the content box floors at zero (Chrome uses the padding+border sum
+    // for border-box widths below that, and auto widths subtract padding).
+    float minBoxW = pl + pr + bwL + bwR;
+    float minBoxH = pt + pb + bwT + bwB;
+    bool inlineBox = style.display == CSS::Display::Inline;
 
 #ifdef MORPH_FEATURE_POSITION
     bool isAbs = (style.position == CSS::Position::Absolute
@@ -515,6 +545,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             w = (sw > 0.0f && sw < avail) ? sw : avail;
             if (w < 0.0f) w = 0.0f;
         }
+        if (w < minBoxW) w = minBoxW;
 
         // Height: same rules vertically (auto height grows from in-flow
         // children through the shared auto-height path below).
@@ -525,6 +556,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
         else
             h = 0.0f;
         if (h < 0.0f) h = 0.0f;
+        if (h < minBoxH) h = minBoxH;
 
         // Margins: auto absorbs leftover space (centering) only when the
         // offsets and size are all set; otherwise auto margins are 0.
@@ -623,6 +655,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
         w = parentW - mlForWidth - mrForWidth;
     }
     if (w < 0.0f) w = 0.0f;
+    if (!inlineBox && w < minBoxW) w = minBoxW;
 
     float availH = parentW - w;
     if (autoL && autoR) {
@@ -634,10 +667,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     }
     if (autoT) mt = 0.0f;
     if (autoB) mb = 0.0f;
+#ifdef MORPH_FEATURE_DEV
     if (getenv("MORPH_LAYOUT_DEBUG") && (mt != 0.0f || mb != 0.0f)) {
         printf("[layout()] type=%s px=%.2f py=%.2f mt=%.2f mb=%.2f -> y=%.2f\n",
                ::toString(type), px, py, mt, mb, py + mt);
     }
+#endif
     m_computedMargin[3] = ml; m_computedMargin[1] = mr;
     m_computedMargin[0] = mt; m_computedMargin[2] = mb;
 
@@ -665,6 +700,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     } else {
         h = 0.0f;
     }
+    if (!inlineBox && style.explicitHeight.isSet() && h < minBoxH) h = minBoxH;
 
     // The window root is the viewport, not a regular auto-height block.
     // Percentage-height children (a common `body > .app { height: 100% }`
@@ -707,26 +743,42 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #ifdef MORPH_FEATURE_MIN_MAX
     // `%` clamps resolve against the containing block (width for widths,
     // height for heights when definite); other units via the environment.
-    if (style.minWidth.isSet()) {
-        float v = resolveUnits(style.minWidth, env);
-        if (v > 0.0f && w < v) w = v;
+    // min/max constrain the content box, so a content-box element carries
+    // its padding/border allowance into the border-box clamp.
+    float minMaxWAllow = 0.0f, minMaxHAllow = 0.0f;
+#ifdef MORPH_FEATURE_BORDER_BOX
+    if (style.boxSizing != CSS::BoxSizing::BorderBox)
+#endif
+    {
+        minMaxWAllow = pl + pr + bwL + bwR;
+        minMaxHAllow = pt + pb + bwT + bwB;
     }
     if (style.maxWidth.isSet()) {
-        float v = resolveUnits(style.maxWidth, env);
-        if (v > 0.0f && w > v) w = v;
+        float v = resolveUnits(style.maxWidth, env) + minMaxWAllow;
+        if (v < 0.0f) v = 0.0f;
+        if (w > v) w = v;
+    }
+    // min wins over max when they conflict (CSS 2.1 §10.4): clamp down
+    // first, then up.
+    if (style.minWidth.isSet()) {
+        float v = resolveUnits(style.minWidth, env) + minMaxWAllow;
+        if (v > 0.0f && w < v) w = v;
+    }
+    if (!inlineBox && w < minBoxW) w = minBoxW;
+    if (style.maxHeight.isSet() && (!style.maxHeight.isPercent() || parentH > 0.0f)) {
+        UnitEnv hEnv = env;
+        hEnv.pctBase = parentH;
+        float v = resolveUnits(style.maxHeight, hEnv) + minMaxHAllow;
+        if (v < 0.0f) v = 0.0f;
+        if (h > v) h = v;
     }
     if (style.minHeight.isSet() && (!style.minHeight.isPercent() || parentH > 0.0f)) {
         UnitEnv hEnv = env;
         hEnv.pctBase = parentH;
-        float v = resolveUnits(style.minHeight, hEnv);
+        float v = resolveUnits(style.minHeight, hEnv) + minMaxHAllow;
         if (v > 0.0f && h < v) h = v;
     }
-    if (style.maxHeight.isSet() && (!style.maxHeight.isPercent() || parentH > 0.0f)) {
-        UnitEnv hEnv = env;
-        hEnv.pctBase = parentH;
-        float v = resolveUnits(style.maxHeight, hEnv);
-        if (v > 0.0f && h > v) h = v;
-    }
+    if (!inlineBox && style.explicitHeight.isSet() && h < minBoxH) h = minBoxH;
 #endif
 #ifdef MORPH_FEATURE_POSITION
     // Right-only boxes count back from the far edge, so a min/max width
@@ -817,8 +869,11 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     // Parent–child margin-collapse tracking: a boundary-less block parent
     // lets its first block child's top margin and its last block child's
     // bottom margin collapse through — they are excluded from our height and
-    // passed up via m_computedMargin for the parent to apply.
+    // passed up via m_computedMargin for the parent to apply. Flex/grid,
+    // inline-block, out-of-flow and non-visible-overflow boxes establish a
+    // new formatting context instead and keep child margins inside.
     // (Declared before the flex `goto` so the jump doesn't cross them.)
+    bool bfc = establishesBfc(this);
     bool inlineBeforeFirstBlock = false;
     bool inlineAfterLastBlock = false;
     bool firstBlockChild = false;
@@ -883,7 +938,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                     if (isRow) {
                         c->w = basis + hBonus(c, cw, r);
                     } else {
-                        c->h = basis + vBonus(c, ch, r);
+                        c->h = basis + vBonus(c, cw, r);
                     }
                 }
             }
@@ -1012,17 +1067,18 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                     return resolveUnits(lim, itemEnv);
                 };
                 if (isRow) {
-                    if (st.minWidth.isSet()) {
-                        float v = clampW(st.minWidth);
-                        if (v > 0.0f && item->node->w < v) {
-                            item->main += v - item->node->w;
+                    if (st.maxWidth.isSet()) {
+                        float v = clampW(st.maxWidth) + hBonus(item->node, cw, r);
+                        if (v < 0.0f) v = 0.0f;
+                        if (item->node->w > v) {
+                            item->main -= item->node->w - v;
                             item->node->w = v;
                         }
                     }
-                    if (st.maxWidth.isSet()) {
-                        float v = clampW(st.maxWidth);
-                        if (v > 0.0f && item->node->w > v) {
-                            item->main -= item->node->w - v;
+                    if (st.minWidth.isSet()) {
+                        float v = clampW(st.minWidth) + hBonus(item->node, cw, r);
+                        if (v > 0.0f && item->node->w < v) {
+                            item->main += v - item->node->w;
                             item->node->w = v;
                         }
                     }
@@ -1039,17 +1095,18 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                         return resolveUnits(lim, hItemEnv);
                     };
                     bool hDefinite = ch > 0.0f;
-                    if (st.minHeight.isSet() && (!st.minHeight.isPercent() || hDefinite)) {
-                        float v = clampH(st.minHeight);
-                        if (v > 0.0f && item->node->h < v) {
-                            item->main += v - item->node->h;
+                    if (st.maxHeight.isSet() && (!st.maxHeight.isPercent() || hDefinite)) {
+                        float v = clampH(st.maxHeight) + vBonus(item->node, cw, r);
+                        if (v < 0.0f) v = 0.0f;
+                        if (item->node->h > v) {
+                            item->main -= item->node->h - v;
                             item->node->h = v;
                         }
                     }
-                    if (st.maxHeight.isSet() && (!st.maxHeight.isPercent() || hDefinite)) {
-                        float v = clampH(st.maxHeight);
-                        if (v > 0.0f && item->node->h > v) {
-                            item->main -= item->node->h - v;
+                    if (st.minHeight.isSet() && (!st.minHeight.isPercent() || hDefinite)) {
+                        float v = clampH(st.minHeight) + vBonus(item->node, cw, r);
+                        if (v > 0.0f && item->node->h < v) {
+                            item->main += v - item->node->h;
                             item->node->h = v;
                         }
                     }
@@ -1125,10 +1182,10 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             float lineBaseCross = (wrapReverse && li < revBase.size()) ? revBase[li] : cursorCross;
             float lineCross = line.crossSize;
             // A single-line flex container with a definite cross size
-            // stretches its line to fill it (CSS flexbox §9.7): otherwise
-            // `align-items: stretch` has nothing to stretch
-            // intrinsically-empty items to (e.g. flex-grown cells with no
-            // content of their own collapse to zero on the cross axis).
+            // fixes the line to that size (CSS flexbox §9.7): content
+            // taller than the container overflows instead of growing the
+            // line, and `align-items: stretch` has a definite height to
+            // stretch intrinsically-empty items to.
             if (!doWrap) {
                 float definiteCross = -1.0f;
                 UnitEnv dcEnv = env;
@@ -1144,31 +1201,37 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                         ? resolveUnits(style.explicitHeight, dcEnv)
                         : ch;
                 }
-                if (definiteCross > lineCross) lineCross = definiteCross;
+                if (definiteCross > 0.0f) {
+                    lineCross = definiteCross;
+                }
             }
             float extraGap = line.fItems.size() > 1 ? gapMain * (line.fItems.size() - 1) : 0.0f;
             float free = mainDefinite ? mainAvail - line.totalMain : 0.0f;
 
-            // Distribute free space to auto margins on main axis
-            std::vector<FlexItem*> autoMainItems;
+            // Distribute free space to auto margins on main axis. CSS
+            // distributes it equally across every auto margin (not every
+            // item), so an item with both margins auto centers, and a
+            // mixed line splits the space per margin.
+            size_t autoMainCount = 0;
             for (auto* item : line.fItems) {
                 if (isCol) {
-                    if (item->mtAuto || item->mbAuto) autoMainItems.push_back(item);
+                    autoMainCount += (item->mtAuto ? 1u : 0u) + (item->mbAuto ? 1u : 0u);
                 } else {
-                    if (item->mlAuto || item->mrAuto) autoMainItems.push_back(item);
+                    autoMainCount += (item->mlAuto ? 1u : 0u) + (item->mrAuto ? 1u : 0u);
                 }
             }
-            if (!autoMainItems.empty() && free > 0.0f) {
-                float perAuto = free / autoMainItems.size();
-                for (auto* item : autoMainItems) {
+            if (autoMainCount > 0 && free > 0.0f) {
+                float perAuto = free / static_cast<float>(autoMainCount);
+                for (auto* item : line.fItems) {
+                    float added = 0.0f;
                     if (isCol) {
-                        if (item->mtAuto) item->mt += perAuto;
-                        else if (item->mbAuto) item->mb += perAuto;
+                        if (item->mtAuto) { item->mt += perAuto; added += perAuto; }
+                        if (item->mbAuto) { item->mb += perAuto; added += perAuto; }
                     } else {
-                        if (item->mlAuto) item->ml += perAuto;
-                        else if (item->mrAuto) item->mr += perAuto;
+                        if (item->mlAuto) { item->ml += perAuto; added += perAuto; }
+                        if (item->mrAuto) { item->mr += perAuto; added += perAuto; }
                     }
-                    item->main += perAuto;
+                    item->main += added;
                 }
                 // Recompute free after auto margin absorption
                 // (totalMain already held the gaps; keep them out).
@@ -1202,7 +1265,25 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 float posMain = cursor + (isCol ? ci->mt : ci->ml);
                 float posCross = lineBaseCross + (isCol ? ci->ml : ci->mt);
 
-                if (lineCross > crossDim) {
+                bool crossAutoStart = isCol ? ci->mlAuto : ci->mtAuto;
+                bool crossAutoEnd = isCol ? ci->mrAuto : ci->mbAuto;
+                bool crossAuto = crossAutoStart || crossAutoEnd;
+                if (crossAuto) {
+                    float* crossStartMargin = isCol ? &ci->ml : &ci->mt;
+                    float* crossEndMargin = isCol ? &ci->mr : &ci->mb;
+                    float freeCross = lineCross - crossDim - *crossStartMargin - *crossEndMargin;
+                    if (freeCross > 0.0f) {
+                        if (crossAutoStart && crossAutoEnd) {
+                            *crossStartMargin += freeCross * 0.5f;
+                            *crossEndMargin += freeCross * 0.5f;
+                        } else if (crossAutoStart) {
+                            *crossStartMargin += freeCross;
+                        } else {
+                            *crossEndMargin += freeCross;
+                        }
+                    }
+                    posCross = lineBaseCross + *crossStartMargin;
+                } else if (lineCross > crossDim) {
                     if (effAlign == CSS::AlignItems::Center) {
                         float marginCross = isCol ? (ci->ml + ci->mr) : (ci->mt + ci->mb);
                         posCross = lineBaseCross + (isCol ? ci->ml : ci->mt) + (lineCross - (crossDim + marginCross)) * 0.5f;
@@ -1211,6 +1292,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                         posCross -= (isCol ? ci->mr : ci->mb);
                     }
                 }
+                bool stretchCross = effAlign == CSS::AlignItems::Stretch && !crossAuto;
 
                 float childX = isCol ? posCross : posMain;
                 float childY = isCol ? posMain : posCross;
@@ -1218,11 +1300,11 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // containing block, so a row item's parent width must be
                 // its flex-resized border box plus both margins. Passing
                 // only the border box would shrink/grow it a second time.
-                float childPW = isCol ? ((effAlign == CSS::AlignItems::Stretch) ? crossSize : crossDim)
+                float childPW = isCol ? (stretchCross ? crossSize : crossDim)
                                       : (childMain + ci->ml + ci->mr);
-                float childPH = isCol ? childMain : ((effAlign == CSS::AlignItems::Stretch) ? lineCross : crossDim);
+                float childPH = isCol ? childMain : (stretchCross ? lineCross : crossDim);
 
-                if (effAlign != CSS::AlignItems::Stretch && !ci->node->style.explicitWidth.isSet() && isCol) {
+                if (!stretchCross && !ci->node->style.explicitWidth.isSet() && isCol) {
                     float cwVal = ci->node->contentWidth(r);
                     if (cwVal > 0.0f && cwVal < childPW) {
                         crossDim = cwVal;
@@ -1255,12 +1337,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 ci->node->m_computedMargin[2] = savedCM[2];
                 ci->node->m_computedMargin[3] = savedCM[3];
 
-                if (effAlign == CSS::AlignItems::Stretch && !ci->node->style.explicitWidth.isSet() && isCol) {
+                if (stretchCross && !ci->node->style.explicitWidth.isSet() && isCol) {
                     float availW = lineCross - ci->ml - ci->mr;
                     if (availW < 0.0f) availW = 0.0f;
                     if (availW > ci->node->w) ci->node->w = availW;
                 }
-                if (effAlign == CSS::AlignItems::Stretch && !ci->node->style.explicitHeight.isSet() && isRow) {
+                if (stretchCross && !ci->node->style.explicitHeight.isSet() && isRow) {
                     float availH = lineCross - ci->mt - ci->mb;
                     if (availH < 0.0f) availH = 0.0f;
                     if (availH > ci->node->h) ci->node->h = availH;
@@ -1345,6 +1427,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 if (iw <= 0.0f)
                     iw = c->isEmptyText() ? 0.0f : cw;
                 float ih = (c->h > 0.0f) ? c->h : (c->resolvedFontSize(r) * 1.4f);
+                // Vertical padding on a non-replaced inline element paints
+                // outside the line box and must not grow it.
+                float padV = c->style.display == CSS::Display::Inline
+                                 ? c->m_computedPadding[0] + c->m_computedPadding[2]
+                                 : 0.0f;
+                if (ih > padV) ih -= padV;
                 items.push_back({c, iw, ih, c->isWhitespaceOnly()});
             }
 
@@ -1439,10 +1527,16 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                     // side-by-side, blocks stay stacked).
                     float prevX = p.node->x, prevY = p.node->y;
                     float prevW = p.node->w, prevH = p.node->h;
+                    float padTop = p.node->style.display == CSS::Display::Inline
+                                       ? p.node->m_computedPadding[0]
+                                       : 0.0f;
+                    float padBottom = p.node->style.display == CSS::Display::Inline
+                                          ? p.node->m_computedPadding[2]
+                                          : 0.0f;
                     p.node->x = itemX + pml;
-                    p.node->y = lineY;
+                    p.node->y = lineY - padTop;
                     p.node->w = (p.w < cw) ? p.w : cw;
-                    p.node->h = p.h;
+                    p.node->h = p.h + padTop + padBottom;
                     float dx = p.node->x - prevX;
                     float dy = p.node->y - prevY;
                     bool resized = (p.node->w != prevW || p.node->h != prevH);
@@ -1614,18 +1708,20 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 float ownMb = resolveUnits(c->style.margin[2], cEnv);
 
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
+#ifdef MORPH_FEATURE_DEV
                 if (getenv("MORPH_LAYOUT_DEBUG")) {
                     printf("[layout] %s child type=%s y=%.2f curY=%.2f cy=%.2f ownMt=%.2f firstBlock=%d inlineBefore=%d pt=%g bw=%g\n",
                            CSS::toString(style.display), ::toString(c->type), c->y, curY, cy, ownMt,
                            firstBlockChild ? 1 : 0, inlineBeforeFirstBlock ? 1 : 0, pt, bw);
                 }
+#endif
                 // A child's collapsed-through margins (m_computedMargin) are
                 // only known after its own layout pass, so lay it out once at
                 // a provisional y to learn them, then move it to its final y
                 // and relayout only if the position changed.  This keeps the
                 // very first layout pass correct (no stale-margin pass 1).
                 float provY = (!firstBlockChild && !inlineBeforeFirstBlock
-                               && pt == 0.0f && bwT == 0.0f)
+                               && pt == 0.0f && bwT == 0.0f && !bfc)
                                   ? curY - ownMt
                                   : curY;
                 c->layout(cx, provY, cw, ch, r);
@@ -1635,15 +1731,15 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // child's layout pass just above).
                 float passMt = c->m_computedMargin[0];
                 float passMb = c->m_computedMargin[2];
-                float cmt = (passMt > ownMt) ? passMt : ownMt;
-                float cmb = (passMb > ownMb) ? passMb : ownMb;
-                float collapsedMt = (prevMb > cmt) ? prevMb : cmt;
+                float cmt = collapseMargins(passMt, ownMt);
+                float cmb = collapseMargins(passMb, ownMb);
+                float collapsedMt = collapseMargins(prevMb, cmt);
                 // The first block child of a parent with no top boundary
                 // collapses its top margin with ours: apply nothing inside —
                 // the margin is passed up to our own parent instead.
                 float py;
                 if (!firstBlockChild && !inlineBeforeFirstBlock
-                    && pt == 0.0f && bwT == 0.0f)
+                    && pt == 0.0f && bwT == 0.0f && !bfc)
                     py = curY - ownMt;
                 else
                     py = (curY - prevMb) + collapsedMt - ownMt;
@@ -1659,10 +1755,10 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
                 if (!firstBlockChild) {
                     firstBlockChild = true;
-                    if (!inlineBeforeFirstBlock && pt == 0.0f && bw == 0.0f)
-                        firstChildMtEff = (passMt > ownMt) ? passMt : ownMt;
+                    if (!inlineBeforeFirstBlock && pt == 0.0f && bw == 0.0f && !bfc)
+                        firstChildMtEff = collapseMargins(passMt, ownMt);
                 }
-                lastChildMbEff = (passMb > ownMb) ? passMb : ownMb;
+                lastChildMbEff = collapseMargins(passMb, ownMb);
                 lastBlockChildMbSet = true;
                 inlineAfterLastBlock = false;
 #endif
@@ -1686,18 +1782,18 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
             // Provisional first pass to learn the child's collapsed-through
             // margins before deciding its final y (see the inline path above).
-            float provY = (!firstBlockChild && pt == 0.0f && bw == 0.0f)
+            float provY = (!firstBlockChild && pt == 0.0f && bw == 0.0f && !bfc)
                               ? curY - ownMt
                               : curY;
             c->layout(cx, provY, cw, ch, r);
 
             float passMt = c->m_computedMargin[0];
             float passMb = c->m_computedMargin[2];
-            float cmt = (passMt > ownMt) ? passMt : ownMt;
-            float cmb = (passMb > ownMb) ? passMb : ownMb;
-            float collapsedMt = (prevMb > cmt) ? prevMb : cmt;
+            float cmt = collapseMargins(passMt, ownMt);
+            float cmb = collapseMargins(passMb, ownMb);
+            float collapsedMt = collapseMargins(prevMb, cmt);
             float py;
-            if (!firstBlockChild && pt == 0.0f && bw == 0.0f)
+            if (!firstBlockChild && pt == 0.0f && bw == 0.0f && !bfc)
                 py = curY - ownMt;
             else
                 py = (curY - prevMb) + collapsedMt - ownMt;
@@ -1713,10 +1809,10 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
             if (!firstBlockChild) {
                 firstBlockChild = true;
-                if (pt == 0.0f && bw == 0.0f)
-                    firstChildMtEff = (passMt > ownMt) ? passMt : ownMt;
+                if (pt == 0.0f && bw == 0.0f && !bfc)
+                    firstChildMtEff = collapseMargins(passMt, ownMt);
             }
-            lastChildMbEff = (passMb > ownMb) ? passMb : ownMb;
+            lastChildMbEff = collapseMargins(passMb, ownMb);
             lastBlockChildMbSet = true;
 #endif
 
@@ -1785,7 +1881,7 @@ after_children:
         // Parent–child margin collapse: the last block child's bottom margin
         // collapses through a boundary-less parent, so it must not inflate
         // our height — our parent applies it as the gap after us instead.
-        if (pb == 0.0f && bwB == 0.0f && lastBlockChildMbSet && !inlineAfterLastBlock)
+        if (pb == 0.0f && bwB == 0.0f && lastBlockChildMbSet && !inlineAfterLastBlock && !bfc)
             autoH -= lastChildMbEff;
 #endif
         if (autoH < 0.0f) autoH = 0.0f;
@@ -1801,18 +1897,20 @@ after_children:
 #endif
 
 #ifdef MORPH_FEATURE_MIN_MAX
-    if (style.minHeight.isSet() && (!style.minHeight.isPercent() || parentH > 0.0f)) {
-        UnitEnv hEnv = env;
-        hEnv.pctBase = parentH;
-        float v = resolveUnits(style.minHeight, hEnv);
-        if (v > 0.0f && h < v) h = v;
-    }
     if (style.maxHeight.isSet() && (!style.maxHeight.isPercent() || parentH > 0.0f)) {
         UnitEnv hEnv = env;
         hEnv.pctBase = parentH;
-        float v = resolveUnits(style.maxHeight, hEnv);
-        if (v > 0.0f && h > v) h = v;
+        float v = resolveUnits(style.maxHeight, hEnv) + minMaxHAllow;
+        if (v < 0.0f) v = 0.0f;
+        if (h > v) h = v;
     }
+    if (style.minHeight.isSet() && (!style.minHeight.isPercent() || parentH > 0.0f)) {
+        UnitEnv hEnv = env;
+        hEnv.pctBase = parentH;
+        float v = resolveUnits(style.minHeight, hEnv) + minMaxHAllow;
+        if (v > 0.0f && h < v) h = v;
+    }
+    if (!inlineBox && h < minBoxH) h = minBoxH;
 #endif
 
     if (!style.explicitHeight.isSet() &&
@@ -1849,7 +1947,7 @@ after_children:
 
     contentH = maxBottom - cy + pt + pb + bw * 2.0f;
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
-    if (pb == 0.0f && bw == 0.0f && lastBlockChildMbSet && !inlineAfterLastBlock)
+    if (pb == 0.0f && bw == 0.0f && lastBlockChildMbSet && !inlineAfterLastBlock && !bfc)
         contentH -= lastChildMbEff;
 #endif
     if (contentH < h) contentH = h;
@@ -1862,13 +1960,11 @@ after_children:
     // Pass collapsed-through margins up to our parent (parent–child margin
     // collapse), e.g. an h1's 21px margins escape a boundary-less div that
     // wraps it and become the gap around that div.
-    if (style.display != CSS::Display::Flex && !style.explicitHeight.isSet()) {
-        if (pt == 0.0f && bw == 0.0f && firstBlockChild && !inlineBeforeFirstBlock
-            && firstChildMtEff > m_computedMargin[0])
-            m_computedMargin[0] = firstChildMtEff;
-        if (pb == 0.0f && bw == 0.0f && lastBlockChildMbSet && !inlineAfterLastBlock
-            && lastChildMbEff > m_computedMargin[2])
-            m_computedMargin[2] = lastChildMbEff;
+    if (!bfc && !style.explicitHeight.isSet()) {
+        if (pt == 0.0f && bw == 0.0f && firstBlockChild && !inlineBeforeFirstBlock)
+            m_computedMargin[0] = collapseMargins(m_computedMargin[0], firstChildMtEff);
+        if (pb == 0.0f && bw == 0.0f && lastBlockChildMbSet && !inlineAfterLastBlock)
+            m_computedMargin[2] = collapseMargins(m_computedMargin[2], lastChildMbEff);
     }
 #endif
     // Browsers vertically center button content. Buttons (tag type=="button")

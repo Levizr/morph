@@ -1619,7 +1619,13 @@ impl<'a> CppTranslator<'a> {
         let hoist_prelude = self.emit_hoist_prelude(&scope);
         let mut fn_prelude = Vec::new();
         for (_, sig) in &fn_decls {
-            fn_prelude.push(format!("static inline {};", sig));
+            // A generic signature starts with its `template <...>` line;
+            // `static inline` must follow it, not precede it.
+            if let Some((template_line, decl)) = sig.split_once('\n') {
+                fn_prelude.push(format!("{template_line}\nstatic inline {decl};"));
+            } else {
+                fn_prelude.push(format!("static inline {sig};"));
+            }
         }
         self.hoist_stack.push(scope);
         let mut body_lines = Vec::new();
@@ -10822,6 +10828,19 @@ impl<'a> CppTranslator<'a> {
     }
 
     fn emit_call(&mut self, call: &CallExpression<'a>) -> String {
+        // Module-level collection `.size` is lowered to a zero-arg call while
+        // building the IR (the emit-time type map does not cover module
+        // globals). The member emitter already produces `.size()`, so append
+        // the argument list only once here instead of emitting `size()()`.
+        if call.arguments.is_empty()
+            && let Some(MemberExpression::StaticMemberExpression(member)) =
+                call.callee.as_member_expression()
+            && member.property.name.as_str() == "size"
+            && self.collection_kind_of(&member.object).is_some()
+        {
+            let obj = self.emit_expression(&member.object);
+            return format!("(int)({}.size())", obj);
+        }
         let callee_str = self.emit_expression(&call.callee);
         let type_args_str = if let Some(ta) = &call.type_arguments {
             let targs: Vec<String> = ta
@@ -14457,6 +14476,37 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("auto read = [&, value]() -> auto { return (*value); };"), "{out}");
+    }
+
+    #[test]
+    fn collection_size_call_emits_one_parenthesized_read() {
+        // The IR builder rewrites module-level `.size` into a zero-arg call;
+        // the emitter must not append a second set of call parentheses.
+        let out = translate_analyzed(
+            "const m = new Map();\n\
+             const s = new Set();\n\
+             const n = m.size();\n\
+             const k = s.size();",
+        );
+        assert!(out.contains("(int)(m.size())"), "{out}");
+        assert!(out.contains("(int)(s.size())"), "{out}");
+        assert!(!out.contains("size()()"), "{out}");
+    }
+
+    #[test]
+    fn generic_forward_declaration_keeps_template_first() {
+        use oxc_allocator::Allocator;
+        use oxc_parser::Parser;
+        let allocator = Allocator::default();
+        let source = "function identity<T>(x: T): T { return x }\nconsole.log(identity(42));";
+        let source_type =
+            oxc_span::SourceType::from_path("file.ts").unwrap_or_default().with_typescript(true);
+        let parsed = Parser::new(&allocator, source, source_type).parse();
+        assert!(parsed.diagnostics.is_empty());
+        let mut t = CppTranslator::new(source, 0, TypeMode::Infer, None);
+        let out = t.translate_program(&parsed.program);
+        assert!(out.contains("template <typename T>\nstatic inline T identity(T x);"), "{out}");
+        assert!(!out.contains("static inline template"), "{out}");
     }
 
     #[test]

@@ -3488,13 +3488,7 @@ impl IRBuilder {
                     ..Default::default()
                 };
                 let mut hover_style = IRStyle::new();
-                for (prop, val) in ua_hover_defaults(tag) {
-                    apply_css_prop(&mut hover_style, prop, val);
-                }
                 let mut active_style = IRStyle::new();
-                for (prop, val) in ua_active_defaults(tag) {
-                    apply_css_prop(&mut active_style, prop, val);
-                }
                 let (classes, id) = element_classes_id(props);
                 // Cascade: collect every matching declaration with its
                 // specificity and source order, then apply weakest-first so
@@ -3527,6 +3521,39 @@ impl IRBuilder {
                     }
                 }
                 declarations.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+                // Author declarations outrank UA state defaults regardless of
+                // specificity in the browser cascade, so a UA :hover/:active
+                // value may only fill properties the author left untouched.
+                let mut author_props: HashSet<String> = declarations
+                    .iter()
+                    .filter(|(_, _, prop, _, _, _)| css_registry::is_known_property(prop))
+                    .map(|(_, _, prop, _, _, _)| prop.clone())
+                    .collect();
+                if let Some(morph_parser::JsxPropValue::String(cls)) =
+                    props.get("className").or_else(|| props.get("class"))
+                {
+                    author_props.extend(self.tailwind.resolve_many(cls).into_keys());
+                }
+                if let Some(morph_parser::JsxPropValue::Style(map)) = props.get("style") {
+                    author_props.extend(map.keys().cloned());
+                }
+                if tag != "a" {
+                    for hint in ["width", "height"] {
+                        if props.contains_key(hint) {
+                            author_props.insert(hint.to_string());
+                        }
+                    }
+                }
+                for (prop, val) in ua_hover_defaults(tag) {
+                    if !author_overrides_ua_state_prop(&author_props, prop) {
+                        apply_css_prop(&mut hover_style, prop, val);
+                    }
+                }
+                for (prop, val) in ua_active_defaults(tag) {
+                    if !author_overrides_ua_state_prop(&author_props, prop) {
+                        apply_css_prop(&mut active_style, prop, val);
+                    }
+                }
                 // Winning declarations per bucket, for animation parsing
                 // (Python: matched CSS merged before tailwind/attrs/inline).
                 let mut base_props: HashMap<String, String> = HashMap::new();
@@ -4157,6 +4184,23 @@ impl IRBuilder {
                 };
                 node.list_expr = capture_raw(array_expr, frame);
                 node.list_key_expr = capture_raw(key_expr, frame);
+                // Item templates resolve the map callback's parameters to
+                // the factory's `__it` / `__index` bindings during build,
+                // so reactive class/style expressions and component props
+                // see the item instead of an unbound callback name.
+                let mut item_frame = frame.clone();
+                let item_name = if item_param.is_empty() { "item" } else { item_param.as_str() };
+                item_frame.vars.insert(item_name.to_string(), "__it".to_string());
+                // Leave the item's type unknown so string methods inside
+                // item templates (`m.indexOf(...)`, `m.slice(...)`) lower to
+                // the native strutil helpers. Typing it as JsValue selects
+                // JsValue::indexOf, which only implements array lookup and
+                // silently returns -1 for strings.
+                item_frame.types.remove(item_name);
+                if !index_param.is_empty() {
+                    item_frame.vars.insert(index_param.clone(), "__index".to_string());
+                    item_frame.types.insert(index_param.clone(), "int".to_string());
+                }
                 // Item templates share one state slot per template: `mid`
                 // on anything instantiated inside is a hard error.
                 ctx.list_depth += 1;
@@ -4165,7 +4209,7 @@ impl IRBuilder {
                     css_rules,
                     depth,
                     ancestors,
-                    frame,
+                    &item_frame,
                     ctx,
                     extra_headers,
                     keyframes,
@@ -6466,9 +6510,16 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
             ("display", "inline-block"),
             ("background-color", "#efefef"),
             ("color", "#010101"),
-            ("border-width", "1px"),
+            ("border-width", "2px"),
             ("border-style", "solid"),
             ("border-color", "#767676"),
+            // Raised bevel: top/left highlight, bottom/right shadow. Chrome
+            // paints its default 2px `outset` black border in exactly these
+            // two tones (#a8a8a8 / #545454), so the default button matches.
+            ("border-top-color", "#a8a8a8"),
+            ("border-left-color", "#a8a8a8"),
+            ("border-right-color", "#545454"),
+            ("border-bottom-color", "#545454"),
             ("border-radius", "4px"),
             ("padding", "1px 6px"),
             ("font-size", "13.33px"),
@@ -6527,12 +6578,52 @@ fn ua_hover_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// User-agent default :active styles (pressed state — darker face + border,
-/// mirroring the browser's buttonface → buttonhighlight/buttonshadow shift).
+/// User-agent default :active styles (pressed state — inverted bevel and
+/// darker face, mirroring the browser's raised → sunken button shift).
 fn ua_active_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
     match tag {
-        "button" => &[("background-color", "#d4d4d4"), ("border-color", "#5a5a5a")],
+        "button" => &[
+            ("background-color", "#d4d4d4"),
+            ("border-top-color", "#545454"),
+            ("border-left-color", "#545454"),
+            ("border-right-color", "#a8a8a8"),
+            ("border-bottom-color", "#a8a8a8"),
+        ],
         _ => &[],
+    }
+}
+
+/// Whether an author declaration covers the property a UA state default sets.
+/// Shorthands (`background`, `border`, `border-top`, ...) cover their
+/// longhands.
+fn author_overrides_ua_state_prop(author_props: &HashSet<String>, prop: &str) -> bool {
+    let uniform_border = author_props.contains("border") || author_props.contains("border-color");
+    match prop {
+        "background-color" => {
+            author_props.contains("background-color") || author_props.contains("background")
+        }
+        "border-color" => uniform_border,
+        "border-top-color" => {
+            uniform_border
+                || author_props.contains("border-top-color")
+                || author_props.contains("border-top")
+        }
+        "border-right-color" => {
+            uniform_border
+                || author_props.contains("border-right-color")
+                || author_props.contains("border-right")
+        }
+        "border-bottom-color" => {
+            uniform_border
+                || author_props.contains("border-bottom-color")
+                || author_props.contains("border-bottom")
+        }
+        "border-left-color" => {
+            uniform_border
+                || author_props.contains("border-left-color")
+                || author_props.contains("border-left")
+        }
+        _ => author_props.contains(prop),
     }
 }
 
@@ -7561,6 +7652,7 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
                 Some("margin")
             } else if let Some(v) = parse_length(val) {
                 style.margin[0] = v;
+                style.margin_auto[0] = false;
                 Some("margin")
             } else {
                 None
@@ -7573,6 +7665,7 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
                 Some("margin")
             } else if let Some(v) = parse_length(val) {
                 style.margin[1] = v;
+                style.margin_auto[1] = false;
                 Some("margin")
             } else {
                 None
@@ -7585,6 +7678,7 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
                 Some("margin")
             } else if let Some(v) = parse_length(val) {
                 style.margin[2] = v;
+                style.margin_auto[2] = false;
                 Some("margin")
             } else {
                 None
@@ -7597,13 +7691,14 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
                 Some("margin")
             } else if let Some(v) = parse_length(val) {
                 style.margin[3] = v;
+                style.margin_auto[3] = false;
                 Some("margin")
             } else {
                 None
             }
         }
         "padding-top" => {
-            if let Some(v) = parse_length(val) {
+            if let Some(v) = parse_padding_length(val) {
                 style.padding[0] = v;
                 Some("padding")
             } else {
@@ -7611,7 +7706,7 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
             }
         }
         "padding-right" => {
-            if let Some(v) = parse_length(val) {
+            if let Some(v) = parse_padding_length(val) {
                 style.padding[1] = v;
                 Some("padding")
             } else {
@@ -7619,7 +7714,7 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
             }
         }
         "padding-bottom" => {
-            if let Some(v) = parse_length(val) {
+            if let Some(v) = parse_padding_length(val) {
                 style.padding[2] = v;
                 Some("padding")
             } else {
@@ -7627,7 +7722,7 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
             }
         }
         "padding-left" => {
-            if let Some(v) = parse_length(val) {
+            if let Some(v) = parse_padding_length(val) {
                 style.padding[3] = v;
                 Some("padding")
             } else {
@@ -7793,6 +7888,11 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
         "border-color" => {
             if let Some(c) = parse_color(val) {
                 style.border_color = c;
+                // A uniform color overrides every earlier per-side longhand.
+                style.border_top_color = None;
+                style.border_right_color = None;
+                style.border_bottom_color = None;
+                style.border_left_color = None;
                 Some("border_color")
             } else {
                 None
@@ -8144,52 +8244,47 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
 }
 
 /// Parse the CSS `flex` shorthand into grow/shrink/basis.
-/// Mirrors Python `_parse_flex_shorthand`.
+///
+/// The grammar is `<'flex-grow'> <'flex-shrink'>? || <'flex-basis'>`:
+/// either the grow/shrink pair or the basis may come first, and a lone
+/// basis implies `1 1 <basis>`. Lightning CSS canonicalizes
+/// `flex: 0 1 100px` to `0 100px` and `flex: 1 30px` to `30px` before
+/// the builder sees it, so the two-value number/basis form is required.
 fn parse_flex_shorthand(style: &mut IRStyle, val: &str) {
     let kw = val.trim();
     let parts: Vec<&str> = kw.split_whitespace().collect();
-    match kw {
-        "none" => {
-            style.flex_grow = 0.0;
-            style.flex_shrink = 0.0;
-            style.flex_basis = "auto".to_string();
+    let num =
+        |s: &str| -> Option<f32> { s.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0) };
+    let is_basis = |s: &str| !s.is_empty() && s.parse::<f32>().is_err();
+    let (grow, shrink, basis): (f32, f32, &str) = if kw.eq_ignore_ascii_case("none") {
+        (0.0, 0.0, "auto")
+    } else if kw.eq_ignore_ascii_case("auto") {
+        (1.0, 1.0, "auto")
+    } else if kw.eq_ignore_ascii_case("initial") {
+        (0.0, 1.0, "auto")
+    } else {
+        match parts.as_slice() {
+            [one] => match (num(one), is_basis(one)) {
+                (Some(g), _) => (g, 1.0, "0%"),
+                (_, true) => (1.0, 1.0, one),
+                _ => return,
+            },
+            [a, b] => match (num(a), num(b)) {
+                (Some(g), Some(s)) => (g, s, "0%"),
+                (Some(g), None) if is_basis(b) => (g, 1.0, b),
+                (None, Some(g)) if is_basis(a) => (g, 1.0, a),
+                _ => return,
+            },
+            [a, b, c] if is_basis(c) => match (num(a), num(b)) {
+                (Some(g), Some(s)) => (g, s, c),
+                _ => return,
+            },
+            _ => return,
         }
-        "auto" => {
-            style.flex_grow = 1.0;
-            style.flex_shrink = 1.0;
-            style.flex_basis = "auto".to_string();
-        }
-        "initial" => {
-            style.flex_grow = 0.0;
-            style.flex_shrink = 1.0;
-            style.flex_basis = "auto".to_string();
-        }
-        _ => match parts.len() {
-            1 => {
-                if let Ok(v) = parts[0].parse::<f32>() {
-                    style.flex_grow = v;
-                    style.flex_shrink = 1.0;
-                    style.flex_basis = "0%".to_string();
-                }
-            }
-            2 => {
-                if let (Ok(g), Ok(s)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>()) {
-                    style.flex_grow = g;
-                    style.flex_shrink = s;
-                    style.flex_basis = "0%".to_string();
-                }
-            }
-            _ => {
-                if parts.len() >= 3 {
-                    if let (Ok(g), Ok(s)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>()) {
-                        style.flex_grow = g;
-                        style.flex_shrink = s;
-                        style.flex_basis = parts[2].to_string();
-                    }
-                }
-            }
-        },
-    }
+    };
+    style.flex_grow = grow;
+    style.flex_shrink = shrink;
+    style.flex_basis = basis.to_string();
 }
 
 /// `outline-width` keywords map to the CSS initial medium scale.
@@ -8244,6 +8339,11 @@ fn parse_border_shorthand(style: &mut IRStyle, val: &str) {
             style.border_width = w;
         } else if let Some(c) = parse_color(part) {
             style.border_color = c;
+            // The all-side shorthand resets per-side color longhands.
+            style.border_top_color = None;
+            style.border_right_color = None;
+            style.border_bottom_color = None;
+            style.border_left_color = None;
         }
     }
 }
@@ -8301,9 +8401,17 @@ fn parse_border_radius(s: &str) -> Option<[Length; 4]> {
     })
 }
 
-/// Parse CSS 1-4 value box shorthand into [top, right, bottom, left].
+/// Parse a CSS padding length. Negative values are invalid, so browsers
+/// drop the declaration instead of applying them.
+fn parse_padding_length(s: &str) -> Option<Length> {
+    let v = parse_length(s)?;
+    let n = v.number();
+    (n.is_finite() && n >= 0.0).then_some(v)
+}
+
+/// Parse CSS 1-4 value padding shorthand into [top, right, bottom, left].
 fn parse_box_sides(s: &str) -> Option<[Length; 4]> {
-    let parts: Vec<Option<Length>> = s.split_whitespace().map(parse_length).collect();
+    let parts: Vec<Option<Length>> = s.split_whitespace().map(parse_padding_length).collect();
     if parts.is_empty() || parts.len() > 4 || parts.iter().any(std::option::Option::is_none) {
         return None;
     }
@@ -8957,6 +9065,184 @@ mod tests {
         assert_eq!(node.style.width, Some(Length::Px(100.0)));
     }
 
+    fn button_node(
+        props: HashMap<String, JsxPropValue>,
+        rules: &[(String, morph_parser::CssRule)],
+    ) -> IRNode {
+        IRBuilder::new().build_node(
+            &morph_parser::JsxNode::Element {
+                tag: "button".to_string(),
+                props,
+                children: Vec::new(),
+                self_closing: true,
+                line: 0,
+                col: 0,
+            },
+            rules,
+            0,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &morpher::ClassMetadata::default(),
+            &mut Vec::new(),
+            &HashMap::new(),
+        )
+    }
+
+    fn css_rule(selector: &str, properties: &[(&str, &str)]) -> (String, morph_parser::CssRule) {
+        (
+            selector.to_string(),
+            morph_parser::CssRule {
+                selector: selector.to_string(),
+                properties: properties
+                    .iter()
+                    .map(|(prop, val)| ((*prop).to_string(), (*val).to_string()))
+                    .collect(),
+                media: None,
+            },
+        )
+    }
+
+    fn button_props(class_name: &str) -> HashMap<String, JsxPropValue> {
+        HashMap::from([("className".to_string(), JsxPropValue::String(class_name.to_string()))])
+    }
+
+    #[test]
+    fn authored_button_background_wins_over_ua_state_defaults() {
+        let rules = [css_rule(".btn", &[("background-color", "#0000ff")])];
+        let node = button_node(button_props("btn"), &rules);
+        assert_eq!(node.style.bg_color, parse_color("#0000ff").unwrap());
+        assert!(node.hover_style.is_none(), "UA hover background must not override author base");
+        let active = node.active_style.expect("UA active bevel should remain");
+        assert_eq!(active.bg_color, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(active.border_top_color, parse_color("#545454"));
+        assert_eq!(active.border_left_color, parse_color("#545454"));
+        assert_eq!(active.border_right_color, parse_color("#a8a8a8"));
+        assert_eq!(active.border_bottom_color, parse_color("#a8a8a8"));
+    }
+
+    #[test]
+    fn button_defaults_use_browser_bevel() {
+        let node = button_node(HashMap::new(), &[]);
+        assert_eq!(node.style.border_width, Length::Px(2.0));
+        assert_eq!(node.style.border_top_color, parse_color("#a8a8a8"));
+        assert_eq!(node.style.border_left_color, parse_color("#a8a8a8"));
+        assert_eq!(node.style.border_right_color, parse_color("#545454"));
+        assert_eq!(node.style.border_bottom_color, parse_color("#545454"));
+    }
+
+    #[test]
+    fn unstyled_button_keeps_ua_state_defaults() {
+        let node = button_node(HashMap::new(), &[]);
+        let hover = node.hover_style.expect("UA hover style");
+        assert_eq!(hover.bg_color, parse_color("#e6e6e6").unwrap());
+        let active = node.active_style.expect("UA active style");
+        assert_eq!(active.bg_color, parse_color("#d4d4d4").unwrap());
+        assert_eq!(active.border_top_color, parse_color("#545454"));
+        assert_eq!(active.border_left_color, parse_color("#545454"));
+        assert_eq!(active.border_right_color, parse_color("#a8a8a8"));
+        assert_eq!(active.border_bottom_color, parse_color("#a8a8a8"));
+    }
+
+    #[test]
+    fn author_state_rules_still_override_ua_defaults() {
+        let rules = [
+            css_rule(".btn", &[("background-color", "#0000ff")]),
+            css_rule(".btn:hover", &[("background-color", "#00ff00")]),
+            css_rule(".btn:active", &[("background-color", "#ff0000")]),
+        ];
+        let node = button_node(button_props("btn"), &rules);
+        assert_eq!(node.style.bg_color, parse_color("#0000ff").unwrap());
+        let hover = node.hover_style.expect("author hover style");
+        assert_eq!(hover.bg_color, parse_color("#00ff00").unwrap());
+        let active = node.active_style.expect("author active style");
+        assert_eq!(active.bg_color, parse_color("#ff0000").unwrap());
+        assert_eq!(active.border_top_color, parse_color("#545454"));
+    }
+
+    #[test]
+    fn author_shorthand_background_suppresses_ua_state_background() {
+        let rules = [css_rule(".btn", &[("background", "#0000ff")])];
+        let node = button_node(button_props("btn"), &rules);
+        assert_eq!(node.style.bg_color, parse_color("#0000ff").unwrap());
+        assert!(node.hover_style.is_none());
+        let active = node.active_style.expect("UA active border-color should remain");
+        assert_eq!(active.bg_color, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn author_border_shorthand_suppresses_ua_active_border() {
+        let rules = [css_rule(".btn", &[("border", "1px solid #123456")])];
+        let node = button_node(button_props("btn"), &rules);
+        assert_eq!(node.style.border_top_color, None);
+        let active = node.active_style.expect("UA active background should remain");
+        assert_eq!(active.bg_color, parse_color("#d4d4d4").unwrap());
+        assert_eq!(active.border_color, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(active.border_top_color, None);
+        assert_eq!(active.border_bottom_color, None);
+    }
+
+    #[test]
+    fn author_border_color_clears_ua_bevel() {
+        let rules = [css_rule(".btn", &[("border-color", "#123456")])];
+        let node = button_node(button_props("btn"), &rules);
+        assert_eq!(node.style.border_color, parse_color("#123456").unwrap());
+        assert_eq!(node.style.border_top_color, None);
+        assert_eq!(node.style.border_right_color, None);
+        assert_eq!(node.style.border_bottom_color, None);
+        assert_eq!(node.style.border_left_color, None);
+        let active = node.active_style.expect("UA active background should remain");
+        assert_eq!(active.border_top_color, None);
+        assert_eq!(active.border_right_color, None);
+        assert_eq!(active.border_bottom_color, None);
+        assert_eq!(active.border_left_color, None);
+    }
+
+    #[test]
+    fn author_side_border_color_overrides_only_that_side() {
+        let rules = [css_rule(".btn", &[("border-top-color", "#123456")])];
+        let node = button_node(button_props("btn"), &rules);
+        assert_eq!(node.style.border_top_color, parse_color("#123456"));
+        assert_eq!(node.style.border_left_color, parse_color("#a8a8a8"));
+        assert_eq!(node.style.border_right_color, parse_color("#545454"));
+        assert_eq!(node.style.border_bottom_color, parse_color("#545454"));
+        let active = node.active_style.expect("UA active background should remain");
+        assert_eq!(active.border_top_color, None);
+        assert_eq!(active.border_left_color, parse_color("#545454"));
+        assert_eq!(active.border_right_color, parse_color("#a8a8a8"));
+        assert_eq!(active.border_bottom_color, parse_color("#a8a8a8"));
+    }
+
+    #[test]
+    fn tailwind_and_inline_backgrounds_suppress_ua_state_background() {
+        let node = button_node(button_props("bg-blue-500"), &[]);
+        assert_eq!(node.style.bg_color, parse_color("#3b82f6").unwrap());
+        assert!(node.hover_style.is_none());
+        assert_eq!(
+            node.active_style.expect("UA active border-color").bg_color,
+            [0.0, 0.0, 0.0, 0.0]
+        );
+
+        use morph_parser::StyleValue;
+        let style = HashMap::from([(
+            "background-color".to_string(),
+            StyleValue::Static("#0000ff".to_string()),
+        )]);
+        let node =
+            button_node(HashMap::from([("style".to_string(), JsxPropValue::Style(style))]), &[]);
+        assert_eq!(node.style.bg_color, parse_color("#0000ff").unwrap());
+        assert!(node.hover_style.is_none());
+
+        let style = HashMap::from([(
+            "background-color".to_string(),
+            StyleValue::Expr("accent".to_string()),
+        )]);
+        let node =
+            button_node(HashMap::from([("style".to_string(), JsxPropValue::Style(style))]), &[]);
+        assert!(node.reactive_style.contains_key("background-color"));
+        assert!(node.hover_style.is_none());
+    }
+
     #[test]
     fn embedded_logic_transpiles_to_cpp_premain() {
         use morph_parser::{
@@ -9071,8 +9357,18 @@ mod tests {
         assert_eq!(parse_box_sides("1px 2px 3px"), Some([Px(1.0), Px(2.0), Px(3.0), Px(2.0)]));
         assert_eq!(parse_box_sides("10% 2rem"), Some([Pct(10.0), Rem(2.0), Pct(10.0), Rem(2.0)]));
         assert_eq!(parse_box_sides("10px auto"), None);
+        assert_eq!(parse_box_sides("-5px"), None);
+        assert_eq!(parse_box_sides("10px -2px"), None);
         assert_eq!(parse_box_sides(""), None);
         assert_eq!(parse_border_radius("16px"), Some([Px(16.0), Px(16.0), Px(16.0), Px(16.0)]));
+        let mut style = IRStyle::default();
+        style.padding = [Px(4.0), Px(4.0), Px(4.0), Px(4.0)];
+        assert_eq!(apply_css_prop(&mut style, "padding", "-5px"), None);
+        assert_eq!(style.padding, [Px(4.0), Px(4.0), Px(4.0), Px(4.0)]);
+        assert_eq!(apply_css_prop(&mut style, "padding-left", "-1em"), None);
+        assert_eq!(style.padding[3], Px(4.0));
+        assert_eq!(apply_css_prop(&mut style, "padding", "0 2px"), Some("padding"));
+        assert_eq!(style.padding, [Px(0.0), Px(2.0), Px(0.0), Px(2.0)]);
         assert_eq!(parse_border_radius("4px 16px"), Some([Px(4.0), Px(16.0), Px(4.0), Px(16.0)]));
         assert_eq!(
             parse_border_radius("4px 16px 28px 40px"),
@@ -9084,6 +9380,18 @@ mod tests {
         );
         assert_eq!(parse_border_radius("50%"), Some([Pct(50.0), Pct(50.0), Pct(50.0), Pct(50.0)]));
         assert_eq!(parse_border_radius("10px auto"), None);
+    }
+
+    #[test]
+    fn margin_longhand_clears_auto() {
+        let mut style = IRStyle::default();
+        assert_eq!(apply_css_prop(&mut style, "margin", "auto"), Some("margin"));
+        assert_eq!(style.margin_auto, [true, true, true, true]);
+        assert_eq!(apply_css_prop(&mut style, "margin-left", "10px"), Some("margin"));
+        assert_eq!(style.margin[3], Length::Px(10.0));
+        assert_eq!(style.margin_auto, [true, true, true, false]);
+        assert_eq!(apply_css_prop(&mut style, "margin-left", "auto"), Some("margin"));
+        assert_eq!(style.margin_auto, [true, true, true, true]);
     }
 
     #[test]
@@ -9149,6 +9457,30 @@ mod tests {
         assert_eq!(style.flex_grow, 2.0);
         assert_eq!(style.flex_shrink, 1.0);
         assert_eq!(style.flex_basis, "0%");
+        // Lightning CSS canonicalizes these before the builder sees them:
+        // a bare basis implies `1 1`, and `grow basis` drops the implicit
+        // shrink 1 from the serialized shorthand.
+        apply_css_prop(&mut style, "flex", "0 100px");
+        assert_eq!(style.flex_grow, 0.0);
+        assert_eq!(style.flex_shrink, 1.0);
+        assert_eq!(style.flex_basis, "100px");
+        apply_css_prop(&mut style, "flex", "30px");
+        assert_eq!(style.flex_grow, 1.0);
+        assert_eq!(style.flex_shrink, 1.0);
+        assert_eq!(style.flex_basis, "30px");
+        apply_css_prop(&mut style, "flex", "2 3");
+        assert_eq!(style.flex_grow, 2.0);
+        assert_eq!(style.flex_shrink, 3.0);
+        assert_eq!(style.flex_basis, "0%");
+        apply_css_prop(&mut style, "flex", "1 0 30px");
+        assert_eq!(style.flex_grow, 1.0);
+        assert_eq!(style.flex_shrink, 0.0);
+        assert_eq!(style.flex_basis, "30px");
+        // Negative grow/shrink and surplus values are invalid.
+        apply_css_prop(&mut style, "flex", "-1");
+        assert_eq!(style.flex_grow, 1.0);
+        apply_css_prop(&mut style, "flex", "1 2 3 4");
+        assert_eq!(style.flex_grow, 1.0);
         apply_css_prop(&mut style, "border", "1px solid #232b3d");
         assert_eq!(style.border_width, Length::Px(1.0));
         assert_eq!(style.border_style, "solid");

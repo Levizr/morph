@@ -92,6 +92,19 @@ pub struct BuildOptions {
     pub native: NativeFlags,
 }
 
+fn backend_defines(opts: &BuildOptions) -> Vec<String> {
+    // `build.wayland: false` means X11-only — for dynamic builds as much as
+    // static ones. Without the define, a dynamic system GLFW auto-prefers
+    // Wayland on a Wayland session and pulls libdecor + GTK into the process
+    // even though the project (and build banner) says X11 only. Generated
+    // mains force GLFW_PLATFORM_X11 under this define.
+    if opts.wayland {
+        Vec::new()
+    } else {
+        vec!["-DMORPH_GLFW_X11_ONLY".into()]
+    }
+}
+
 impl Compiler {
     pub fn new(cxx: Option<String>) -> Self {
         let default = pick_cpp();
@@ -236,6 +249,7 @@ impl Compiler {
         opts: &BuildOptions,
     ) -> Result<()> {
         let mut cmd = vec![self.gpp.clone()];
+        cmd.extend(backend_defines(opts));
         // C++23: generated code uses std::println (<print>), which does not
         // exist in C++20 mode. pick_cpp already prefers g++-14 for this.
         cmd.push("-std=c++23".into());
@@ -847,5 +861,20 @@ mod tests {
         assert!(!opts.static_mode);
         assert!(!opts.wayland);
         assert!(!opts.system_freetype);
+    }
+
+    #[test]
+    fn x11_only_defines_backend_guard() {
+        // Both dynamic and static X11-only builds must force GLFW's X11
+        // backend; otherwise a Wayland session auto-selects Wayland and
+        // loads libdecor/GTK into an app that declared "X11 only".
+        let dynamic_x11 = BuildOptions::default();
+        assert_eq!(backend_defines(&dynamic_x11), vec!["-DMORPH_GLFW_X11_ONLY"]);
+
+        let static_x11 = BuildOptions { static_mode: true, ..BuildOptions::default() };
+        assert_eq!(backend_defines(&static_x11), vec!["-DMORPH_GLFW_X11_ONLY"]);
+
+        let with_wayland = BuildOptions { wayland: true, ..BuildOptions::default() };
+        assert_eq!(backend_defines(&with_wayland), Vec::<String>::new());
     }
 }

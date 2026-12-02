@@ -44,7 +44,7 @@ The missing italic, monospace, underline, strikethrough, and baseline effects de
 
 | Element | Notes |
 |---|---|
-| `<button>` | Clickable button. Has default hover/active styles. |
+| `<button>` | Clickable button. Has default hover/active styles; any author `background-color` or `border-color` overrides those built-in state styles. |
 | `<input>` | Text input field with caret, selection, undo/redo, and clipboard support. |
 | `<img>` | Image display (PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC). |
 | `<select>`, `<textarea>` | Registered but not fully implemented yet (render as inline-block containers; the linter flags them with `mx-tag-stub`). |

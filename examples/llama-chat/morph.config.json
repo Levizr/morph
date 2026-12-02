@@ -1,0 +1,28 @@
+{
+  "name": "llama-chat",
+  "entry": "src/App.mx",
+
+  "window": {
+    "width": 820,
+    "height": 620,
+    "minWidth": 520,
+    "minHeight": 420,
+    "title": "llama-chat"
+  },
+  "dependencies": {},
+  "cpp_sources": [],
+  "renderer": "flash",
+  "native": {
+    "include_dirs": ["native/include", "native/ggml/include"],
+    "library_dirs": ["native/lib"],
+    "libraries": ["llama", "ggml", "ggml-base"],
+    "cflags": ["-pthread"],
+    "ldflags": ["-Wl,-rpath,$ORIGIN/../../native/lib", "-pthread"]
+  },
+  "build": {
+    "wayland": false,
+    "system_freetype": false,
+    "upx": false,
+    "upx_version": ""
+  }
+}

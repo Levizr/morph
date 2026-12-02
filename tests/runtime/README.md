@@ -14,7 +14,7 @@ Fixtures are grouped by the subsystem they hold accountable:
 | `app/` | The app spine — components + cross-file state, C++ interop, windows, routing |
 | `render/` | Paint order and visual properties — culling, opacity, transform, z-index, hover |
 | `border/` | Border rendering — styles, per-side widths/colors, radius, Chrome parity |
-| `layout/` | Flex and full-UI layout breadth |
+| `layout/` | Flex, grid, box-model, conditional flow and full-UI layout breadth |
 | `reactivity/` | Keyed reconciliation and effects |
 | `widgets/` | Element behavior — `<input>`, the DOM event surface |
 | `css/` | CSS feature breadth — outline, typography, responsive `@media` variants |
@@ -34,6 +34,7 @@ Put a new fixture in the group matching what broke. A one-off repro goes in
 ./tests/runtime/check-color.sh     # headless reactive color parser (hex/alpha/transparent)
 ./tests/runtime/check-signal.sh    # headless signal overload selection for JsValue writes
 ./tests/runtime/check-size.sh      # assert size/hello-size stays under the byte budget
+./tests/runtime/check-memory.sh    # assert hello-size's private heap stays flat while idle
 ./tests/runtime/check-forge-math.sh  # forge DamageSet/TilePool/scroll-shift unit tests (g++-14, headless)
 ./tests/runtime/bench-forge.sh     # forge damage-model benchmarks + TU-exclusion nm checks
 ./tests/runtime/check-forge-pixels.sh  # headless EGL raster verification: real renderNode culling, scroll-shift, exclusion (skips green without EGL)

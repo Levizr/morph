@@ -14,28 +14,34 @@ Lengths accept: `px`, bare numbers (treated as px), `%`, `em`, `rem` (1rem = 16p
 |---|---|---|---|
 | `width` | `auto`, px, % | `auto` | |
 | `height` | `auto`, px, % | `auto` | |
-| `min-width` | px | `0` | |
-| `min-height` | px | `0` | |
-| `max-width` | px | — | Constrains child width in layout |
-| `max-height` | px | — | |
+| `min-width` | px | `0` | Content-box clamp. Wins when it conflicts with `max-width`. |
+| `min-height` | px | `0` | Content-box clamp. Wins when it conflicts with `max-height`. |
+| `max-width` | px | — | Content-box clamp; a zero max is honored. A border box never shrinks below its padding + border. |
+| `max-height` | px | — | Content-box clamp; a zero max is honored. A border box never shrinks below its padding + border. |
 
 ## Box Model
 
 | Property | Values | Default | Notes |
 |---|---|---|---|
-| `margin` | px, `auto` | `0` | Shorthand for all sides. `auto` = horizontal centering. |
-| `margin-top` | px | `0` | |
-| `margin-right` | px | `0` | |
-| `margin-bottom` | px | `0` | |
-| `margin-left` | px | `0` | |
-| `padding` | px | `0` | Shorthand for all sides. |
-| `padding-top` | px | `0` | |
-| `padding-right` | px | `0` | |
-| `padding-bottom` | px | `0` | |
-| `padding-left` | px | `0` | |
-| `box-sizing` | `content-box`, `border-box` | `content-box` | |
+| `margin` | px, `%`, `em`, `rem`, `auto` | `0` | Shorthand for all sides. `auto` centers on the main axis in block/flex/grid layout. Negative values are allowed. |
+| `margin-top` | px, `%`, `em`, `rem`, `auto` | `0` | A length replaces the corresponding shorthand `auto`. |
+| `margin-right` | px, `%`, `em`, `rem`, `auto` | `0` | |
+| `margin-bottom` | px, `%`, `em`, `rem`, `auto` | `0` | |
+| `margin-left` | px, `%`, `em`, `rem`, `auto` | `0` | |
+| `padding` | px, `%`, `em`, `rem` | `0` | Shorthand for all sides. Negative values are invalid and drop the declaration. |
+| `padding-top` | px, `%`, `em`, `rem` | `0` | |
+| `padding-right` | px, `%`, `em`, `rem` | `0` | |
+| `padding-bottom` | px, `%`, `em`, `rem` | `0` | |
+| `padding-left` | px, `%`, `em`, `rem` | `0` | |
+| `box-sizing` | `content-box`, `border-box` | `content-box` | Under `content-box`, `min-*`/`max-*` constrain the content box and padding/border are added on top. |
 
-`margin: auto` is re-resolved dynamically on window resize, so centered elements stay centered.
+`margin: auto` is re-resolved dynamically on window resize, so centered elements stay centered. In flex rows and columns, `auto` margins on either axis absorb free space before alignment, like the browser (for example, `margin-top: auto` pushes a row item to the bottom). Free space splits across every auto margin, so setting both margins centers the item.
+
+Adjacent vertical margins collapse: the gap is the largest positive margin plus the smallest negative one. Padding, borders, inline content, and formatting-context roots (flex, grid, inline-block, out-of-flow, and `overflow` other than `visible`) stop child margins from collapsing through the parent.
+
+When `min-width`/`min-height` conflict with their `max-*` counterpart, the minimum wins. A border box never becomes smaller than its padding plus border, even with `box-sizing: border-box`, `width: 0`, or `max-width: 0`; the content box floors at zero and the box keeps its padding size.
+
+Vertical padding on non-replaced inline elements paints outside the line box and does not increase the line height, matching the browser box model.
 
 ## Visual
 

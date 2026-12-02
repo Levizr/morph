@@ -1,0 +1,35 @@
+import "./style.css"
+import { morphState } from "morph"
+
+export const windowConfig = { title: "ButtonDefaults", width: 640, height: 420 }
+
+export default function App() {
+  const [accent, setAccent] = morphState("#8b5cf6")
+
+  return (
+    <body>
+      <div className="screen">
+        <div className="row">
+          <span className="label">default</span>
+          <button id="btn-default">press me</button>
+        </div>
+        <div className="row">
+          <span className="label">base blue</span>
+          <button className="btn-blue" id="btn-blue">press me</button>
+        </div>
+        <div className="row">
+          <span className="label">inline blue</span>
+          <button className="btn-inline" id="btn-inline" style={{ backgroundColor: "#0ea5e9" }}>press me</button>
+        </div>
+        <div className="row">
+          <span className="label">reactive blue</span>
+          <button className="btn-reactive" id="btn-reactive" style={{ backgroundColor: accent }} onClick={() => setAccent(accent === "#8b5cf6" ? "#ec4899" : "#8b5cf6")}>press me</button>
+        </div>
+        <div className="row">
+          <span className="label">hover only</span>
+          <button className="btn-hover" id="btn-hover">press me</button>
+        </div>
+      </div>
+    </body>
+  )
+}

@@ -380,6 +380,91 @@ static void testLengthLerp()
     CHECK(!out.left.isPercent() && near(out.left.value, 50.0f), "px insets lerp");
 }
 
+// Negative margins collapse as max(positive) + min(negative), not max().
+static void testNegativeMarginCollapse()
+{
+#ifdef MORPH_FEATURE_MARGIN_COLLAPSE
+    LayoutNode holder;
+    LayoutNode* a = makeBox(-1.0f, 10.0f);
+    LayoutNode* b = makeBox(-1.0f, 10.0f);
+    a->style.margin[2].value = -10.0f;
+    b->style.margin[0].value = 20.0f;
+    attach(&holder, a);
+    attach(&holder, b);
+    holder.layout(0.0f, 0.0f, 800.0f, 0.0f, nullptr);
+    CHECK(near(a->y + a->h + 10.0f, b->y), "opposite sibling margins collapse to 10");
+
+    LayoutNode holder2;
+    LayoutNode* c = makeBox(-1.0f, 10.0f);
+    LayoutNode* d = makeBox(-1.0f, 10.0f);
+    c->style.margin[2].value = -10.0f;
+    d->style.margin[0].value = -5.0f;
+    attach(&holder2, c);
+    attach(&holder2, d);
+    holder2.layout(0.0f, 0.0f, 800.0f, 0.0f, nullptr);
+    CHECK(near(d->y, 0.0f), "negative sibling margins use the most negative");
+#else
+    (void)makeBox;
+#endif
+}
+
+// A formatting-context root keeps its child's margin inside instead of
+// passing it through to the parent.
+static void testBfcContainsChildMargin()
+{
+#ifdef MORPH_FEATURE_MARGIN_COLLAPSE
+    LayoutNode holder;
+    LayoutNode* parent = makeBox(-1.0f, -1.0f);
+    parent->style.overflowY = CSS::Overflow::Hidden;
+    LayoutNode* child = makeBox(-1.0f, 10.0f);
+    child->style.margin[0].value = 20.0f;
+    attach(&holder, parent);
+    attach(parent, child);
+    holder.layout(0.0f, 0.0f, 800.0f, 0.0f, nullptr);
+    CHECK(near(parent->y, 0.0f), "BFC parent starts at its container top");
+    CHECK(near(child->y, 20.0f), "BFC keeps the child margin inside");
+    CHECK(near(parent->h, 30.0f), "BFC height includes the child margin");
+
+    // overflow:clip clips paint but does not establish a formatting
+    // context, so the child margin still collapses through the parent.
+    LayoutNode holder2;
+    LayoutNode* clipParent = makeBox(-1.0f, -1.0f);
+    clipParent->style.overflowY = CSS::Overflow::Clip;
+    LayoutNode* clipChild = makeBox(-1.0f, 10.0f);
+    clipChild->style.margin[0].value = 20.0f;
+    attach(&holder2, clipParent);
+    attach(clipParent, clipChild);
+    holder2.layout(0.0f, 0.0f, 800.0f, 0.0f, nullptr);
+    CHECK(near(clipParent->h, 10.0f), "clip parent height excludes the collapsed margin");
+    CHECK(near(holder2.m_computedMargin[0], 20.0f), "clip parent passes the collapsed margin up");
+    CHECK(near(clipChild->y, 0.0f), "clip child sits at the parent's collapsed top");
+#else
+    (void)makeBox;
+#endif
+}
+
+// An inline element's vertical padding paints outside the line box, so the
+// line height and the element's own padded border box diverge.
+static void testInlineVerticalPadding()
+{
+#ifdef MORPH_FEATURE_INLINE
+    LayoutNode holder;
+    LayoutNode* line = makeBox(-1.0f, -1.0f);
+    LayoutNode* span = makeBox(20.0f, 10.0f);
+    span->style.display = CSS::Display::Inline;
+    span->style.padding[0].value = 20.0f;
+    span->style.padding[2].value = 20.0f;
+    attach(&holder, line);
+    attach(line, span);
+    holder.layout(0.0f, 0.0f, 800.0f, 0.0f, nullptr);
+    CHECK(near(line->h, 10.0f), "inline padding does not grow the line box");
+    CHECK(near(span->h, 50.0f), "inline box keeps its padded height");
+    CHECK(near(span->y, -20.0f), "inline padding paints above the line");
+#else
+    (void)makeBox;
+#endif
+}
+
 int main()
 {
     testWhitespaceCollapse();
@@ -397,6 +482,9 @@ int main()
 #ifdef MORPH_FEATURE_MIN_MAX
     testAbsBottomMinHeight();
 #endif
+    testNegativeMarginCollapse();
+    testBfcContainsChildMargin();
+    testInlineVerticalPadding();
     testLengthLerp();
     std::printf("[position-layout-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

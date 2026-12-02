@@ -1,0 +1,47 @@
+{
+  "name": "js",
+  "entry": "src/App.mx",
+  "output": ".morph/output",
+  "window": {
+    "width": 800,
+    "height": 600,
+    "title": "js",
+    "parent": "",
+    "modal": false,
+    "role": ""
+  },
+  "renderer": "flash",
+  "types": "infer",
+  "dependencies": {},
+  "cpp_sources": [],
+  "native": {
+    "include_dirs": [],
+    "library_dirs": [],
+    "libraries": [],
+    "cflags": [],
+    "ldflags": []
+  },
+  "node_bridge": false,
+  "build": {
+    "wayland": false,
+    "system_freetype": false,
+    "upx": true,
+    "upx_version": "",
+    "upx_flags": [],
+    "cxx": "",
+    "dev_cxx": "",
+    "cmake": ""
+  },
+  "lint": {
+    "disable": [],
+    "severities": {}
+  },
+  "runtime": {
+    "type": "cpp",
+    "version": "0.1.0"
+  },
+  "navigation": {
+    "cache": 0
+  },
+  "env": {}
+}

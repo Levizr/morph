@@ -87,13 +87,21 @@ int main(int argc, char** argv) {
         }
     }
     glfwSetErrorCallback(glfw_error_cb);
-    // Testing on Wayland sessions: GLFW 3.4 auto-prefers Wayland.
-    // X11 can be forced via MORPH_GLFW_X11 env var.
+    // Project built with `build.wayland: false`: force X11. GLFW 3.4
+    // otherwise auto-prefers Wayland on a Wayland session, pulling
+    // libdecor + GTK into the process despite the X11-only build. A
+    // Wayland-enabled build still honours MORPH_GLFW_X11 as an override.
+#if defined(MORPH_GLFW_X11_ONLY) && defined(__linux__)
+#ifdef GLFW_PLATFORM_X11
+    glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+#endif
+#else
     if (std::getenv("MORPH_GLFW_X11") != nullptr) {
 #ifdef GLFW_PLATFORM_X11
         glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
 #endif
     }
+#endif
     if (!glfwInit()) {
         fprintf(stderr, "[morph] glfwInit() failed\n");
         return 1;

@@ -294,6 +294,124 @@ static void testColumnStretchWithMargins()
     CHECK(near(child->w, 280.0f), "stretched width subtracts both horizontal margins");
 }
 
+// Cross-axis auto margins absorb free space before align-self/items.
+static void testCrossAxisAutoMargin()
+{
+    LayoutNode flex;
+    rowContainer(flex, 200.0f, 100.0f);
+    LayoutNode* child = box(50.0f, 20.0f);
+    child->style.margin[0].value = 0.0f;
+    child->style.marginAuto[0] = true;
+    attach(&flex, child);
+
+    flex.layout(0.0f, 0.0f, 200.0f, 100.0f, nullptr);
+
+    CHECK(near(child->y, 80.0f), "row margin-top:auto pushes the item to the bottom");
+    CHECK(near(child->h, 20.0f), "cross auto margin suppresses stretch");
+
+    LayoutNode flex2;
+    rowContainer(flex2, 200.0f, 100.0f);
+    LayoutNode* both = box(50.0f, 20.0f);
+    both->style.margin[0].value = 0.0f;
+    both->style.margin[2].value = 0.0f;
+    both->style.marginAuto[0] = true;
+    both->style.marginAuto[2] = true;
+    attach(&flex2, both);
+    flex2.layout(0.0f, 0.0f, 200.0f, 100.0f, nullptr);
+    CHECK(near(both->y, 40.0f), "two cross auto margins center the item");
+}
+
+// Main-axis auto margins absorb free space before justify-content. Free
+// space splits per auto margin, so both margins on one item center it.
+static void testMainAxisAutoMargin()
+{
+    LayoutNode flex;
+    rowContainer(flex, 200.0f, 100.0f);
+    LayoutNode* both = box(50.0f, 20.0f);
+    both->style.marginAuto[3] = true;
+    both->style.marginAuto[1] = true;
+    attach(&flex, both);
+
+    flex.layout(0.0f, 0.0f, 200.0f, 100.0f, nullptr);
+
+    CHECK(near(both->x, 75.0f), "two main auto margins center the row item");
+
+    LayoutNode flex2;
+    rowContainer(flex2, 200.0f, 100.0f);
+    LayoutNode* one = box(50.0f, 20.0f);
+    one->style.marginAuto[3] = true;
+    attach(&flex2, one);
+    flex2.layout(0.0f, 0.0f, 200.0f, 100.0f, nullptr);
+    CHECK(near(one->x, 150.0f), "one main auto margin pushes the item to the far side");
+
+    // Mixed line: three auto margins share the 150px of free space equally.
+    LayoutNode flex3;
+    rowContainer(flex3, 200.0f, 100.0f);
+    LayoutNode* left = box(25.0f, 20.0f);
+    left->style.marginAuto[3] = true;
+    left->style.marginAuto[1] = true;
+    LayoutNode* right = box(25.0f, 20.0f);
+    right->style.marginAuto[3] = true;
+    attach(&flex3, left);
+    attach(&flex3, right);
+    flex3.layout(0.0f, 0.0f, 200.0f, 100.0f, nullptr);
+    CHECK(near(left->x, 50.0f), "three auto margins split the free space per margin");
+    CHECK(near(right->x, 175.0f), "later item starts after the centered item plus its margins");
+}
+
+// Percentage padding always resolves against the containing-block width,
+// including a column flex item's vertical padding used with a flex basis.
+static void testColumnFlexBasisPercentPadding()
+{
+    LayoutNode flex;
+    columnContainer(flex, 200.0f, 100.0f);
+    LayoutNode* child = new LayoutNode();
+    child->style.flexBasis = "20%";
+    child->style.padding[0] = pct(10.0f);
+    child->style.padding[2] = pct(10.0f);
+    attach(&flex, child);
+
+    flex.layout(0.0f, 0.0f, 200.0f, 100.0f, nullptr);
+
+    CHECK(near(child->h, 60.0f), "percentage vertical padding uses CB width, not height");
+}
+
+// A zero max still clamps a flex-grown item, leaving its share unused.
+static void testFlexGrowZeroMax()
+{
+    LayoutNode flex;
+    rowContainer(flex, 200.0f, 100.0f);
+    LayoutNode* child = box(50.0f, 20.0f);
+    child->style.flexGrow = 1.0f;
+    child->style.maxWidth = px(0.0f);
+    attach(&flex, child);
+
+    flex.layout(0.0f, 0.0f, 200.0f, 100.0f, nullptr);
+    CHECK(near(child->w, 0.0f), "max-width:0 clamps after flex grow");
+}
+
+// A definite cross size fixes the line: stretch stops at the container's
+// height, but an item cannot shrink below its own padding floor.
+static void testDefiniteCrossStretch()
+{
+    LayoutNode flex;
+    rowContainer(flex, 100.0f, 40.0f);
+    LayoutNode* padded = new LayoutNode();
+    padded->style.flexBasis = "10px";
+    padded->style.boxSizing = CSS::BoxSizing::BorderBox;
+    for (int i = 0; i < 4; i++) padded->style.padding[i] = px(20.0f);
+    LayoutNode* tall = new LayoutNode();
+    tall->style.flexBasis = "10px";
+    tall->style.boxSizing = CSS::BoxSizing::BorderBox;
+    for (int i = 0; i < 4; i++) tall->style.padding[i] = px(60.0f);
+    attach(&flex, padded);
+    attach(&flex, tall);
+
+    flex.layout(0.0f, 0.0f, 100.0f, 40.0f, nullptr);
+    CHECK(near(padded->h, 40.0f), "stretch uses the definite container height");
+    CHECK(near(tall->h, 120.0f), "stretch never shrinks below the padding floor");
+}
+
 int main()
 {
     testGrowWithSpaceBetween();
@@ -303,6 +421,11 @@ int main()
     testEmptyAutoItemDoesNotStealWidth();
     testAutoHeightColumnKeepsIntrinsicHeights();
     testColumnStretchWithMargins();
+    testCrossAxisAutoMargin();
+    testMainAxisAutoMargin();
+    testColumnFlexBasisPercentPadding();
+    testFlexGrowZeroMax();
+    testDefiniteCrossStretch();
     testRootPercentHeightSurvivesRelayout();
     std::printf("[flex-layout-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

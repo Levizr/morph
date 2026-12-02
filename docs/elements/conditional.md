@@ -83,3 +83,11 @@ function statusColor(status: string): string {
 ## Conditional Rendering vs CSS `display: none`
 
 Conditional rendering removes the element from the tree entirely. CSS `display: none` keeps it in the tree but hides it visually. Use conditional rendering when you want to fully remove elements (less memory, fewer nodes to layout). Use `display: none` when you want to toggle visibility quickly without re-creating the element.
+
+The branch swap happens inside a zero-size mount point. When no branch is
+mounted, Morph marks that mount point `display: none`, so a hidden conditional
+does not occupy a flex or grid slot — it contributes no gap, `flex-grow`
+share, or grid cell. While a branch is mounted, the mount point takes that
+branch's display (`inline`, `inline-block`, or `flex`), so a conditional
+button or span keeps the surrounding inline flow instead of being pushed onto
+its own block line.

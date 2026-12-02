@@ -1,0 +1,34 @@
+body {
+  margin: 16px;
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+  padding: 8px;
+  margin-bottom: 16px;
+  background-color: #f1f5f9;
+}
+
+.sized {
+  width: 90px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.plain {
+  padding: 8px;
+  margin-bottom: 16px;
+  background-color: #eef2ff;
+}
+
+.grow {
+  flex: 1;
+  width: 100%;
+  height: 36px;
+  box-sizing: border-box;
+}
+
+#toggle {
+  margin-top: 8px;
+}

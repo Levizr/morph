@@ -161,7 +161,7 @@ Example:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `wayland` | bool | `false` | Enable GLFW Wayland backend (adds ~150 KB + deps). |
+| `wayland` | bool | `false` | Enable GLFW Wayland backend (adds ~150 KB + deps). When `false`, the generated app forces GLFW's X11 backend even on a Wayland session, so libdecor/GTK are not loaded. |
 | `system_freetype` | bool | `false` | Use system `libfreetype.a` instead of the trimmed self-built copy. |
 | `upx` | bool | `true` | Compress the final binary with UPX. |
 | `upx_version` | string | `""` | Pin a specific UPX release (e.g. `"4.2.4"`). Empty uses system/default. |

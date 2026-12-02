@@ -1,0 +1,119 @@
+import { morphEffect, morphState, useWindow } from 'morph'
+
+import { messages, setMessages, reply, setReply, busy, setBusy, status, setStatus } from './ChatStore.mx'
+import { loadModel, startCompletion, stopCompletion, clearHistory } from './native.cpp'
+
+import "./style.css"
+
+export const windowConfig = {
+  title: "llama-chat",
+  width: 820,
+  height: 620,
+  minWidth: 520,
+  minHeight: 420
+}
+
+
+// The C++ worker thread calls these through morph_api.h. Shared setters are
+// mutex-protected, so streaming tokens can land from any thread.
+function appendToken(piece: string): void {
+  setReply(reply + piece)
+}
+
+function finishReply(): void {
+  setMessages([...messages, "assistant|" + reply])
+  setReply("")
+  setBusy(false)
+}
+
+function reportStatus(text: string): void {
+  setStatus(text)
+}
+
+function clearMessages(): void {
+  setMessages([])
+  setReply("")
+  setBusy(false)
+}
+
+export default function App() {
+  const [draft, setDraft] = morphState("")
+  const [showSettings, setShowSettings] = morphState(false);
+
+  const win = useWindow();
+
+  console.log(win, win.title)
+  win.show();
+
+  morphEffect(() => { loadModel() }, [])
+
+  function send(): void {
+    const text = draft
+    if (text === "" || busy) return;
+    setMessages([...messages, "you|" + text])
+    setDraft("")
+    setReply("")
+    setBusy(true)
+    startCompletion(text)
+  }
+
+  function handleKey(e): void {
+    if (e.repeat) return
+    if (String(e.key) === "Enter" || String(e.code) === "Enter") send()
+  }
+
+  function reset(): void {
+    clearHistory()
+    clearMessages()
+  }
+
+  return (
+    <body onKeyDown={(e) => handleKey(e)}>
+      <div className="app" id="app">
+        <h1>
+          {}
+        </h1>
+        <div className="header" id="header">
+          <div className="title" id="title">llama-chat</div>
+          <div className="status" id="status">{status}</div>
+          <button className="ghost" id="clear" onClick={() => reset()}>Clear</button>
+        </div>
+
+        <div className="transcript" id="transcript">
+          {messages.map((m, i) => (
+            <div key={i} className={m.indexOf("you|") === 0 ? "msg user" : "msg bot"}>
+              <div className="role">{m.indexOf("you|") === 0 ? "You" : "Assistant"}</div>
+              <div className="bubble"
+                style={{
+                  backgroundColor: m.indexOf("you|") === 0 ? "#3657d6" : "#222b38",
+                  color: m.indexOf("you|") === 0 ? "#ffffff" : "#e8edf5"
+                }}>
+                {m.slice(m.indexOf("|") + 1)}
+              </div>
+            </div>
+          ))}
+          {reply !== "" && (
+            <div className="msg bot" id="streaming">
+              <div className="role">Assistant</div>
+              <div className="bubble">{reply}</div>
+            </div> 
+          )}
+          {busy && reply === "" && <div className="typing" id="typing">thinking…</div>}
+          {messages.length === 0 && reply === "" && (
+            <div className="empty" id="empty">Ask a question to start chatting with a local model.</div>
+          )}
+        </div>
+
+        <div className="composer" id="composer">
+          <input id="prompt" className="prompt" placeholder="Ask something…"
+            value={draft} onInput={(e) => setDraft(e.value)} onKeyDown={(e) => handleKey(e)} />
+          {busy ? (
+            <button className="action stop" id="stop" onClick={() => stopCompletion()}>Stop</button>
+          ) : (
+            <button className="action" id="send" onClick={() => send()}>Send</button>
+          )}
+        </div>
+      </div>
+    </body>
+  )
+}

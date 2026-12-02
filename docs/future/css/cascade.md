@@ -23,6 +23,7 @@ Today styles resolve mostly at IR-build time (inline > Tailwind > CSS rules > UA
 | Runtime `:hover` / `:active` style deltas | ✅ Shipped |
 | Runtime ancestor-hover state machine | 🟡 Runtime path exists; build codegen does not emit rules yet |
 | Builder cascade (inline > Tailwind > CSS rules > defaults) | ✅ Shipped |
+| Author-over-UA precedence for UA `:hover`/`:active` defaults | ✅ Shipped — UA state values fill only properties the author left untouched |
 | Cascade resolver | ❌ Not built — planned as a Rust stage in the IR pipeline |
 
 ## Planned behavior
@@ -53,3 +54,9 @@ The C++ side then deserializes or emits the final computed style — **pixel-ide
 3. Wire `!important` and source-order semantics
 4. Extend `morph check` cascade diagnostics
 5. Fuzz-test against browser cascade behavior on the existing examples
+
+## Decision log
+
+| Date | Decision | Rationale |
+|---|---|---|
+| 2026-11-30 | UA `:hover`/`:active` defaults only fill properties the author left untouched | Author origin outranks UA origin in browsers regardless of specificity, so a base `background-color` must keep winning while a button is hovered or pressed |

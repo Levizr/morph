@@ -156,17 +156,19 @@ const fn intersect_media(outer: Option<&CssMedia>, inner: CssMedia) -> CssMedia 
 
 fn style_declarations(
     declarations: &lightningcss::declaration::DeclarationBlock<'_>,
-) -> HashMap<String, String> {
-    let mut properties = HashMap::new();
+) -> Vec<(String, String)> {
+    // Source order matters: `margin: auto; margin-left: 10px` must apply
+    // the longhand last, exactly like the browser cascade.
+    let mut properties = Vec::new();
     for prop in &declarations.declarations {
         let name = prop.property_id().to_css_string(PrinterOptions::default()).unwrap_or_default();
         let value = prop.value_to_css_string(PrinterOptions::default()).unwrap_or_default();
-        properties.insert(name, value);
+        properties.push((name, value));
     }
     for prop in &declarations.important_declarations {
         let name = prop.property_id().to_css_string(PrinterOptions::default()).unwrap_or_default();
         let value = prop.value_to_css_string(PrinterOptions::default()).unwrap_or_default();
-        properties.insert(name, value);
+        properties.push((name, value));
     }
     properties
 }
@@ -201,7 +203,8 @@ fn collect_keyframes(
         if offsets.is_empty() {
             continue;
         }
-        let properties = style_declarations(&kf.declarations);
+        let properties: HashMap<String, String> =
+            style_declarations(&kf.declarations).into_iter().collect();
         for offset in offsets {
             match entry.iter_mut().find(|kf| (kf.offset - offset).abs() < 1e-9) {
                 Some(existing) => {

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Box Model parity</title>
+<link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+  <div class="neg-scene scene" id="neg-scene">
+    <div class="neg-a" id="neg-a"></div>
+    <div class="neg-b" id="neg-b"></div>
+    <div class="neg-c" id="neg-c"></div>
+    <div class="neg-d" id="neg-d"></div>
+  </div>
+
+  <div class="bfc-scene scene" id="bfc-scene">
+    <div class="bfc-child" id="bfc-child"></div>
+  </div>
+
+  <div class="flex-bottom scene" id="flex-bottom">
+    <div class="flex-bottom-item" id="flex-bottom-item"></div>
+  </div>
+  <div class="flex-center scene" id="flex-center">
+    <div class="flex-center-item" id="flex-center-item"></div>
+  </div>
+  <div class="flex-right scene" id="flex-right">
+    <div class="flex-right-item" id="flex-right-item"></div>
+  </div>
+
+  <div class="cb-scene scene" id="cb-scene">
+    <div class="cb-min" id="cb-min"></div>
+    <div class="cb-max" id="cb-max"></div>
+    <div class="cb-maxh" id="cb-maxh"></div>
+  </div>
+
+  <div class="inline-scene scene" id="inline-scene">
+    <span class="inline-pad" id="inline-pad">AA</span>
+  </div>
+
+  <div class="auto-scene scene" id="auto-scene">
+    <div class="auto-box" id="auto-box"></div>
+  </div>
+
+  <div class="pad-scene scene" id="pad-scene">
+    <div class="pad-bad" id="pad-bad"></div>
+    <div class="pad-good" id="pad-good"></div>
+  </div>
+</body>
+</html>

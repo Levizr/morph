@@ -1,0 +1,52 @@
+body {
+  background-color: #0f172a;
+  color: #e2e8f0;
+  font-size: 15px;
+}
+
+.screen {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 32px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.label {
+  width: 120px;
+  color: #94a3b8;
+}
+
+button {
+  padding: 8px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.btn-blue {
+  background-color: #2563eb;
+  color: #ffffff;
+  border: 1px solid #1d4ed8;
+}
+
+.btn-inline {
+  border: 1px solid #0284c7;
+}
+
+.btn-reactive {
+  border: 1px solid #7c3aed;
+}
+
+.btn-hover {
+  background-color: #6366f1;
+  color: #ffffff;
+}
+
+.btn-hover:hover {
+  background-color: #22c55e;
+}

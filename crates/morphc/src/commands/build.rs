@@ -492,7 +492,7 @@ pub(crate) fn run(
     // dynamically at runtime (docs/dev/bugs#2): the IR static style never
     // sees a runtime class swap, so the rules are scanned directly.
     for (_, rule) in &css_rules {
-        fs.scan_css_map(&rule.properties);
+        fs.scan_css_pairs(&rule.properties);
     }
     for (route, _) in &routes_ir {
         fs.note_route_ownership(&route.parent, route.modal, &route.role);

@@ -160,6 +160,40 @@ static void testMinMaxUnits()
     CHECK(near(child->w, 80.0f), "em min-width clamps");
 }
 
+// min/max constrain the content box; a content-box element adds its
+// padding/border allowance back into the border-box clamp.
+static void testMinMaxWithPadding()
+{
+    LayoutNode holder;
+    LayoutNode* minBox = makeBox();
+    minBox->style.explicitWidth = pxLen(10.0f);
+    minBox->style.explicitHeight = pxLen(10.0f);
+    minBox->style.minWidth = pxLen(100.0f);
+    minBox->style.minHeight = pxLen(100.0f);
+    minBox->style.padding[0] = pxLen(20.0f);
+    minBox->style.padding[1] = pxLen(20.0f);
+    minBox->style.padding[2] = pxLen(20.0f);
+    minBox->style.padding[3] = pxLen(20.0f);
+    attach(&holder, minBox);
+
+    LayoutNode* maxBox = makeBox();
+    maxBox->style.explicitWidth = pxLen(300.0f);
+    maxBox->style.explicitHeight = pxLen(300.0f);
+    maxBox->style.maxWidth = pxLen(100.0f);
+    maxBox->style.maxHeight = pxLen(100.0f);
+    maxBox->style.padding[0] = pxLen(20.0f);
+    maxBox->style.padding[1] = pxLen(20.0f);
+    maxBox->style.padding[2] = pxLen(20.0f);
+    maxBox->style.padding[3] = pxLen(20.0f);
+    attach(&holder, maxBox);
+
+    holder.layout(0.0f, 0.0f, 1000.0f, 600.0f, nullptr);
+    CHECK(near(minBox->w, 140.0f), "content-box min-width includes padding");
+    CHECK(near(minBox->h, 140.0f), "content-box min-height includes padding");
+    CHECK(near(maxBox->w, 140.0f), "content-box max-width includes padding");
+    CHECK(near(maxBox->h, 140.0f), "content-box max-height includes padding");
+}
+
 // The shared CSS length parser: physical folding, case, rejections.
 static void testParseCssLength()
 {
@@ -175,6 +209,87 @@ static void testParseCssLength()
     CHECK(!parseCssLength("", l), "empty rejected");
 }
 
+// CSS clamps max first, then min: when min-width > max-width, min wins.
+static void testMinWinsOverMax()
+{
+    LayoutNode holder;
+    LayoutNode* child = makeBox();
+    child->style.explicitWidth = pxLen(10.0f);
+    child->style.explicitHeight = pxLen(10.0f);
+    child->style.minWidth = pxLen(120.0f);
+    child->style.maxWidth = pxLen(40.0f);
+    child->style.minHeight = pxLen(120.0f);
+    child->style.maxHeight = pxLen(40.0f);
+    attach(&holder, child);
+
+    holder.layout(0.0f, 0.0f, 1000.0f, 600.0f, nullptr);
+    CHECK(near(child->w, 120.0f), "min-width wins over a smaller max-width");
+    CHECK(near(child->h, 120.0f), "min-height wins over a smaller max-height");
+}
+
+// A zero max is a real clamp, not an absent one.
+static void testZeroMaxClampsToZero()
+{
+    LayoutNode holder;
+    LayoutNode* child = makeBox();
+    child->style.explicitWidth = pxLen(50.0f);
+    child->style.explicitHeight = pxLen(50.0f);
+    child->style.maxWidth = pxLen(0.0f);
+    child->style.maxHeight = pxLen(0.0f);
+    attach(&holder, child);
+
+    holder.layout(0.0f, 0.0f, 1000.0f, 600.0f, nullptr);
+    CHECK(near(child->w, 0.0f), "max-width:0 clamps the width to zero");
+    CHECK(near(child->h, 0.0f), "max-height:0 clamps the height to zero");
+}
+
+// The border box never shrinks below its padding + border, for explicit
+// border-box sizes, zero max clamps, and auto widths in a narrow parent.
+static void testBorderBoxFloorsAtPadding()
+{
+    LayoutNode holder;
+
+    LayoutNode* explicitBox = makeBox();
+    explicitBox->style.boxSizing = CSS::BoxSizing::BorderBox;
+    explicitBox->style.explicitWidth = pxLen(20.0f);
+    explicitBox->style.explicitHeight = pxLen(20.0f);
+    explicitBox->style.padding[0] = pxLen(20.0f);
+    explicitBox->style.padding[1] = pxLen(20.0f);
+    explicitBox->style.padding[2] = pxLen(20.0f);
+    explicitBox->style.padding[3] = pxLen(20.0f);
+    attach(&holder, explicitBox);
+
+    LayoutNode* maxBox = makeBox();
+    maxBox->style.boxSizing = CSS::BoxSizing::BorderBox;
+    maxBox->style.explicitWidth = pxLen(50.0f);
+    maxBox->style.explicitHeight = pxLen(50.0f);
+    maxBox->style.maxWidth = pxLen(0.0f);
+    maxBox->style.maxHeight = pxLen(0.0f);
+    maxBox->style.padding[0] = pxLen(20.0f);
+    maxBox->style.padding[1] = pxLen(20.0f);
+    maxBox->style.padding[2] = pxLen(20.0f);
+    maxBox->style.padding[3] = pxLen(20.0f);
+    attach(&holder, maxBox);
+
+    LayoutNode* narrow = new LayoutNode();
+    narrow->style.explicitWidth = pxLen(10.0f);
+    LayoutNode* autoBox = makeBox();
+    autoBox->style.boxSizing = CSS::BoxSizing::BorderBox;
+    autoBox->style.padding[0] = pxLen(20.0f);
+    autoBox->style.padding[1] = pxLen(20.0f);
+    autoBox->style.padding[2] = pxLen(20.0f);
+    autoBox->style.padding[3] = pxLen(20.0f);
+    attach(narrow, autoBox);
+    attach(&holder, narrow);
+
+    holder.layout(0.0f, 0.0f, 1000.0f, 600.0f, nullptr);
+    CHECK(near(explicitBox->w, 40.0f), "border-box width floors at padding");
+    CHECK(near(explicitBox->h, 40.0f), "border-box height floors at padding");
+    CHECK(near(maxBox->w, 40.0f), "zero max-width floors at padding");
+    CHECK(near(maxBox->h, 40.0f), "zero max-height floors at padding");
+    CHECK(near(autoBox->w, 40.0f), "narrow auto width floors at padding");
+}
+
 int main()
 {
     testEmCompounding();
@@ -183,6 +298,10 @@ int main()
     testViewportUnits();
     testBoxUnits();
     testMinMaxUnits();
+    testMinMaxWithPadding();
+    testMinWinsOverMax();
+    testZeroMaxClampsToZero();
+    testBorderBoxFloorsAtPadding();
     testParseCssLength();
     std::printf("[units-layout-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

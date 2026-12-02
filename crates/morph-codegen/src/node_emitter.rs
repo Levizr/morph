@@ -1524,9 +1524,9 @@ pub fn emit_node_with_state(
 /// a flex role (e.g. a `flex: 1` screen swapped by tabs), the wrapper's plain
 /// block box would sit between the flex parent and the flex child and silently
 /// break grow propagation (the child shrink-wraps to intrinsic content).
-/// Copying the flex role onto the wrapper makes the swap transparent.
-/// Only flex-role props are copied, so non-flex branches (login cards, inline
-/// spans, toasts) emit byte-identical output to before.
+/// Copying the flex role onto the wrapper makes the swap transparent. Only
+/// flex-role props are copied here; the branch's display is handled by
+/// [`conditional_wrapper_display`].
 fn conditional_flex_passthrough(node_id: &str, style: &IRStyle) -> Vec<String> {
     let mut lines = Vec::new();
     let ind = format!("{node_id}->style");
@@ -1573,6 +1573,24 @@ fn conditional_flex_passthrough(node_id: &str, style: &IRStyle) -> Vec<String> {
     lines
 }
 
+/// Display the conditional mount point needs while a branch is mounted.
+/// The wrapper stands in for the branch in the parent's formatting context,
+/// so inline and inline-block branches must not be blockified by it. Flex
+/// branches keep their flex-container role; `none` keeps a statically hidden
+/// branch hidden.
+fn conditional_wrapper_display(node: &IRNode) -> &'static str {
+    if node.node_type == "__text__" || node.node_type == "__expr__" {
+        return "CSS::Display::Inline";
+    }
+    match node.style.display.as_str() {
+        "flex" => "CSS::Display::Flex",
+        "inline" => "CSS::Display::Inline",
+        "inline-block" => "CSS::Display::InlineBlock",
+        "none" => "CSS::Display::None",
+        _ => "CSS::Display::Block",
+    }
+}
+
 fn emit_conditional(
     node: &IRNode,
     parent_id: Option<&str>,
@@ -1615,7 +1633,18 @@ fn emit_conditional(
         else_var = en.node_id.clone();
         break;
     }
-    lines.push(format!("{}->m_associatedEffects.push_back(morph::create_effect([{}, {then_slot}, {else_slot}]() {{", node.node_id, node.node_id));
+    // The mount point is permanent, so flex/grid must not count it as an
+    // item while no branch is mounted. While a branch is mounted it takes
+    // that branch's display so inline branches keep the surrounding flow
+    // instead of being blockified by the wrapper.
+    let then_display =
+        node.then_nodes.first().map_or("CSS::Display::None", conditional_wrapper_display);
+    let else_display =
+        node.else_nodes.first().map_or("CSS::Display::None", conditional_wrapper_display);
+    lines.push(format!(
+        "{}->m_associatedEffects.push_back(morph::create_effect([{}, {then_slot}, {else_slot}]() {{",
+        node.node_id, node.node_id
+    ));
     let bi = format!("{indent}    ");
     lines.push(format!(
         "{bi}if ({}) {{",
@@ -1642,6 +1671,10 @@ fn emit_conditional(
         lines.push(format!("{bi}        *{then_slot} = {then_var};"));
         lines.push(format!("{bi}    }}"));
     }
+    lines.push(format!(
+        "{bi}    {}->style.display = *{then_slot} ? {then_display} : CSS::Display::None;",
+        node.node_id
+    ));
     lines.push(format!("{bi}}} else {{"));
     lines.push(format!("{bi}    if (*{then_slot}) {{ {0}->removeChild(*{then_slot}); delete *{then_slot}; *{then_slot}=nullptr; }}", node.node_id));
     if !else_code.is_empty() {
@@ -1653,6 +1686,10 @@ fn emit_conditional(
         lines.push(format!("{bi}        *{else_slot} = {else_var};"));
         lines.push(format!("{bi}    }}"));
     }
+    lines.push(format!(
+        "{bi}    {}->style.display = *{else_slot} ? {else_display} : CSS::Display::None;",
+        node.node_id
+    ));
     lines.push(format!("{bi}}}"));
     lines.push(format!("{bi}{}->markDirty(LayoutDirty);", node.node_id));
     lines.push("}));".into());
@@ -3229,25 +3266,37 @@ fn flex_shorthand_to_cpp(node_var: &str, css_val: &str, indent: &str) -> Vec<Str
             format!("{indent}        {prefix}.flexBasis = \"{basis}\";"),
         ]
     };
-    match css_val.trim() {
-        "none" => out(0.0, 0.0, "auto"),
-        "auto" => out(1.0, 1.0, "auto"),
-        "initial" => out(0.0, 1.0, "auto"),
-        kw => {
-            let parts: Vec<&str> = kw.split_whitespace().collect();
-            let nums: Vec<f32> =
-                parts.iter().take(2).map(|p| p.parse::<f32>().unwrap_or(f32::NAN)).collect();
-            if nums.iter().any(|n| !n.is_finite()) {
-                return vec![];
-            }
-            match nums.len() {
-                1 => out(nums[0], 1.0, "0%"),
-                _ => {
-                    let basis = parts.get(2).copied().unwrap_or("0%");
-                    out(nums[0], nums[1], basis)
-                }
-            }
-        }
+    let kw = css_val.trim();
+    let num =
+        |s: &str| -> Option<f32> { s.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0) };
+    let is_basis = |s: &str| !s.is_empty() && s.parse::<f32>().is_err();
+    if kw.eq_ignore_ascii_case("none") {
+        return out(0.0, 0.0, "auto");
+    }
+    if kw.eq_ignore_ascii_case("auto") {
+        return out(1.0, 1.0, "auto");
+    }
+    if kw.eq_ignore_ascii_case("initial") {
+        return out(0.0, 1.0, "auto");
+    }
+    let parts: Vec<&str> = kw.split_whitespace().collect();
+    match parts.as_slice() {
+        [one] => match (num(one), is_basis(one)) {
+            (Some(g), _) => out(g, 1.0, "0%"),
+            (_, true) => out(1.0, 1.0, one),
+            _ => vec![],
+        },
+        [a, b] => match (num(a), num(b)) {
+            (Some(g), Some(s)) => out(g, s, "0%"),
+            (Some(g), None) if is_basis(b) => out(g, 1.0, b),
+            (None, Some(g)) if is_basis(a) => out(g, 1.0, a),
+            _ => vec![],
+        },
+        [a, b, c] if is_basis(c) => match (num(a), num(b)) {
+            (Some(g), Some(s)) => out(g, s, c),
+            _ => vec![],
+        },
+        _ => vec![],
     }
 }
 
@@ -4128,11 +4177,53 @@ mod tests {
     }
 
     #[test]
+    fn conditional_wrapper_mirrors_branch_display() {
+        let mut node = IRNode::default();
+        node.node_type = "button".into();
+
+        node.style.display = "inline-block".into();
+        assert_eq!(conditional_wrapper_display(&node), "CSS::Display::InlineBlock");
+        node.style.display = "inline".into();
+        assert_eq!(conditional_wrapper_display(&node), "CSS::Display::Inline");
+        node.style.display = "flex".into();
+        assert_eq!(conditional_wrapper_display(&node), "CSS::Display::Flex");
+        node.style.display = "none".into();
+        assert_eq!(conditional_wrapper_display(&node), "CSS::Display::None");
+        node.style.display = "block".into();
+        assert_eq!(conditional_wrapper_display(&node), "CSS::Display::Block");
+
+        node.node_type = "__text__".into();
+        node.style.display = "block".into();
+        assert_eq!(conditional_wrapper_display(&node), "CSS::Display::Inline");
+    }
+
+    #[test]
     fn reactive_color_clears_inherited_marker() {
         let color = css_val_to_cpp("node_0001", "color", "#f5f5f5", "");
         assert!(color.iter().any(|line| line.contains("m_colorInherited = false")), "{color:?}");
         let bg = css_val_to_cpp("node_0001", "background-color", "#000000", "");
         assert!(!bg.iter().any(|line| line.contains("m_colorInherited = false")), "{bg:?}");
+    }
+
+    #[test]
+    fn flex_shorthand_expands_canonical_lightningcss_forms() {
+        // `flex: 0 1 100px` serializes to `0 100px`; a bare basis means
+        // `1 1 <basis>`, not a dropped declaration.
+        let two = css_val_to_cpp("node_0001", "flex", "0 100px", "");
+        assert!(two.iter().any(|l| l.contains("flexGrow = 0")), "{two:?}");
+        assert!(two.iter().any(|l| l.contains("flexShrink = 1")), "{two:?}");
+        assert!(two.iter().any(|l| l.contains("flexBasis = \"100px\"")), "{two:?}");
+
+        let basis = css_val_to_cpp("node_0001", "flex", "30px", "");
+        assert!(basis.iter().any(|l| l.contains("flexGrow = 1")), "{basis:?}");
+        assert!(basis.iter().any(|l| l.contains("flexBasis = \"30px\"")), "{basis:?}");
+
+        let three = css_val_to_cpp("node_0001", "flex", "1 0 30px", "");
+        assert!(three.iter().any(|l| l.contains("flexShrink = 0")), "{three:?}");
+        assert!(three.iter().any(|l| l.contains("flexBasis = \"30px\"")), "{three:?}");
+
+        assert!(css_val_to_cpp("node_0001", "flex", "-1", "").is_empty());
+        assert!(css_val_to_cpp("node_0001", "flex", "1 2 3 4", "").is_empty());
     }
 
     #[test]

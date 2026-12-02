@@ -24,6 +24,7 @@ R="$ROOT/runtime/cpp"
     -DMORPH_FEATURE_CURSOR \
     -DMORPH_FEATURE_ZINDEX \
     -DMORPH_FEATURE_MIN_MAX \
+    -DMORPH_FEATURE_BORDER_BOX \
     "$R/core/tests/units_layout_test.cpp" \
     "$R/core/node/node.cpp" \
     "$R/core/node/style.cpp" \

@@ -1,0 +1,10 @@
+{
+  "runtime": {
+    "type": "cpp",
+    "version": "0.1.0",
+    "sha256": "local",
+    "downloaded_at": "1793544857"
+  },
+  "generated_by": "morphc 0.1.0",
+  "generated_at": "1793544857"
+}

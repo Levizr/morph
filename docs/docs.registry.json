@@ -3216,21 +3216,25 @@
         "changefreq": "monthly"
       },
       {
-        "title": "Morph OS Accessibility - Screen Reader & Keyboard (Planned)",
+        "title": "Morph OS Accessibility - Implementation Plan (AccessKit + Backend Flag)",
         "sidebarTitle": "Accessibility",
         "slug": "future/platform/accessibility",
         "file": "future/platform/accessibility",
         "status": "future",
         "author": "PIYUSH",
-        "description": "OS accessibility planned for Morph: screen readers, focus, and keyboard navigation via UIA, NSAccessibility, and AT-SPI.",
+        "description": "Detailed implementation plan for Morph OS accessibility: compile-time opt-in AccessKit backend, backend-neutral a11y tree, static/shared linking, focus/keyboard model, Morph-native backend path, and FAQ.",
         "keywords": [
           "morph accessibility",
           "morph screen reader",
           "morph a11y",
           "morph keyboard navigation",
-          "morph uia at-spi"
+          "morph uia at-spi",
+          "morph accesskit",
+          "morph a11y backend",
+          "compile-time accessibility",
+          "static shared accesskit"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-11-28",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"

@@ -1,0 +1,28 @@
+body {
+  background-color: #f4efe6;
+  color: #1b1917;
+  margin: 40px;
+}
+
+h1 {
+  color: #1b1917;
+  font-size: 32px;
+  font-weight: bold;
+  margin: 0 0 16px;
+}
+
+p {
+  color: #1b1917;
+  font-size: 20px;
+  margin: 0 0 20px;
+}
+
+#add {
+  background-color: #ffffff;
+  color: #1b1917;
+  border: 1px solid #1b1917;
+  border-radius: 4px;
+  padding: 8px 16px;
+  font-size: 16px;
+  cursor: pointer;
+}

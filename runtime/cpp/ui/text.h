@@ -104,6 +104,20 @@ public:
         markDirty(PaintDirty);
     }
 
+    void layoutIfNeeded(float px, float py, float parentW, float parentH,
+                        Renderer* r = nullptr, DirtyStats* stats = nullptr,
+                        bool force = false) override {
+        bool wasDirty = isDirty(LayoutDirty) || isDirty(StyleDirty) || isDirty(SubtreeDirty) || force;
+        MorphNode::layoutIfNeeded(px, py, parentW, parentH, r, stats, force);
+        // Streaming token updates can change text during the same frame while
+        // layout settles with w==0 on intermediate passes. If that happens,
+        // keep the node paint-dirty so recordPaintTree re-records it once a
+        // stable width is available, instead of showing only the grown box.
+        if (wasDirty && !isDirty(PaintDirty) && !text.empty()) {
+            markDirty(PaintDirty);
+        }
+    }
+
     bool isWhitespaceOnly() const override {
         for (size_t i = 0; i < text.size(); i++)
             if (!std::isspace((unsigned char)text[i])) return false;
@@ -205,16 +219,21 @@ public:
                 Renderer* r = nullptr, bool applyMargins = true) override {
         MorphNode::layout(px, py, parentW, parentH, r, applyMargins);
 
-        if (r && w > 0.0f) {
-            // Constrain wrap width by maxWidth (`%` vs the CB width).
-            float wrapW = w;
-            if (style.maxWidth.isSet()) {
-                float mw = resolveUnits(style.maxWidth, unitEnv(parentW, r));
-                if (mw > 0.0f && wrapW > mw) wrapW = mw;
-            }
-
+        // Always rebuild lines from text. When layout hasn't resolved a
+        // width yet (common during streaming updates), fall back to the
+        // available parent width so tokens render immediately instead of
+        // staying as a stale/degenerate single-line layout until finalize.
+        lines.clear();
+        float wrapW = w;
+        if (!(r && wrapW > 0.0f) && parentW > 0.0f) {
+            wrapW = parentW;
+        }
+        if (style.maxWidth.isSet()) {
+            float mw = resolveUnits(style.maxWidth, unitEnv(parentW, r));
+            if (mw > 0.0f && wrapW > mw) wrapW = mw;
+        }
+        if (r && wrapW > 0.0f) {
             // Split by newlines first, then word-wrap each paragraph
-            lines.clear();
             size_t paraStart = 0;
             while (paraStart < text.size()) {
                 size_t paraEnd = text.find('\n', paraStart);
@@ -225,15 +244,21 @@ public:
             }
             if (lines.empty() && !text.empty())
                 wrapParagraph(text, r, wrapW);
-            if (lines.empty())
-                lines.push_back(text);
-
-            float lh = _effFontSize() * 1.4f;
-            h = (float)lines.size() * lh;
         } else {
-            if (h == 0.0f)
-                h = _effFontSize() * 1.4f;
+            size_t paraStart = 0;
+            while (paraStart < text.size()) {
+                size_t paraEnd = text.find('\n', paraStart);
+                if (paraEnd == std::string::npos) paraEnd = text.size();
+                lines.push_back(text.substr(paraStart, paraEnd - paraStart));
+                paraStart = paraEnd + 1;
+            }
         }
+        if (lines.empty())
+            lines.push_back(text);
+
+        float lh = _effFontSize() * 1.4f;
+        h = (float)lines.size() * lh;
+        if (w <= 0.0f && wrapW > 0.0f) w = wrapW;
     }
 
     void wrapParagraph(const std::string& para, Renderer* r, float lineW) {

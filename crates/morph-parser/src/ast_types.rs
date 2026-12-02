@@ -441,13 +441,14 @@ impl CssMedia {
     }
 }
 
-/// A single CSS style rule: its selector plus its declarations. `media`
-/// is `None` for top-level rules and carries the enclosing `@media`
-/// condition for nested rules.
+/// A single CSS style rule: its selector plus its declarations in source
+/// order (later declarations win, so `margin: auto; margin-left: 10px`
+/// keeps the 10px margin). `media` is `None` for top-level rules and
+/// carries the enclosing `@media` condition for nested rules.
 #[derive(Debug, Clone)]
 pub struct CssRule {
     pub selector: String,
-    pub properties: HashMap<String, String>,
+    pub properties: Vec<(String, String)>,
     pub media: Option<CssMedia>,
 }
 

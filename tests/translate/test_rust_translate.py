@@ -150,6 +150,11 @@ def _compile_and_run(cpp_path: Path, tmpdir: Path) -> subprocess.CompletedProces
         *[str(s) for s in runtime_sources if s.exists()],
         "-o", str(exe),
         "-std=c++23",
+        # net.cpp is feature-gated; without this the inline fetch coroutines
+        # in net.h leave HttpAwaitable::await_suspend undefined at link time.
+        "-DMORPH_FEATURE_NET",
+        "-DMORPH_FEATURE_TASKS",
+        "-DMORPH_FEATURE_MICROTASKS",
         f"-I{RUNTIME_CPP}",
         f"-I{REPO_ROOT}/runtime",
     ]

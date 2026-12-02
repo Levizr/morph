@@ -1,4 +1,4 @@
-import { morphState, Window } from 'morph'
+import { morphState, Window, useWindow } from 'morph'
 import { theme, setTheme, codeSize, setCodeSize, prefsChanged } from './store.mx'
 import './style.css'
 
@@ -11,6 +11,8 @@ export const windowConfig = {
 export default function App() {
   const [q, setQ] = morphState("")
   const [copiedId, setCopiedId] = morphState("")
+
+  const win = useWindow();
 
   // Settings writes its own copy and broadcasts; apply it to this copy.
   prefsChanged.on((p) => { setTheme(p.theme); setCodeSize(p.codeSize) })
@@ -162,7 +164,11 @@ export default function App() {
           </div>
         </div>
 
-        <div className="fab" id="fab"
+        <div onClick={()=> {
+          
+          const a = new Window("/settings")}
+        
+      } className="fab" id="fab"
              style={{ backgroundColor: theme == "dark" ? "#3a3a3c" : "#dde3ea" }}>
           <div className="plus">
             <div className="arm-v arm-top"/>

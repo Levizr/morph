@@ -60,7 +60,9 @@ when unused), dev builds (all-on rule stands).
 4. **Runtime** — whole-file `#ifdef`s (animation.cpp precedent);
    unconditional-trivial API stays (3-line setters cost nothing and
    keep generated code compilable); window.cpp callback registrations
-   follow `input`/`event`/hover features so bodies GC-drop.
+   follow `input`/`event`/hover features so bodies GC-drop. Developer-only
+   `MORPH_LAYOUT_DEBUG` tracing is compiled under `MORPH_FEATURE_DEV`, so
+   release links carry none of its format strings.
 
 ## Measurement log
 
