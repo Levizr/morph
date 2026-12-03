@@ -41,6 +41,7 @@ function clearMessages(): void {
 export default function App() {
   const [draft, setDraft] = morphState("")
   const [showMenu, setShowMenu] = morphState(false)
+  const [showQuit, setShowQuit] = morphState(false)
 
 
   morphEffect(() => { loadModel() }, [])
@@ -67,7 +68,7 @@ export default function App() {
   }
 
   return (
-    <body onClick={()=> {if(showMenu) setShowMenu(false)}} onKeyDown={(e) => handleKey(e)}>
+    <body onClick={()=> { if(showMenu) setShowMenu(false); if(showQuit) setShowQuit(false)} } onKeyDown={(e) => handleKey(e)}>
       <div className="app" id="app">
         <div className="header" id="header">
           <div className="title" id="title">llama-chat</div>
@@ -113,8 +114,20 @@ export default function App() {
         </div>
         {showMenu && (
           <div className="menu">
-            <button className="ghost" onClick={() => w.navigate("/about")}>About</button>
-            <button className="ghost" onClick={() => w.close()}>Quit</button>
+            <button className="ghost" onClick={() => { setShowMenu(false); w.navigate("/about") }}>About</button>
+            <button className="ghost" onClick={() => { setShowMenu(false); setShowQuit(true) }}>Quit</button>
+          </div>
+        )}
+        {showQuit && (
+          <div className="quit-overlay" id="quit-overlay">
+            <div className="quit-popup" id="quit-popup">
+              <div className="quit-title">Quit llama-chat?</div>
+              <div className="quit-msg">If you quit the app, the chat history will be lost.</div>
+              <div className="quit-actions">
+                <button className="ghost quit-cancel" id="quit-cancel" onClick={() => setShowQuit(false)}>Cancel</button>
+                <button className="action quit-yes" id="quit-yes" onClick={() => w.close()}>Yes, Quit</button>
+              </div>
+            </div>
           </div>
         )}
       </div>
