@@ -2,6 +2,13 @@
 
 A native Morph chat window backed by [llama.cpp](https://github.com/ggml-org/llama.cpp) and a local GGUF model. Tokens are appended to the UI one by one from a C++ worker thread; nothing is sent to a server. Your messages sit on the right, assistant replies on the left.
 
+## Screenshots
+
+| | |
+|---|---|
+| ![llama-chat screenshot 1](screenshots/screenshot-1.png) | ![llama-chat screenshot 2](screenshots/screenshot-2.png) |
+| ![llama-chat screenshot 3](screenshots/screenshot-3.png) | ![llama-chat screenshot 4](screenshots/screenshot-4.png) |
+
 ## Setup
 
 Requires `curl`, `tar`, `python3`, and a built `morph` binary. No CMake build is needed.

@@ -535,7 +535,8 @@ void loadModel()
     std::thread([]() {
         Session& worker_session = session();
         const std::string path = default_model_path();
-        app::chatstore::setModelPath(path);
+        // Sending the model Name to UI without extension and full path for better readability
+        app::chatstore::setModel(path.substr(path.find_last_of("/\\") + 1, path.find_last_of('.') - path.find_last_of("/\\") - 1));
         const std::string name = std::filesystem::path(path).filename().string();
         app::route::reportStatus("Loading " + name + "…");
         load_backends();

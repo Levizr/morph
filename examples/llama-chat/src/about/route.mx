@@ -1,5 +1,5 @@
 import { useWindow } from "morph"
-import { modelPath } from "../ChatStore.mx"
+import { model } from "../ChatStore.mx"
 
 export const windowConfig = {
   title: "llama-chat - menu",
@@ -48,8 +48,8 @@ export default function about(){
 
               <div className="about-section">
                 <div className="about-label">MODEL</div>
-                <div className="about-value" id="model-path">{modelPath !== "" ? modelPath : "Locating nearby .gguf…"}</div>
-                <div className="about-hint">Auto-discovered within 5 folders up and 5 levels down.</div>
+                <div className="about-value" id="model-path">{model !== "" ? model : "Locating nearby .gguf…"}</div>
+                <div className="about-hint">Auto-discovered.</div>
               </div>
 
               <div className="about-section">
@@ -57,8 +57,6 @@ export default function about(){
                 <div className="about-value">Morph · llama.cpp · local GGUF</div>
                 <div className="about-hint">Native OpenGL renderer · CPU inference</div>
               </div>
-
-              <button className="ghost about-back-bottom" id="about-back-bottom" onClick={() => backToChat()}>← Back to chat</button>
             </div>
           </div>
     )

@@ -161,7 +161,7 @@ Check out the included examples under `examples/`:
 
 | Example | What it shows |
 |---|---|
-| **calculator** | Reactive state, conditional rendering, flexbox keypad |
+| **llama-chat** | Local llama.cpp chat, threaded streaming tokens, native C++ interop |
 | **ipchecker** | Async networking with `await fetch()`, error handling |
 | **login** | Forms, input handling, screen transitions |
 | **dynamic** | Dynamic classes, template literals, Tailwind integration |
@@ -169,11 +169,14 @@ Check out the included examples under `examples/`:
 | **bench** | Startup benchmark: first-frame `BENCH_OUT` signal and a click counter |
 
 ```bash
-cd examples/calculator
-morph dev
+cd examples/llama-chat
+morph run
 ```
 
-<img src="examples/calculator/screenshot.png" alt="Calculator example" width="240">
+| | |
+|---|---|
+| ![llama-chat screenshot 1](examples/llama-chat/screenshots/screenshot-1.png) | ![llama-chat screenshot 2](examples/llama-chat/screenshots/screenshot-2.png) |
+| ![llama-chat screenshot 3](examples/llama-chat/screenshots/screenshot-3.png) | ![llama-chat screenshot 4](examples/llama-chat/screenshots/screenshot-4.png) |
 
 ---
 

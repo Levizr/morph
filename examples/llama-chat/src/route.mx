@@ -60,7 +60,6 @@ export default function App() {
   function handleKey(e): void {
     if (e.repeat) return
     if (String(e.key) === "Enter" || String(e.code) === "Enter") send()
-    if (showMenu) setShowMenu(false)
   }
 
   function reset(): void {
@@ -68,17 +67,11 @@ export default function App() {
   }
 
   return (
-    <body onKeyDown={(e) => handleKey(e)}>
+    <body onClick={()=> {if(showMenu) setShowMenu(false)}} onKeyDown={(e) => handleKey(e)}>
       <div className="app" id="app">
         <div className="header" id="header">
           <div className="title" id="title">llama-chat</div>
           <div className="status" id="status">{status}</div>
-          {showMenu && (
-            <div className="menu">
-              <button className="ghost" onClick={() => w.navigate("/about")}>About</button>
-              <button className="ghost" onClick={() => w.close()}>Quit</button>
-            </div>
-          )}
           <button className="ghost" id="clear" onClick={() => reset()}>Clear</button>
           <button className="ghost menu-toggle" id="menu-toggle" onClick={() => setShowMenu(!showMenu)}>☰</button>
         </div>
@@ -118,6 +111,12 @@ export default function App() {
             <button className="action" id="send" onClick={() => send()}>Send</button>
           )}
         </div>
+        {showMenu && (
+          <div className="menu">
+            <button className="ghost" onClick={() => w.navigate("/about")}>About</button>
+            <button className="ghost" onClick={() => w.close()}>Quit</button>
+          </div>
+        )}
       </div>
     </body>
   )
