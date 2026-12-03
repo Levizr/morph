@@ -56,6 +56,10 @@ public:
     ListContainer(float x, float y, float w, float h)
         : RectNode(x, y, w, h) {}
 
+    // The container exists only to reconcile the array; its items should
+    // participate in the parent's flex flow as if they were direct children.
+    bool isLayoutTransparent() const override { return true; }
+
     // One reconcile pass: create/reuse/remove item nodes to match `arr`.
     // O(n) keyed diff via unordered_map. After reconcile, children order
     // equals array order and m_bindings[i] is the binding of children[i].

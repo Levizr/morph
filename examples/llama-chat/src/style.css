@@ -2,6 +2,9 @@
 
 body {
   margin: 0;
+  /* Morph's UA sheet models the browser's default body inset as padding, so
+     reset both to keep the app flush with the window like Chrome. */
+  padding: 0;
   background: #11151c;
   color: #e8edf5;
 }
@@ -54,6 +57,7 @@ body {
 
 .msg.user { align-self: flex-end; align-items: flex-end; }
 .msg.bot { align-self: flex-start; }
+.hidden { display: none; }
 
 .role { font-size: 11px; color: #8fa0b8; }
 

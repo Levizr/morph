@@ -82,12 +82,13 @@ export default function App() {
               </div>
             </div>
           ))}
-          {reply !== "" && (
-            <div className="msg bot" id="streaming">
-              <div className="role">Assistant</div>
-              <div className="bubble">{reply}</div>
-            </div> 
-          )}
+          {/* Keep the bubble mounted and toggle `display`: a `&&` wrapper
+              would duplicate the `.msg` flex box, resolving max-width inside
+              the wrong containing block. */}
+          <div className={reply !== "" ? "msg bot" : "msg bot hidden"} id="streaming">
+            <div className="role">Assistant</div>
+            <div className="bubble">{reply}</div>
+          </div>
           {busy && reply === "" && <div className="typing" id="typing">thinking…</div>}
           {messages.length === 0 && reply === "" && (
             <div className="empty" id="empty">Ask a question to start chatting with a local model.</div>

@@ -692,6 +692,10 @@ public:
     virtual float contentWidth(Renderer* r);
     virtual bool isWhitespaceOnly() const { return false; }
     virtual bool isTextRun() const { return false; }
+    // Synthetic wrappers (list reconciliation containers) generate no box of
+    // their own: flex layout treats their children as direct items so CSS
+    // `align-self`, `gap`, and cross-axis sizing still apply to the items.
+    virtual bool isLayoutTransparent() const { return false; }
     // True for text/expression runs holding no characters: they measure
     // zero instead of falling back to the full container width.
     virtual bool isEmptyText() const { return false; }

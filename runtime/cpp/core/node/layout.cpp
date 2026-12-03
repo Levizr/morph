@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 
 // Padding/border allowance outside the content box, with relative units
 // resolved against the child's own fonts (pctBase = CB width for the
@@ -196,6 +197,11 @@ static bool trySplitInlineItem(std::vector<InlineItem>& items, size_t i,
     if (n->type != NodeType::Text && n->type != NodeType::Expr) return false;
     if (it.ws) return false;
     if (n->style.explicitWidth.isSet()) return false;
+    // A run that already wrapped into multiple lines (auto width with
+    // internal line breaking) keeps its full box. Fragmenting it would
+    // emit one single-line fragment per visual line and drop the rest of
+    // the text, because the fragments carry no internal wrapping.
+    if (n->h > n->resolvedFontSize(r) * 1.4f + 0.5f) return false;
     std::string text = n->textContent();
     if (text.find('\n') != std::string::npos) return false;
     std::vector<std::string> words = splitInlineWords(text);
@@ -903,9 +909,42 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     if (style.display == CSS::Display::Flex) {
         struct FlexItem { MorphNode* node; float main, cross, mt, mr, mb, ml; bool mtAuto, mbAuto, mlAuto, mrAuto; };
         std::vector<FlexItem> items;
+        std::vector<MorphNode*> transparentWrappers;
 
-        for (auto* c : normal) {
-            if (c->isWhitespaceOnly()) continue;
+        // A layout-transparent wrapper (the keyed ListContainer) has no box
+        // of its own. Flatten its in-flow children into this flex container
+        // so `align-self`, `gap`, and percentage sizes resolve against the
+        // real flex container, matching a browser's direct-child DOM.
+        // Out-of-flow descendants keep the wrapper as their containing block,
+        // so leave those wrappers in the normal item path.
+        std::function<bool(MorphNode*)> canFlatten = [&](MorphNode* n) {
+            for (auto* c : n->children) {
+                if (c->style.display == CSS::Display::None) continue;
+#ifdef MORPH_FEATURE_POSITION
+                if (c->style.position == CSS::Position::Absolute
+                    || c->style.position == CSS::Position::Fixed)
+                    return false;
+#endif
+                if (c->isLayoutTransparent() && !canFlatten(c)) return false;
+            }
+            return true;
+        };
+        std::function<void(MorphNode*)> gather = [&](MorphNode* c) {
+            if (c->isLayoutTransparent() && canFlatten(c)) {
+                transparentWrappers.push_back(c);
+                for (auto* gc : c->children) {
+                    if (gc->style.display == CSS::Display::None) continue;
+                    gather(gc);
+                }
+                return;
+            }
+            if (c->isWhitespaceOnly()) return;
+            // Measuring must start from the item's own styles/content. A
+            // previous final pass left this container's resolved size on the
+            // node; consuming that here made the next frame's measurement
+            // reuse last frame's width/height instead of re-measuring.
+            c->m_flexUsedWidth = -1.0f;
+            c->m_flexUsedHeight = -1.0f;
             c->layout(0.0f, 0.0f, cw, 0.0f, r);
 
             if (isRow && !c->style.explicitWidth.isSet()) {
@@ -953,7 +992,8 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             float childMain = isCol ? (c->h + cmt + cmb) : (c->w + cml + cmr);
             float childCross = isCol ? (c->w + cml + cmr) : (c->h + cmt + cmb);
             items.push_back({c, childMain, childCross, cmt, cmr, cmb, cml, cmtA, cmbA, cmlA, cmrA});
-        }
+        };
+        for (auto* c : normal) gather(c);
 
         float mainAvail = isCol ? ch : cw;
         // An auto-height column has an indefinite main axis. Do not treat
@@ -1182,27 +1222,17 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             float lineBaseCross = (wrapReverse && li < revBase.size()) ? revBase[li] : cursorCross;
             float lineCross = line.crossSize;
             // A single-line flex container with a definite cross size
-            // fixes the line to that size (CSS flexbox §9.7): content
-            // taller than the container overflows instead of growing the
-            // line, and `align-items: stretch` has a definite height to
-            // stretch intrinsically-empty items to.
+            // fixes the line to that size (CSS flexbox §9.4/§9.7): content
+            // larger than the container overflows instead of growing the
+            // line, and `align-items`/`align-self` resolve against the full
+            // extent. The cross size can come from the parent (stretched
+            // block/flex width), not just an explicit width/height.
             if (!doWrap) {
-                float definiteCross = -1.0f;
-                UnitEnv dcEnv = env;
-                if (isCol && style.explicitWidth.isSet()) {
-                    dcEnv.pctBase = cw;
-                    definiteCross = style.explicitWidth.isPercent()
-                        ? resolveUnits(style.explicitWidth, dcEnv)
-                        : cw;
-                }
-                if (!isCol && style.explicitHeight.isSet()) {
-                    dcEnv.pctBase = ch;
-                    definiteCross = style.explicitHeight.isPercent()
-                        ? resolveUnits(style.explicitHeight, dcEnv)
-                        : ch;
-                }
-                if (definiteCross > 0.0f) {
-                    lineCross = definiteCross;
+                bool crossDefinite = isCol
+                    ? (cw > 0.0f)
+                    : (style.explicitHeight.isSet() || ch > 0.0f);
+                if (crossDefinite && crossSize > 0.0f) {
+                    lineCross = crossSize;
                 }
             }
             float extraGap = line.fItems.size() > 1 ? gapMain * (line.fItems.size() - 1) : 0.0f;
@@ -1300,15 +1330,17 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // containing block, so a row item's parent width must be
                 // its flex-resized border box plus both margins. Passing
                 // only the border box would shrink/grow it a second time.
-                float childPW = isCol ? (stretchCross ? crossSize : crossDim)
-                                      : (childMain + ci->ml + ci->mr);
+                // For a column flex container the child's containing block is
+                // the container's content width, not its own (flex-resized)
+                // cross size. Passing the item width here made `max-width:
+                // 78%` resolve against itself and shrink once per layout pass.
+                float childPW = isCol ? crossSize : (childMain + ci->ml + ci->mr);
                 float childPH = isCol ? childMain : (stretchCross ? lineCross : crossDim);
 
                 if (!stretchCross && !ci->node->style.explicitWidth.isSet() && isCol) {
                     float cwVal = ci->node->contentWidth(r);
                     if (cwVal > 0.0f && cwVal < childPW) {
                         crossDim = cwVal;
-                        childPW = cwVal;
                         if (lineCross > crossDim) {
                             if (effAlign == CSS::AlignItems::Center)
                                 posCross = lineBaseCross + (lineCross - crossDim) * 0.5f;
@@ -1329,8 +1361,15 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // trailing items off-screen). The used main size is pinned
                 // too: explicit width/height would otherwise win on this
                 // final pass and undo flex grow/shrink.
-                if (isRow) ci->node->m_flexUsedWidth = ci->node->w;
-                else ci->node->m_flexUsedHeight = ci->node->h;
+                if (isRow) {
+                    ci->node->m_flexUsedWidth = ci->node->w;
+                } else {
+                    float usedW = stretchCross
+                        ? std::max(0.0f, lineCross - ci->ml - ci->mr)
+                        : crossDim;
+                    ci->node->m_flexUsedWidth = usedW;
+                    ci->node->m_flexUsedHeight = ci->node->h;
+                }
                 ci->node->layout(childX, childY, childPW, childPH, r, false);
                 ci->node->m_computedMargin[0] = savedCM[0];
                 ci->node->m_computedMargin[1] = savedCM[1];
@@ -1360,6 +1399,50 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             }
 
             cursorCross += lineCross + gapCross;
+        }
+
+        // Rebuild each transparent wrapper's box from the items it owns.
+        // Innermost first, so a nested wrapper has bounds before its parent
+        // unions them. The wrapper paints nothing; the box exists for hit
+        // testing and clipping. Clearing its dirty flags keeps the later
+        // layoutIfNeeded walk from re-running it as a block container and
+        // clobbering the flex positions.
+        for (auto it = transparentWrappers.rbegin();
+             it != transparentWrappers.rend(); ++it) {
+            MorphNode* wrapper = *it;
+            bool any = false;
+            float ux0 = 0.0f, uy0 = 0.0f, ux1 = 0.0f, uy1 = 0.0f;
+            for (auto* c : wrapper->children) {
+                if (c->style.display == CSS::Display::None) continue;
+                if (c->isWhitespaceOnly()) continue;
+                if (!any) {
+                    ux0 = c->x; uy0 = c->y;
+                    ux1 = c->x + c->w; uy1 = c->y + c->h;
+                    any = true;
+                } else {
+                    if (c->x < ux0) ux0 = c->x;
+                    if (c->y < uy0) uy0 = c->y;
+                    if (c->x + c->w > ux1) ux1 = c->x + c->w;
+                    if (c->y + c->h > uy1) uy1 = c->y + c->h;
+                }
+            }
+            if (any) {
+                wrapper->x = ux0;
+                wrapper->y = uy0;
+                wrapper->w = ux1 - ux0;
+                wrapper->h = uy1 - uy0;
+            } else {
+                wrapper->x = cx;
+                wrapper->y = cy;
+                wrapper->w = 0.0f;
+                wrapper->h = 0.0f;
+            }
+            wrapper->contentW = wrapper->w;
+            wrapper->contentH = wrapper->h;
+            wrapper->clearDirty(LayoutDirty);
+            wrapper->clearDirty(StyleDirty);
+            wrapper->clearDirty(SubtreeDirty);
+            markSubtreePaintDirty(wrapper);
         }
         goto after_children;
     }

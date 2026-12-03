@@ -149,9 +149,46 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
             cpy -= c->m_relOffY;
         }
 #endif
-        float cw = c->w > 0 ? (c->w + cml + resolveUnits(c->style.margin[1], cEnv))
-                            : (parentW - c->x + px);
-        float ch = c->h > 0 ? c->h : (parentH - c->y + py);
+        float cw, ch = c->h > 0 ? c->h : (parentH - c->y + py);
+        bool inFlow = true;
+#ifdef MORPH_FEATURE_POSITION
+        inFlow = c->style.position != CSS::Position::Absolute
+              && c->style.position != CSS::Position::Fixed;
+#endif
+        // A layout-transparent wrapper has no box; its children's containing
+        // block is the nearest real ancestor's content box.
+        MorphNode* cbNode = isLayoutTransparent() ? parent : this;
+        while (cbNode && cbNode->isLayoutTransparent()) cbNode = cbNode->parent;
+        if (cbNode && cbNode->style.display == CSS::Display::Flex && inFlow) {
+            // A flex item's containing block is the container's content box,
+            // not the item's own flex-resolved size. Passing the item width
+            // back made `max-width: 78%` resolve against itself and shrink
+            // once per layout pass. Pin the used flex size instead so a
+            // genuine re-layout keeps the size flex assigned.
+            UnitEnv cbEnv = cbNode->unitEnv(cbNode->w, r);
+            float cpl = resolveUnits(cbNode->style.padding[3], cbEnv);
+            float cpr = resolveUnits(cbNode->style.padding[1], cbEnv);
+#ifdef MORPH_FEATURE_BORDER
+            float cbl = getBorderWidth(cbNode->style, 3, cbEnv);
+            float cbr = getBorderWidth(cbNode->style, 1, cbEnv);
+#else
+            float cbl = 0.0f, cbr = 0.0f;
+#endif
+            cw = cbNode->w - cpl - cpr - cbl - cbr;
+            if (cw < 0.0f) cw = 0.0f;
+            c->m_flexUsedWidth = c->w;
+#ifdef MORPH_FEATURE_FLEX
+            if (cbNode->style.flexDirection == CSS::FlexDirection::Column
+                || cbNode->style.flexDirection == CSS::FlexDirection::ColumnReverse) {
+                c->m_flexUsedHeight = c->h;
+            }
+#endif
+        } else if (isLayoutTransparent()) {
+            cw = parentW;
+        } else {
+            cw = c->w > 0 ? (c->w + cml + resolveUnits(c->style.margin[1], cEnv))
+                          : (parentW - c->x + px);
+        }
         c->layoutIfNeeded(cpx, cpy, cw, ch, r, stats, propagateForce);
     }
     if (needsLayout) clearDirty(SubtreeDirty);
@@ -239,7 +276,12 @@ float MorphNode::contentWidth(Renderer* r) {
     }
 #endif
 
+    float maxCW = -1.0f;
 #ifdef MORPH_FEATURE_INLINE
+    // Inline runs form an anonymous block whose width is their sum, but they
+    // must not hide wider block siblings. JSX indentation leaves whitespace
+    // text nodes around every block child; returning the whitespace sum here
+    // made containers with block children measure a few pixels wide.
     {
         float totalInline = 0.0f;
         for (auto* c : children) {
@@ -253,13 +295,10 @@ float MorphNode::contentWidth(Renderer* r) {
                 }
             }
         }
-        if (totalInline > 0.0f) {
-            return totalInline + pl + pr + bwH;
-        }
+        if (totalInline > maxCW) maxCW = totalInline;
     }
 #endif
 
-    float maxCW = -1.0f;
     for (auto* c : children) {
 #ifdef MORPH_FEATURE_DISPLAY_NONE
         if (c->style.display == CSS::Display::None) continue;
