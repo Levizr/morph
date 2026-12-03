@@ -1,6 +1,6 @@
 {
   "name": "llama-chat",
-  "entry": "src/App.mx",
+  "entry": "src/route.mx",
 
   "window": {
     "width": 820,

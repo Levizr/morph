@@ -93,8 +93,17 @@ void MorphNode::markDirty(DirtyFlag f) {
     // PaintDirty does NOT propagate: display lists are recorded in absolute
     // coordinates and a node's own ops never depend on its descendants, so a
     // child repaint must not force every ancestor to re-record its display list.
-    if ((f == LayoutDirty || f == SubtreeDirty) && parent && !parent->isDirty(SubtreeDirty)) {
-        parent->markDirty(SubtreeDirty);
+    if ((f == LayoutDirty || f == SubtreeDirty) && parent) {
+#ifdef MORPH_FEATURE_ZINDEX
+        // A child that flips display:none → visible (a conditional branch, a
+        // route mount, a modal) must re-enter its parent's cached paint order;
+        // otherwise the parent keeps painting the snapshot taken while the
+        // child was hidden and the new subtree never appears.
+        parent->invalidatePaintOrder();
+#endif
+        if (!parent->isDirty(SubtreeDirty)) {
+            parent->markDirty(SubtreeDirty);
+        }
     }
 }
 
@@ -249,6 +258,21 @@ float MorphNode::contentWidth(Renderer* r) {
     float bwH = 0.0f;
 #endif
 
+    // Out-of-flow children never contribute to an auto/intrinsic width, just
+    // as in the browser. A conditional mount point whose only branch is an
+    // absolutely positioned popup (a menu anchored to the viewport) must
+    // measure 0 wide, not adopt the popup's fixed width and steal space from
+    // its in-flow flex siblings.
+    auto outOfFlow = [](MorphNode* c) {
+#ifdef MORPH_FEATURE_POSITION
+        return c->style.position == CSS::Position::Absolute
+            || c->style.position == CSS::Position::Fixed;
+#else
+        (void)c;
+        return false;
+#endif
+    };
+
     if (style.explicitWidth.isSet() && !style.explicitWidth.isPercent()) {
 #ifdef MORPH_FEATURE_BORDER_BOX
         if (style.boxSizing == CSS::BoxSizing::BorderBox) {
@@ -263,6 +287,7 @@ float MorphNode::contentWidth(Renderer* r) {
         float total = 0.0f;
         int count = 0;
         for (auto* c : children) {
+            if (outOfFlow(c)) continue;
             float cw = c->contentWidth(r);
             if (cw < 0.0f) return -1.0f;
             UnitEnv cEnv = c->unitEnv(0.0f, r);
@@ -285,6 +310,7 @@ float MorphNode::contentWidth(Renderer* r) {
     {
         float totalInline = 0.0f;
         for (auto* c : children) {
+            if (outOfFlow(c)) continue;
             if (c->style.display == CSS::Display::Inline || c->style.display == CSS::Display::InlineBlock
                 || c->type == NodeType::Text || c->type == NodeType::Expr) {
                 float cw = c->contentWidth(r);
@@ -303,6 +329,7 @@ float MorphNode::contentWidth(Renderer* r) {
 #ifdef MORPH_FEATURE_DISPLAY_NONE
         if (c->style.display == CSS::Display::None) continue;
 #endif
+        if (outOfFlow(c)) continue;
         float cw = c->contentWidth(r);
         if (cw > maxCW) maxCW = cw;
     }

@@ -1,0 +1,21 @@
+import { useWindow } from "morph"
+
+export const windowConfig = {
+  title: "llama-chat - menu",
+  width: 820,
+  height: 620,
+  minWidth: 520,
+  minHeight: 420
+}
+
+
+export default function App() {
+    const win = useWindow();
+
+    return (
+        <div className="menu">
+            <button className="ghost" onClick={() => win.navigate("/about")}>About</button>
+            <button className="ghost" onClick={() => win.navigate("/")}>Back to Chat</button>
+        </div>
+    )
+}

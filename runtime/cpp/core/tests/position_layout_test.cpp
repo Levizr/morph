@@ -4,6 +4,7 @@
 // fixed-subtree scroll exemption.
 #include "../node.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -465,6 +466,65 @@ static void testInlineVerticalPadding()
 #endif
 }
 
+// Absolutely positioned children are out of flow: they must not contribute
+// to a parent's intrinsic width. A conditional wrapper whose only child is a
+// viewport-anchored menu otherwise measures the menu's fixed width and steals
+// space from its in-flow flex siblings.
+static void testAbsChildDoesNotSizeParent()
+{
+#ifdef MORPH_FEATURE_FLEX
+    LayoutNode holder;
+    LayoutNode* row = makeBox(-1.0f, -1.0f);
+    row->style.display = CSS::Display::Flex;
+    row->style.flexDirection = CSS::FlexDirection::Row;
+    LayoutNode* a = makeBox(40.0f, 20.0f);
+    LayoutNode* b = makeBox(60.0f, 20.0f);
+    LayoutNode* abs = makeBox(220.0f, 120.0f);
+    abs->style.position = CSS::Position::Absolute;
+    LayoutNode* fixed = makeBox(90.0f, 40.0f);
+    fixed->style.position = CSS::Position::Fixed;
+    attach(&holder, row);
+    attach(row, a);
+    attach(row, b);
+    attach(row, abs);
+    attach(row, fixed);
+    CHECK(near(row->contentWidth(nullptr), 100.0f), "out-of-flow children excluded from content width");
+    holder.layout(0.0f, 0.0f, 800.0f, 0.0f, nullptr);
+    CHECK(near(a->x, 0.0f) && near(b->x, 40.0f), "in-flow siblings keep their positions");
+#else
+    (void)makeBox;
+    (void)near;
+#endif
+}
+
+// A conditional child flips display:none → visible at runtime. That must
+// invalidate the parent's cached paint order, or the parent keeps painting
+// the snapshot taken while the child was hidden and the new subtree never
+// appears (the streaming reply bubble hit exactly this).
+static void testRevealedChildReentersPaintOrder()
+{
+#ifdef MORPH_FEATURE_ZINDEX
+    LayoutNode parent;
+    parent.style.display = CSS::Display::Flex;
+    LayoutNode* hidden = makeBox(30.0f, 10.0f);
+    hidden->style.display = CSS::Display::None;
+    LayoutNode* visible = makeBox(30.0f, 10.0f);
+    attach(&parent, hidden);
+    attach(&parent, visible);
+
+    const auto& before = parent.paintOrder();
+    CHECK(before.size() == 1 && before[0] == visible, "hidden child absent from paint order");
+
+    hidden->style.display = CSS::Display::Flex;
+    hidden->markDirty(LayoutDirty);
+    const auto& after = parent.paintOrder();
+    CHECK(after.size() == 2, "revealed child re-enters paint order");
+    CHECK(std::find(after.begin(), after.end(), hidden) != after.end(), "revealed child painted");
+#else
+    (void)makeBox;
+#endif
+}
+
 int main()
 {
     testWhitespaceCollapse();
@@ -485,6 +545,8 @@ int main()
     testNegativeMarginCollapse();
     testBfcContainsChildMargin();
     testInlineVerticalPadding();
+    testAbsChildDoesNotSizeParent();
+    testRevealedChildReentersPaintOrder();
     testLengthLerp();
     std::printf("[position-layout-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

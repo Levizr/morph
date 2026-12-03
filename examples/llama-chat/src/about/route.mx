@@ -1,0 +1,65 @@
+import { useWindow } from "morph"
+import { modelPath } from "../ChatStore.mx"
+
+export const windowConfig = {
+  title: "llama-chat - menu",
+  width: 820,
+  height: 620,
+  minWidth: 520,
+  minHeight: 420
+}
+
+export default function about(){
+    const APP_VERSION = "1.0.0"
+    const win = useWindow();
+
+    function backToChat(): void {
+        win.navigate("/")
+    }
+    return (
+         <div className="about" id="about">
+            <div className="about-head">
+              <button className="ghost" id="about-back" onClick={() => backToChat()}>← Back</button>
+              <div className="about-title">About</div>
+            </div>
+
+            <div className="about-body">
+              <div className="about-hero">
+                <div className="logo">L</div>
+                <div>
+                  <div className="about-name">llama-chat</div>
+                  <div className="about-version">Version: {APP_VERSION}</div>
+                </div>
+              </div>
+
+              <div className="about-copy">
+                A local-first chat app built entirely with Morph. The interface is
+                compiled from .mx components straight into native C++ — there is no
+                browser, no local webserver, and no FFI layer.
+              </div>
+
+              <div className="about-section">
+                <div className="about-label">HIGHLIGHTS</div>
+                <div className="feature"><span className="dot"></span><span>Native Morph UI compiled to C++</span></div>
+                <div className="feature"><span className="dot"></span><span>No web view, no webserver, no FFI</span></div>
+                <div className="feature"><span className="dot"></span><span>llama.cpp runs in-process on the CPU</span></div>
+                <div className="feature"><span className="dot"></span><span>Fully offline — nothing leaves this machine</span></div>
+              </div>
+
+              <div className="about-section">
+                <div className="about-label">MODEL</div>
+                <div className="about-value" id="model-path">{modelPath !== "" ? modelPath : "Locating nearby .gguf…"}</div>
+                <div className="about-hint">Auto-discovered within 5 folders up and 5 levels down.</div>
+              </div>
+
+              <div className="about-section">
+                <div className="about-label">STACK</div>
+                <div className="about-value">Morph · llama.cpp · local GGUF</div>
+                <div className="about-hint">Native OpenGL renderer · CPU inference</div>
+              </div>
+
+              <button className="ghost about-back-bottom" id="about-back-bottom" onClick={() => backToChat()}>← Back to chat</button>
+            </div>
+          </div>
+    )
+}

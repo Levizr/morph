@@ -46,7 +46,7 @@ pub fn scan_routes(src_root: &Path) -> Vec<RouteEntry> {
         let parsed = crate::parse_mx_file(&file).ok();
         let wc = parsed.as_ref().and_then(|s| s.window_config.clone());
         let has_default_export =
-            parsed.as_ref().map(|s| s.components.iter().any(|c| c.is_default)).unwrap_or(false);
+            parsed.as_ref().is_some_and(|s| s.components.iter().any(|c| c.is_default));
         let const_name = unique_const_name(&id, &mut used_consts);
         entries.push(RouteEntry {
             id,
@@ -143,6 +143,54 @@ fn unique_const_name(id: &str, used: &mut std::collections::HashSet<String>) -> 
     }
 }
 
+/// Ensure the config entry file is registered as the root `/` route.
+///
+/// The entry file is always addressable as `/`, regardless of filename,
+/// so `navigate("/")`, `new Window("/")`, and `<a href="/">` resolve even
+/// when the project has no `src/route.mx`. If a root route already exists
+/// for the same file, the manifest is unchanged. If a different root route
+/// exists, it is replaced (entry wins) and routes are re-normalized.
+pub fn ensure_entry_root(routes: &mut Vec<RouteEntry>, entry_path: &Path) -> bool {
+    let entry_canon = entry_path.canonicalize().unwrap_or_else(|_| entry_path.to_path_buf());
+    if let Some(existing) = routes.iter().find(|r| r.id == "/") {
+        let existing_canon = existing.file.canonicalize().unwrap_or_else(|_| existing.file.clone());
+        if existing_canon == entry_canon {
+            return false;
+        }
+        routes.retain(|r| r.id != "/");
+    }
+
+    let parsed = crate::parse_mx_file(entry_path).ok();
+    let wc = parsed.as_ref().and_then(|s| s.window_config.clone());
+    let has_default_export =
+        parsed.as_ref().is_some_and(|s| s.components.iter().any(|c| c.is_default));
+    routes.push(RouteEntry {
+        id: "/".to_string(),
+        rid: 0,
+        file: entry_path.to_path_buf(),
+        const_name: "kRoot".to_string(),
+        title: wc.as_ref().map(|w| w.title.clone()),
+        width: wc.as_ref().map(|w| w.width),
+        height: wc.as_ref().map(|w| w.height),
+        parent: wc.as_ref().map(|w| w.parent.clone()).unwrap_or_default(),
+        modal: wc.as_ref().is_some_and(|w| w.modal),
+        role: wc.as_ref().map(|w| w.role.clone()).unwrap_or_default(),
+        has_default_export,
+    });
+
+    normalize_routes(routes);
+    true
+}
+
+fn normalize_routes(routes: &mut [RouteEntry]) {
+    routes.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut used_consts = std::collections::HashSet::new();
+    for (rid, route) in routes.iter_mut().enumerate() {
+        route.rid = rid;
+        route.const_name = unique_const_name(&route.id, &mut used_consts);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +253,22 @@ mod tests {
         let mut pair = [by_id["/a-b"], by_id["/a_b"]];
         pair.sort();
         assert_eq!(pair, ["kA_b", "kA_b2"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_entry_root_registers_arbitrary_entry() {
+        let root = write_tree("entry-root", &["settings/route.mx"]);
+        let entry = root.join("App.mx");
+        std::fs::write(&entry, "export default function App() { return (<div/>); }").unwrap();
+        let mut routes = scan_routes(&root);
+        assert_eq!(routes.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["/settings"]);
+        assert!(ensure_entry_root(&mut routes, &entry));
+        let ids: Vec<&str> = routes.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["/", "/settings"]);
+        assert_eq!(routes[0].const_name, "kRoot");
+        assert_eq!(routes[0].file, entry);
+        assert!(!ensure_entry_root(&mut routes, &entry));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

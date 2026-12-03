@@ -467,6 +467,29 @@ pub fn strip_js_cmp_preludes(source: &str) -> String {
     blank_js_cmp_spans(source, &spans)
 }
 
+/// Split machine-generated `morph::js_cmp` prelude blocks out of
+/// `source`. Returns `(prelude, rest)` where `prelude` contains the
+/// extracted blocks (joined) and `rest` is the source with those blocks
+/// removed. Either side may be empty.
+pub fn split_js_cmp_preludes(source: &str) -> (String, String) {
+    let spans = js_cmp_block_spans(source);
+    if spans.is_empty() {
+        return (String::new(), source.to_string());
+    }
+    let mut prelude = String::new();
+    for (start, end) in &spans {
+        let block = source[*start..*end].trim();
+        if !block.is_empty() {
+            if !prelude.is_empty() {
+                prelude.push('\n');
+            }
+            prelude.push_str(block);
+            prelude.push('\n');
+        }
+    }
+    (prelude, strip_js_cmp_preludes(source))
+}
+
 fn blank_js_cmp_spans(source: &str, spans: &[(usize, usize)]) -> String {
     // Blank removed spans (preserving line numbers for diagnostics).
     let mut rest = String::with_capacity(source.len());

@@ -1,4 +1,4 @@
-import { morphEffect, morphState } from 'morph'
+import { morphEffect, morphState, useWindow } from 'morph'
 
 import { messages, setMessages, reply, setReply, busy, setBusy, status, setStatus } from './ChatStore.mx'
 import { loadModel, startCompletion, stopCompletion, clearHistory } from './native.cpp'
@@ -12,6 +12,8 @@ export const windowConfig = {
   minWidth: 520,
   minHeight: 420
 }
+
+const APP_VERSION = "1.0"
 
 
 // The C++ worker thread calls these through morph_api.h. Shared setters are
@@ -38,8 +40,12 @@ function clearMessages(): void {
 
 export default function App() {
   const [draft, setDraft] = morphState("")
+  const [showMenu, setShowMenu] = morphState(false)
+
 
   morphEffect(() => { loadModel() }, [])
+
+  const w = useWindow();
 
   function send(): void {
     const text = draft
@@ -54,6 +60,7 @@ export default function App() {
   function handleKey(e): void {
     if (e.repeat) return
     if (String(e.key) === "Enter" || String(e.code) === "Enter") send()
+    if (showMenu) setShowMenu(false)
   }
 
   function reset(): void {
@@ -66,7 +73,14 @@ export default function App() {
         <div className="header" id="header">
           <div className="title" id="title">llama-chat</div>
           <div className="status" id="status">{status}</div>
+          {showMenu && (
+            <div className="menu">
+              <button className="ghost" onClick={() => w.navigate("/about")}>About</button>
+              <button className="ghost" onClick={() => w.close()}>Quit</button>
+            </div>
+          )}
           <button className="ghost" id="clear" onClick={() => reset()}>Clear</button>
+          <button className="ghost menu-toggle" id="menu-toggle" onClick={() => setShowMenu(!showMenu)}>☰</button>
         </div>
 
         <div className="transcript" id="transcript">

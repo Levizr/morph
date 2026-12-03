@@ -510,35 +510,48 @@ impl<'a> CppEmitter<'a> {
         // keeps the `mx-route-state` error.
         let mut ctx_helpers: Vec<String> = Vec::new();
         for (route, win) in self.routes_ir {
-            let mut entries: Vec<&String> = Vec::new();
+            let mut entries: Vec<(String, String)> = Vec::new();
             for entry in &win.premain_functions {
-                if !entries.contains(&entry) {
-                    entries.push(entry);
+                let (prelude, rest) = morpher::codegen::js_comparison::split_js_cmp_preludes(entry);
+                if !prelude.trim().is_empty() && !premain_entries.contains(&prelude) {
+                    premain_entries.push(prelude);
+                }
+                let rest = rest.trim().to_string();
+                if rest.is_empty() {
+                    continue;
+                }
+                if !entries.iter().any(|(_, original)| original == &rest) {
+                    entries.push((entry.clone(), rest));
                 }
             }
             let mut done: Vec<(String, String, String)> = Vec::new();
             loop {
                 let mut made = false;
-                for entry in &entries {
-                    if done.iter().any(|(_, original, _)| original == *entry) {
+                for (_, rest) in &entries {
+                    if done.iter().any(|(_, original, _)| original == rest) {
                         continue;
                     }
                     let needs = {
                         let refs: Vec<&str> = done.iter().map(|(n, _, _)| n.as_str()).collect();
-                        entry.contains("ctx->") || calls_helper(entry, &refs)
+                        rest.contains("ctx->")
+                            || rest.contains("__morph_current_window()")
+                            || calls_helper(rest, &refs)
                     };
                     if !needs {
                         continue;
                     }
-                    match route_ctx_helper(entry) {
+                    match route_ctx_helper(rest) {
                         Some((name, body)) => {
-                            done.push((name, (*entry).clone(), body));
+                            done.push((name, rest.clone(), body));
                             made = true;
                         }
                         None => anyhow::bail!(
                             "mx-route-state: route {} references route state/props from module scope ({}); move it into the component body or pass explicit parameters. Learn more: https://morph.levizr.com/docs/errors/mx-route-state",
                             route.id,
-                            entry.lines().next().unwrap_or("?").trim()
+                            rest.lines()
+                                .find(|l| !l.trim().is_empty())
+                                .unwrap_or("?")
+                                .trim()
                         ),
                     }
                 }
@@ -556,12 +569,12 @@ impl<'a> CppEmitter<'a> {
                     premain_entries.push(body);
                 }
             }
-            for entry in &entries {
-                if done.iter().any(|(_, original, _)| original == *entry) {
+            for (_, rest) in &entries {
+                if done.iter().any(|(_, original, _)| original == rest) {
                     continue;
                 }
-                if !premain_entries.contains(*entry) {
-                    premain_entries.push((*entry).clone());
+                if !premain_entries.contains(rest) {
+                    premain_entries.push(rest.clone());
                 }
             }
         }
@@ -1483,10 +1496,11 @@ fn calls_helper(code: &str, names: &[&str]) -> bool {
     found
 }
 
-/// Rewrite one route helper that touches mount state (`ctx->`) into a
-/// context-taking function template, so a single definition serves every
-/// mount that shares it (each route has its own `Context` type — the
-/// template deduces it per call):
+/// Rewrite one route helper that touches mount state (`ctx->`) or
+/// transitively calls a ctx helper into a context-taking function
+/// template, so a single definition serves every mount that shares it
+/// (each route has its own `Context` type — the template deduces it per
+/// call):
 ///
 ///   `Ret name(Args)` → `template <typename __MorphCtx>`
 ///                       `Ret name(std::shared_ptr<__MorphCtx> ctx[, Args])`
@@ -1498,9 +1512,6 @@ fn calls_helper(code: &str, names: &[&str]) -> bool {
 /// free-function definition (classes, lambdas, globals keep the
 /// `mx-route-state` error).
 fn route_ctx_helper(entry: &str) -> Option<(String, String)> {
-    if !entry.contains("ctx->") {
-        return None;
-    }
     let decl = logic_emitter::extract_function_decl(entry)?;
     let name = logic_emitter::fn_name(&decl)?;
     // Definition = first `name(` whose parens are followed by `{`.
@@ -1539,6 +1550,7 @@ fn route_ctx_helper(entry: &str) -> Option<(String, String)> {
         _ => 0,
     };
     body.insert_str(insert_at, &format!("template <typename {ROUTE_CTX_TPARAM}>\n"));
+    let body = body.replace("__morph_current_window()", "ctx->__wid");
     Some((name, body))
 }
 
@@ -1824,6 +1836,7 @@ pub fn generate_route_mounts(
         }
         code.push("    std::vector<morph::EffectNode*> effects;".to_string());
         code.push("    std::vector<std::pair<morph::Channel*, size_t>> subs;".to_string());
+        code.push("    WID __wid = 0;".to_string());
         code.push("}; // struct Context".to_string());
         // ── mount ──
         code.push(format!(
@@ -1831,6 +1844,7 @@ pub fn generate_route_mounts(
             route.const_name
         ));
         code.push("    auto ctx = std::make_shared<Context>();".to_string());
+        code.push("    ctx->__wid = wid;".to_string());
         code.push("    const WID __wid = wid;".to_string());
         code.push("    (void)__wid;".to_string());
         if win.route_props.is_empty() {
@@ -1999,7 +2013,11 @@ pub fn generate_route_mounts(
                     }
                     let index =
                         a.get("index").map_or("0", String::as_str).parse::<usize>().unwrap_or(0);
-                    let signal = a.get("signal").map_or("", String::as_str).to_string();
+                    // Mid dispatch takes `Context&`, while route-body
+                    // signatures hold a shared_ptr and spell members `ctx->`.
+                    // Normalize to the reference form for these helpers.
+                    let signal =
+                        a.get("signal").map_or("", String::as_str).replace("ctx->", "ctx.");
                     match state_idx.get(getter) {
                         Some(&i) => states[i].3.push((index, signal)),
                         None => {
@@ -3782,8 +3800,16 @@ mod tests {
     fn route_ctx_helper_rejects_non_functions() {
         assert!(route_ctx_helper("int plain = 1;").is_none());
         assert!(route_ctx_helper("auto cb = [](int x) { return x; };").is_none());
-        assert!(route_ctx_helper("void pure() {\n log(\"hi\");\n}").is_none());
         assert!(route_ctx_helper("class Thing {\n void m() { ctx->x.set(1); }\n};").is_none());
+    }
+
+    #[test]
+    fn route_ctx_helper_templates_ctx_free_helper_for_transitive_calls() {
+        // The caller requests a template when a ctx-free helper calls one
+        // that needs the mount context, so it must accept plain functions
+        // even without a direct `ctx->` reference.
+        let (_, body) = route_ctx_helper("void pure() {\n log(\"hi\");\n}").expect("template");
+        assert!(body.contains("pure(std::shared_ptr<__MorphCtx> ctx)"), "{body}");
     }
 
     #[test]
@@ -3923,6 +3949,52 @@ mod tests {
             "mount decl: {mounted}"
         );
         assert!(mounted.contains("void unmount_kSettings(WID wid);"), "unmount decl: {mounted}");
+    }
+
+    #[test]
+    fn route_mid_dispatch_uses_context_reference() {
+        // Route state lives on `Context`, but body signatures hold a
+        // shared_ptr (`ctx->member`). Mid dispatch takes `Context&`, so a
+        // raw copy of the signal expression emitted `ctx->` on a reference
+        // and failed to compile in any fixture with a stateful instance.
+        let mut win = IRWindow::default();
+        let mut a = std::collections::HashMap::new();
+        a.insert("ns".to_string(), "counter".to_string());
+        a.insert("signal".to_string(), "ctx->inst0_count".to_string());
+        a.insert("getter".to_string(), "count".to_string());
+        a.insert("setter".to_string(), "setCount".to_string());
+        a.insert("init".to_string(), "0".to_string());
+        a.insert("index".to_string(), "0".to_string());
+        win.mid_assignments.push(a);
+        let routes_ir = vec![(
+            RouteEntry {
+                id: "/a".to_string(),
+                rid: 0,
+                file: std::path::PathBuf::from("/src/a/route.mx"),
+                const_name: "kA".to_string(),
+                title: None,
+                width: None,
+                height: None,
+                parent: String::new(),
+                modal: false,
+                role: String::new(),
+                has_default_export: true,
+            },
+            win,
+        )];
+        let mounts = generate_route_mounts(&routes_ir, &std::collections::HashSet::new(), &[]);
+        assert!(
+            mounts.contains("void setCount(Context& ctx, uint32_t mid, int v)"),
+            "mid setter signature: {mounts}"
+        );
+        assert!(
+            mounts.contains("case 0: ctx.inst0_count.set(v); break;"),
+            "mid setter uses reference: {mounts}"
+        );
+        assert!(
+            !mounts.contains("ctx->inst0_count"),
+            "no pointer syntax in mid dispatch: {mounts}"
+        );
     }
 
     #[test]

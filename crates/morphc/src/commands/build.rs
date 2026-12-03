@@ -117,7 +117,7 @@ pub(crate) fn run(
             if let Some(hint) = &err.suggestion {
                 crate::logger::log_dim(&format!("  hint: {hint}"));
             }
-            if err.code.starts_with("mx-") {
+            if err.code.starts_with("mx-") && !err.message.contains("Learn more:") {
                 println!("  {}  {}", "Learn more:".dimmed(), morph_parser::docs_url(&err.code));
             }
         };
@@ -250,10 +250,15 @@ pub(crate) fn run(
     let pb = crate::logger::spinner("Generating C++...");
     // Route manifest: index every route.mx under the entry's source root
     // (folder path → RID). Independent of the import graph — routes are
-    // resolved by id, never imported.
+    // resolved by id, never imported. The config entry is always the
+    // canonical `/` route so `navigate("/")` resolves regardless of the
+    // entry filename.
     let src_root =
         entry_path.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| cwd.clone());
-    let routes = morph_parser::routes::scan_routes(&src_root);
+    let mut routes = morph_parser::routes::scan_routes(&src_root);
+    if morph_parser::routes::ensure_entry_root(&mut routes, &entry_path) {
+        crate::logger::log_dim("  Registered config entry as route /");
+    }
     if !routes.is_empty() {
         crate::logger::log_key("Routes", &routes.len().to_string());
     }
@@ -282,7 +287,7 @@ pub(crate) fn run(
                     if let Some(hint) = &err.suggestion {
                         crate::logger::log_dim(&format!("  hint: {hint}"));
                     }
-                    if err.code.starts_with("mx-") {
+                    if err.code.starts_with("mx-") && !err.message.contains("Learn more:") {
                         println!(
                             "  {}  {}",
                             "Learn more:".dimmed(),
@@ -318,16 +323,18 @@ pub(crate) fn run(
                 // offending `src/…` path, the fix, and the docs URL.
                 crate::logger::log_error(&format!("route `{}`: {e}", route.id));
                 let msg = e.to_string();
-                if let Some(code) = msg.split_whitespace().find_map(|w| {
-                    let t = w.trim_matches(|c: char| {
-                        !(c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    });
-                    (t.starts_with("mx-") && t.len() > 4).then_some(t)
-                }) {
-                    crate::logger::log_dim(&format!(
-                        "  Learn more: {}",
-                        morph_parser::docs_url(code)
-                    ));
+                if !msg.contains("Learn more:") {
+                    if let Some(code) = msg.split_whitespace().find_map(|w| {
+                        let t = w.trim_matches(|c: char| {
+                            !(c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                        });
+                        (t.starts_with("mx-") && t.len() > 4).then_some(t)
+                    }) {
+                        crate::logger::log_dim(&format!(
+                            "  Learn more: {}",
+                            morph_parser::docs_url(code)
+                        ));
+                    }
                 }
                 return Err(e);
             }

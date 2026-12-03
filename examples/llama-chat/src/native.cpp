@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,6 +25,11 @@ inline constexpr int BATCH_SIZE = 512;
 inline constexpr float TEMPERATURE = 0.7f;
 inline constexpr float TOP_P = 0.9f;
 inline constexpr int32_t TOP_K = 40;
+// "Nearby" means five parent folders and five levels of subfolders. The
+// scan stops early at MODEL_SCAN_LIMIT entries so a huge tree (a home
+// directory, a temp folder) cannot stall startup.
+inline constexpr int MODEL_SEARCH_DEPTH = 5;
+inline constexpr size_t MODEL_SCAN_LIMIT = 20000;
 
 using ModelPtr = std::unique_ptr<llama_model, void (*)(llama_model*)>;
 using ContextPtr = std::unique_ptr<llama_context, void (*)(llama_context*)>;
@@ -56,6 +63,189 @@ int thread_count()
     return std::min(4, std::max(1, usable));
 }
 
+std::filesystem::path executable_dir()
+{
+    std::error_code ec;
+    const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && exe.has_parent_path())
+    {
+        return exe.parent_path();
+    }
+    return {};
+}
+
+bool is_gguf(const std::filesystem::path& path)
+{
+    std::string ext = path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".gguf";
+}
+
+bool is_skipped_dir(const std::string& name)
+{
+    return name == "node_modules" || name == "target" || name == "build"
+        || name == "dist" || name == "venv";
+}
+
+void collect_models_in_dir(const std::filesystem::path& dir,
+                           std::vector<std::filesystem::path>& out)
+{
+    std::error_code ec;
+    std::filesystem::directory_iterator it(
+        dir, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (ec)
+    {
+        return;
+    }
+    for (const auto& entry : it)
+    {
+        std::error_code entry_ec;
+        if (entry.is_regular_file(entry_ec) && is_gguf(entry.path()))
+        {
+            out.push_back(entry.path());
+        }
+    }
+}
+
+void collect_models_down(const std::filesystem::path& dir, int depth,
+                         std::vector<std::filesystem::path>& out, size_t& visited)
+{
+    if (depth > MODEL_SEARCH_DEPTH || visited >= MODEL_SCAN_LIMIT)
+    {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::directory_iterator it(
+        dir, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (ec)
+    {
+        return;
+    }
+    for (const auto& entry : it)
+    {
+        ++visited;
+        if (visited >= MODEL_SCAN_LIMIT)
+        {
+            return;
+        }
+        const std::string name = entry.path().filename().string();
+        if (name.empty() || name[0] == '.')
+        {
+            continue;
+        }
+        std::error_code entry_ec;
+        if (entry.is_directory(entry_ec))
+        {
+            if (entry.is_symlink(entry_ec) || is_skipped_dir(name))
+            {
+                continue;
+            }
+            collect_models_down(entry.path(), depth + 1, out, visited);
+        }
+        else if (entry.is_regular_file(entry_ec) && is_gguf(entry.path()))
+        {
+            out.push_back(entry.path());
+        }
+    }
+}
+
+void collect_models_up(std::filesystem::path dir,
+                       std::vector<std::filesystem::path>& out)
+{
+    for (int i = 0; i < MODEL_SEARCH_DEPTH; ++i)
+    {
+        if (!dir.has_parent_path())
+        {
+            break;
+        }
+        const std::filesystem::path parent = dir.parent_path();
+        if (parent == dir)
+        {
+            break;
+        }
+        dir = parent;
+        collect_models_in_dir(dir, out);
+        collect_models_in_dir(dir / "models", out);
+    }
+}
+
+std::string locate_nearby_model()
+{
+    std::vector<std::filesystem::path> roots;
+    std::error_code ec;
+    const std::filesystem::path cwd = std::filesystem::current_path(ec);
+    if (!ec)
+    {
+        roots.push_back(cwd);
+    }
+    const std::filesystem::path exe_dir = executable_dir();
+    if (!exe_dir.empty())
+    {
+        roots.push_back(exe_dir);
+    }
+
+    std::vector<std::filesystem::path> found;
+    for (const auto& root : roots)
+    {
+        collect_models_in_dir(root / "models", found);
+    }
+    for (const auto& root : roots)
+    {
+        collect_models_up(root, found);
+    }
+    size_t visited = 0;
+    for (const auto& root : roots)
+    {
+        collect_models_down(root, 0, found, visited);
+    }
+
+    std::vector<std::filesystem::path> unique;
+    std::vector<std::string> seen;
+    for (const auto& path : found)
+    {
+        std::error_code canonical_ec;
+        const std::filesystem::path canonical =
+            std::filesystem::weakly_canonical(path, canonical_ec);
+        const std::string key = canonical_ec ? path.lexically_normal().string()
+                                             : canonical.string();
+        if (std::find(seen.begin(), seen.end(), key) != seen.end())
+        {
+            continue;
+        }
+        seen.push_back(key);
+        unique.push_back(path);
+    }
+    if (unique.empty())
+    {
+        return "";
+    }
+
+    // Several GGUFs can sit side by side; prefer a small instruct/chat
+    // model over an arbitrary base or embedding model.
+    std::sort(unique.begin(), unique.end());
+    const char* hints[] = {"qwen", "instruct", "chat"};
+    for (const char* hint : hints)
+    {
+        for (const auto& path : unique)
+        {
+            std::string name = path.filename().string();
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (name.find(hint) != std::string::npos)
+            {
+                std::error_code abs_ec;
+                const std::filesystem::path abs = std::filesystem::absolute(path, abs_ec);
+                return (abs_ec ? path : abs).lexically_normal().string();
+            }
+        }
+    }
+
+    std::error_code abs_ec;
+    const std::filesystem::path abs = std::filesystem::absolute(unique.front(), abs_ec);
+    return (abs_ec ? unique.front() : abs).lexically_normal().string();
+}
+
 std::string default_model_path()
 {
     const char* env = std::getenv("MORPH_LLAMA_MODEL");
@@ -63,13 +253,55 @@ std::string default_model_path()
     {
         return env;
     }
-    return "models/qwen2.5-0.5b.gguf";
+
+    std::error_code ec;
+    const std::filesystem::path preferred = "models/qwen2.5-0.5b.gguf";
+    if (std::filesystem::exists(preferred, ec))
+    {
+        const std::filesystem::path abs = std::filesystem::absolute(preferred, ec);
+        return (ec ? preferred : abs).lexically_normal().string();
+    }
+
+    const std::string located = locate_nearby_model();
+    if (!located.empty())
+    {
+        return located;
+    }
+    return preferred.string();
+}
+
+std::string backend_dir()
+{
+    const char* env = std::getenv("MORPH_LLAMA_BACKEND_DIR");
+    if (env != nullptr && env[0] != '\0')
+    {
+        return env;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path local = "native/lib";
+    if (std::filesystem::is_directory(local, ec))
+    {
+        return local.string();
+    }
+
+    // The app can be launched from anywhere; the bundled backends sit next
+    // to the project, two folders above the output binary.
+    const std::filesystem::path exe_dir = executable_dir();
+    if (!exe_dir.empty())
+    {
+        const std::filesystem::path near = exe_dir / ".." / ".." / "native" / "lib";
+        if (std::filesystem::is_directory(near, ec))
+        {
+            return near.lexically_normal().string();
+        }
+    }
+    return local.string();
 }
 
 void load_backends()
 {
-    const char* env = std::getenv("MORPH_LLAMA_BACKEND_DIR");
-    const std::string dir = (env != nullptr && env[0] != '\0') ? env : "native/lib";
+    const std::string dir = backend_dir();
     if (access(dir.c_str(), R_OK) == 0)
     {
         ggml_backend_load_all_from_path(dir.c_str());
@@ -182,7 +414,7 @@ int32_t process_tokens(llama_context* ctx, const std::vector<llama_token>& token
 
 void report_error(const std::string& message)
 {
-    app::app::reportStatus("Error: " + message);
+    app::route::reportStatus("Error: " + message);
     app::chatstore::setBusy(false);
 }
 
@@ -268,7 +500,7 @@ void generate(const std::string& prompt)
             // Push every decoded token to the UI immediately. Batching these
             // calls made short replies appear all at once instead of growing
             // one token at a time.
-            app::app::appendToken(piece);
+            app::route::appendToken(piece);
         }
 
         const std::vector<llama_token> one{next};
@@ -284,8 +516,8 @@ void generate(const std::string& prompt)
         std::lock_guard<std::mutex> lock(s.m_mutex);
         s.m_history.emplace_back("assistant", answer);
     }
-    app::app::finishReply();
-    app::app::reportStatus(s.m_cancel.load() ? "Stopped" : "Ready");
+    app::route::finishReply();
+    app::route::reportStatus(s.m_cancel.load() ? "Stopped" : "Ready");
 }
 
 } // namespace
@@ -299,10 +531,13 @@ void loadModel()
         return;
     }
 
-    const std::string path = default_model_path();
-    app::app::reportStatus("Loading " + path + "…");
-    std::thread([path]() {
+    app::route::reportStatus("Locating nearby model…");
+    std::thread([]() {
         Session& worker_session = session();
+        const std::string path = default_model_path();
+        app::chatstore::setModelPath(path);
+        const std::string name = std::filesystem::path(path).filename().string();
+        app::route::reportStatus("Loading " + name + "…");
         load_backends();
         llama_model_params model_params = llama_model_default_params();
         model_params.n_gpu_layers = 0;
@@ -310,7 +545,7 @@ void loadModel()
         if (!model)
         {
             worker_session.m_load_started.store(false);
-            app::app::reportStatus("Error: could not load " + path);
+            app::route::reportStatus("Error: could not load " + name);
             return;
         }
 
@@ -323,7 +558,7 @@ void loadModel()
         if (!ctx)
         {
             worker_session.m_load_started.store(false);
-            app::app::reportStatus("Error: could not create llama context");
+            app::route::reportStatus("Error: could not create llama context");
             return;
         }
 
@@ -334,7 +569,7 @@ void loadModel()
             worker_session.m_ctx = std::move(ctx);
         }
         worker_session.m_ready.store(true);
-        app::app::reportStatus("Ready — local model on CPU");
+        app::route::reportStatus("Ready — " + name + " on CPU");
     }).detach();
 }
 
@@ -349,7 +584,7 @@ void startCompletion(const std::string& message)
     if (!s.m_ready.load())
     {
         s.m_generating.store(false);
-        app::app::reportStatus("Model is still loading");
+        app::route::reportStatus("Model is still loading");
         app::chatstore::setBusy(false);
         return;
     }
@@ -361,7 +596,7 @@ void startCompletion(const std::string& message)
         prompt = format_prompt(s.m_model.get(), s.m_history);
     }
     s.m_cancel.store(false);
-    app::app::reportStatus("Generating…");
+    app::route::reportStatus("Generating…");
 
     std::thread([prompt]() {
         generate(prompt);
@@ -375,7 +610,7 @@ void stopCompletion()
     if (s.m_generating.load())
     {
         s.m_cancel.store(true);
-        app::app::reportStatus("Stopping…");
+        app::route::reportStatus("Stopping…");
     }
 }
 
@@ -386,5 +621,5 @@ void clearHistory()
         std::lock_guard<std::mutex> lock(s.m_mutex);
         s.m_history.clear();
     }
-    app::app::clearMessages();
+    app::route::clearMessages();
 }
