@@ -195,6 +195,18 @@ static void mouseCb(GLFWwindow* win, int btn, int act, int mods) {
     glfwGetCursorPos(win, &mx, &my);
     int w = 0, h = 0;
     glfwGetWindowSize(win, &w, &h);
+    // The floating hammer button lives outside the panel and must consume
+    // clicks even when DevTools is closed.
+    if (g_devtools->handleBuildButtonClick((float)mx, (float)my, (float)w, (float)h,
+                                           act == GLFW_PRESS)) {
+        if (act == GLFW_PRESS) {
+            g_devtools->showToast(LOG_INFO, "Building logic...");
+            if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win)) {
+                mwin->notifyPendingRender();
+            }
+        }
+        return;
+    }
     if (g_devtools->open) {
         float px = (float)w - g_devtools->m_panelW;
         // Resize handle strip (spans 8px across the panel's left edge)
@@ -272,7 +284,8 @@ static void cursorCb(GLFWwindow* win, double mx, double my) {
 // Handle non-IR control messages (errors + logs) from the Python client.
 static bool handleControlMessage(const std::string& msg, bool haveDevtools) {
     if (msg.find("__error__") == std::string::npos &&
-        msg.find("__log__") == std::string::npos) {
+        msg.find("__log__") == std::string::npos &&
+        msg.find("__logic_status__") == std::string::npos) {
         return false;
     }
     JsonValue in;
@@ -286,7 +299,18 @@ static bool handleControlMessage(const std::string& msg, bool haveDevtools) {
         std::string err = in["__error__"].asString();
         fprintf(stderr, "[morph] error from client: %s\n", err.c_str());
         devLogAdd(LOG_ERROR, err);
-        if (haveDevtools) g_devtools->showToast(LOG_ERROR, err);
+        if (haveDevtools && g_devtools) {
+            g_devtools->logicBuildFailed();
+            g_devtools->showToast(LOG_ERROR, err);
+        }
+        return true;
+    }
+    if (in.has("__logic_status__")) {
+        auto& status = in["__logic_status__"];
+        bool stale = status.has("stale") && status["stale"].asBool();
+        if (haveDevtools && g_devtools) {
+            g_devtools->setLogicStatus(stale);
+        }
         return true;
     }
     if (in.has("__log__")) {
@@ -457,10 +481,19 @@ int main() {
     }
     window.setConstraints(config.minWidth, config.minHeight, config.maxWidth, config.maxHeight);
     window.addChild(rootNode);
+    // MorphWindow restores the previous (usually null) context after creation;
+    // the dev runtime has no generated main to rebind, so make the window's
+    // context current before the first commit or every shader compile fails.
+    glfwMakeContextCurrent(window.handle());
 
     // ── DevTools ─────────────────────────────────────────────
     DevTools devtools;
     g_devtools = &devtools;
+    devtools.onBuildLogic = [&sock]() { sock.sendMessage("{\"__build_logic__\":true}"); };
+    devtools.onSetAutoBuild = [&sock](bool enabled) {
+        sock.sendMessage(enabled ? "{\"__auto_build_logic__\":true}"
+                                 : "{\"__auto_build_logic__\":false}");
+    };
     g_repaintHook = collectRepaint;
     glfwSetKeyCallback(window.handle(), keyCb);
     glfwSetMouseButtonCallback(window.handle(), mouseCb);
@@ -484,6 +517,7 @@ int main() {
 
             // Control messages (errors + logs) from Python
             if (handleControlMessage(msg, true)) {
+                window.notifyPendingRender();
                 continue;
             }
 
@@ -550,6 +584,7 @@ int main() {
                     reload_logic(reloadPath, registry, signalStore);
                     devLogAdd(LOG_OK, "hot reloaded logic (" + reloadPath + ")");
                 }
+                devtools.logicBuilding = false; // IR arrives after a build/compile
                 window.notifyPendingRender();
             } else {
                 fprintf(stderr, "[morph] dev server: failed to parse IR from client\n");
