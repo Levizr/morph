@@ -2,6 +2,8 @@
 #include <cstdio>
 #include <cmath>
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <chrono>
@@ -15,6 +17,7 @@
 #include "../renderers/renderer.h"
 #include "dev_log.h"
 #include "dev_net.h"
+#include "json_parser.h"
 
 // Uniform corner radii for inspector chrome literals (consumed
 // synchronously by the draw call, so the shared buffer is safe).
@@ -44,6 +47,28 @@ struct DevTools {
     bool autoBuildLogic = false;
     bool logicStale = false;
     bool logicBuilding = false;
+    bool logicFailed = false;
+
+    // ── Floating build control ──
+    // A collapsed icon that expands on hover, drags anywhere in the window and
+    // remembers its position in `.morph/devtools.json`.
+    static constexpr float kBuildSize = 44.0f;
+    static constexpr float kBuildExpandedW = 178.0f;
+    static constexpr float kBuildMargin = 16.0f;
+    float buildX = -1.0f;
+    float buildY = -1.0f;
+    bool m_buildHover = false;
+    float m_buildHoverT = 0.0f;
+    bool m_buildDragging = false;
+    bool m_buildDragMoved = false;
+    float m_buildGrabX = 0.0f;
+    float m_buildGrabY = 0.0f;
+    float m_buildPressX = 0.0f;
+    float m_buildPressY = 0.0f;
+    float m_buildSpin = 0.0f;
+    float m_buildStarted = 0.0f;
+    float m_buildFailTimer = 0.0f;
+    std::string m_configPath;
 
     static constexpr float kMinPanelW = 240.0f;
     float m_panelW = 320.0f;
@@ -124,36 +149,203 @@ struct DevTools {
 
     void clearRepaintTimers() { m_repaintTimers.clear(); }
 
-    // Apply a status message from the dev driver. Arrives after every IR
-    // push, so it also clears the optimistic "building" state.
-    void setLogicStatus(bool stale) {
+    // Apply a status message from the dev driver. `building` is sent when a
+    // compile starts and again (false) when the IR/status settles, so the
+    // spinner never depends on a single optimistic click.
+    void setLogicStatus(bool stale, bool building) {
         logicStale = stale;
-        logicBuilding = false;
-    }
-
-    void logicBuildFailed() { logicBuilding = false; }
-
-    // ── Floating "Build logic" button (all corners are app content) ──
-    static constexpr float kBuildBtnW = 132.0f;
-    static constexpr float kBuildBtnH = 38.0f;
-
-    void buildButtonRect(float winW, float winH, float& x, float& y) const {
-        // Dock beside the DevTools panel when it is open so the button never
-        // disappears behind the panel.
-        float right = open ? winW - m_panelW : winW;
-        x = right - kBuildBtnW - 14.0f;
-        y = winH - kBuildBtnH - 14.0f;
-    }
-
-    bool handleBuildButtonClick(float mx, float my, float winW, float winH, bool pressed) {
-        float x, y;
-        buildButtonRect(winW, winH, x, y);
-        if (mx < x || mx > x + kBuildBtnW || my < y || my > y + kBuildBtnH) return false;
-        if (pressed && !logicBuilding) {
-            logicBuilding = true;
-            if (onBuildLogic) onBuildLogic();
+        logicBuilding = building;
+        if (!building) {
+            m_buildStarted = 0.0f;
+            logicFailed = false;
+            m_buildFailTimer = 0.0f;
         }
-        return true;
+    }
+
+    void logicBuildFailed() {
+        logicBuilding = false;
+        logicFailed = true;
+        m_buildFailTimer = 10.0f;
+        m_buildStarted = 0.0f;
+    }
+
+    // True while the overlay needs a frame (hover animation, spinner, toast).
+    bool wantsFrame() const {
+        if (logicBuilding || m_buildDragging || m_toastTimer > 0.0f) return true;
+        if (m_buildHover || m_buildHoverT > 0.01f) return true;
+        return logicFailed && m_buildFailTimer > 0.0f;
+    }
+
+    void requestBuild() {
+        if (logicBuilding) return;
+        logicBuilding = true;
+        logicFailed = false;
+        m_buildFailTimer = 0.0f;
+        m_buildStarted = 0.0f;
+        if (onBuildLogic) onBuildLogic();
+    }
+
+    float availableRight(float winW) const {
+        return open ? winW - m_panelW : winW;
+    }
+
+    // Collapsed icon square. Stored positions are clamped so a resized window
+    // or an open DevTools panel can never hide the control off-screen.
+    void buildIconRect(float winW, float winH, float& x, float& y) const {
+        float right = availableRight(winW);
+        float sx = buildX < 0.0f ? right - kBuildSize - kBuildMargin : buildX;
+        float sy = buildY < 0.0f ? winH - kBuildSize - kBuildMargin : buildY;
+        float maxX = std::max(8.0f, right - kBuildSize - 8.0f);
+        float maxY = std::max(8.0f, winH - kBuildSize - 8.0f);
+        x = std::min(std::max(sx, 8.0f), maxX);
+        y = std::min(std::max(sy, 8.0f), maxY);
+    }
+
+    bool buildExpandsLeft(float winW, float winH) const {
+        float ix, iy;
+        buildIconRect(winW, winH, ix, iy);
+        return ix + kBuildSize - kBuildExpandedW >= 0.0f;
+    }
+
+    // Pill rect for the current hover animation. The icon stays anchored while
+    // the label grows toward whichever side has room.
+    void buildPillRect(float winW, float winH, float& x, float& y, float& w) const {
+        float ix, iy;
+        buildIconRect(winW, winH, ix, iy);
+        float t = std::min(1.0f, std::max(0.0f, m_buildHoverT));
+        w = kBuildSize + (kBuildExpandedW - kBuildSize) * t;
+        x = (ix + kBuildSize - w >= 0.0f) ? ix + kBuildSize - w : ix;
+        y = iy;
+    }
+
+    bool handleBuildButtonMove(float mx, float my, float winW, float winH) {
+        mouseX = mx;
+        mouseY = my;
+        if (m_buildDragging) {
+            float nx = mx - m_buildGrabX;
+            float ny = my - m_buildGrabY;
+            float right = availableRight(winW);
+            float maxX = std::max(8.0f, right - kBuildSize - 8.0f);
+            float maxY = std::max(8.0f, winH - kBuildSize - 8.0f);
+            nx = std::min(std::max(nx, 8.0f), maxX);
+            ny = std::min(std::max(ny, 8.0f), maxY);
+            if (std::fabs(mx - m_buildPressX) > 4.0f ||
+                std::fabs(my - m_buildPressY) > 4.0f) {
+                m_buildDragMoved = true;
+            }
+            if (std::fabs(nx - buildX) > 0.01f || std::fabs(ny - buildY) > 0.01f) {
+                buildX = nx;
+                buildY = ny;
+                return true;
+            }
+            return false;
+        }
+        float x, y, w;
+        buildPillRect(winW, winH, x, y, w);
+        bool inside = mx >= x && mx <= x + w && my >= y && my <= y + kBuildSize;
+        if (inside != m_buildHover) {
+            m_buildHover = inside;
+            return true;
+        }
+        return false;
+    }
+
+    bool handleToastClick(float mx, float my, float winW) {
+        if (m_toastTimer <= 0.0f || m_toastText.empty()) return false;
+        float x, y, w, h;
+        toastRect(winW, x, y, w, h);
+        float bx = x + w - 34.0f, by = y + 11.0f, bs = 24.0f;
+        if (mx >= bx && mx <= bx + bs && my >= by && my <= by + bs) {
+            m_toastTimer = 0.0f;
+            return true;
+        }
+        return false;
+    }
+
+    bool handleBuildButtonMouse(float mx, float my, float winW, float winH, bool pressed) {
+        float x, y, w;
+        buildPillRect(winW, winH, x, y, w);
+        bool inside = mx >= x && mx <= x + w && my >= y && my <= y + kBuildSize;
+        if (pressed) {
+            if (!inside) return false;
+            float ix, iy;
+            buildIconRect(winW, winH, ix, iy);
+            bool onIcon = mx >= ix && mx <= ix + kBuildSize &&
+                          my >= iy && my <= iy + kBuildSize;
+            if (onIcon && !logicBuilding) {
+                m_buildDragging = true;
+                m_buildDragMoved = false;
+                m_buildGrabX = mx - ix;
+                m_buildGrabY = my - iy;
+                m_buildPressX = mx;
+                m_buildPressY = my;
+                m_buildHover = true;
+            } else if (!onIcon && !logicBuilding) {
+                requestBuild();
+            }
+            return true;
+        }
+        if (m_buildDragging) {
+            m_buildDragging = false;
+            if (m_buildDragMoved) {
+                saveConfig(winW, winH);
+            } else {
+                requestBuild();
+            }
+            return true;
+        }
+        return inside;
+    }
+
+    // ── DevTools config (.morph/devtools.json) ──
+    void loadConfig(const std::string& path, float winW, float winH) {
+        m_configPath = path;
+        std::ifstream f(path);
+        if (!f.good()) {
+            saveConfig(winW, winH);
+            return;
+        }
+        std::string text, line;
+        while (std::getline(f, line)) text += line + "\n";
+        try {
+            JsonValue root = JsonValue::parse(text);
+            if (root.has("auto_build_logic"))
+                autoBuildLogic = root["auto_build_logic"].asBool();
+            if (root.has("build_button")) {
+                const JsonValue& b = root["build_button"];
+                if (b.has("x")) buildX = b["x"].asFloat();
+                if (b.has("y")) buildY = b["y"].asFloat();
+            }
+            if (root.has("window")) {
+                const JsonValue& w = root["window"];
+                float sw = w.has("width") ? w["width"].asFloat() : winW;
+                float sh = w.has("height") ? w["height"].asFloat() : winH;
+                if (sw > 1.0f && sh > 1.0f) {
+                    buildX *= winW / sw;
+                    buildY *= winH / sh;
+                }
+            }
+        } catch (std::exception&) {
+            // Corrupt config: keep defaults; the next drag/toggle rewrites it.
+        }
+    }
+
+    void saveConfig(float winW, float winH) {
+        if (m_configPath.empty()) return;
+        float ix, iy;
+        buildIconRect(winW, winH, ix, iy);
+        std::error_code ec;
+        std::filesystem::path path(m_configPath);
+        if (path.has_parent_path())
+            std::filesystem::create_directories(path.parent_path(), ec);
+        std::ofstream f(m_configPath, std::ios::trunc);
+        if (!f.good()) return;
+        f << "{\n"
+          << "  \"version\": 1,\n"
+          << "  \"auto_build_logic\": " << (autoBuildLogic ? "true" : "false") << ",\n"
+          << "  \"build_button\": { \"x\": " << ix << ", \"y\": " << iy << " },\n"
+          << "  \"window\": { \"width\": " << winW << ", \"height\": " << winH << " }\n"
+          << "}\n";
     }
 
     void noteRepaint(MorphNode* n) {
@@ -341,10 +533,7 @@ struct DevTools {
             // Primary "Build logic" button
             if (mx >= px + 10 && mx <= px + pw - 10 && my >= kBuildBtnY &&
                 my <= kBuildBtnY + 42.0f) {
-                if (!logicBuilding) {
-                    logicBuilding = true;
-                    if (onBuildLogic) onBuildLogic();
-                }
+                requestBuild();
                 return true;
             }
             // Auto-build switch row
@@ -352,6 +541,7 @@ struct DevTools {
                 my <= kBuildAutoY + 64.0f) {
                 autoBuildLogic = !autoBuildLogic;
                 if (onSetAutoBuild) onSetAutoBuild(autoBuildLogic);
+                saveConfig(winW, winH);
                 return true;
             }
         }
@@ -381,6 +571,36 @@ struct DevTools {
                 else ++it;
             }
             if (m_toastTimer > 0.0f) m_toastTimer -= m_lastDt;
+            if (m_buildFailTimer > 0.0f) {
+                m_buildFailTimer -= m_lastDt;
+                if (m_buildFailTimer <= 0.0f) {
+                    m_buildFailTimer = 0.0f;
+                    logicFailed = false;
+                }
+            }
+        }
+
+        // ── Floating build control animation ──
+        float hoverTarget = m_buildHover ? 1.0f : 0.0f;
+        if (m_lastDt > 0.0f) {
+            float step = std::min(1.0f, m_lastDt * 14.0f);
+            m_buildHoverT += (hoverTarget - m_buildHoverT) * step;
+            if (std::fabs(hoverTarget - m_buildHoverT) < 0.002f)
+                m_buildHoverT = hoverTarget;
+        } else if (m_buildHover) {
+            m_buildHoverT = 1.0f;
+        }
+        if (logicBuilding) {
+            m_buildSpin += m_lastDt * 2.6f;
+            m_buildStarted += m_lastDt;
+            // The driver replies after every build; this is only a last-resort
+            // guard so a dead socket can never leave the spinner forever.
+            if (m_buildStarted > 300.0f) {
+                logicBuilding = false;
+                logicFailed = true;
+                m_buildFailTimer = 10.0f;
+                showToast(LOG_ERROR, "Logic build timed out — check the terminal");
+            }
         }
 
         // ── Repaint flash overlays ──
@@ -428,11 +648,17 @@ private:
         r.drawRect(n->x, screenY(n), n->w, n->h, col);
     }
 
+    void toastRect(float winW, float& x, float& y, float& w, float& h) const {
+        w = std::min(winW - 40.0f, 640.0f);
+        x = (winW - w) * 0.5f;
+        y = 12.0f;
+        h = 46.0f;
+    }
+
     void drawToast(GLRenderer& r, float winW) {
         if (m_toastTimer <= 0.0f || m_toastText.empty()) return;
-        float w = std::min(winW - 40.0f, 640.0f);
-        float x = (winW - w) * 0.5f;
-        float y = 12.0f, h = 46.0f;
+        float x, y, w, h;
+        toastRect(winW, x, y, w, h);
         float bg[4] = {0.086f, 0.094f, 0.122f, 0.97f};
         r.drawRoundedRect(x, y, w, h, inspRadii(10), bg);
         float border[4] = {0.16f, 0.18f, 0.24f, 1.0f};
@@ -447,10 +673,33 @@ private:
         }
         r.drawRoundedRect(x + 8, y + 9, 4, h - 18, inspRadii(2), edge);
 
+        // Close affordance. The toast is the only chrome that overlays app
+        // content, so it must be dismissible without waiting for the timer.
+        float bx = x + w - 34.0f, by = y + 11.0f, bs = 24.0f;
+        bool closeHover = mouseX >= bx && mouseX <= bx + bs &&
+                          mouseY >= by && mouseY <= by + bs;
+        if (closeHover) {
+            float hover[4] = {1.0f, 1.0f, 1.0f, 0.08f};
+            r.drawRoundedRect(bx, by, bs, bs, inspRadii(6), hover);
+        }
+        float xc[4] = {0.60f, 0.63f, 0.72f, 1.0f};
+        if (closeHover) { xc[0] = 0.95f; xc[1] = 0.96f; xc[2] = 1.0f; }
+        drawTextAt(r, "\xC3\x97", bx + 6.5f, by + 2.0f, xc, 15.0f,
+                   CSS::FontWeight::Bold);
+
+        // Keep the message clear of the close button on narrow windows.
+        std::string text = m_toastText;
+        float maxW = w - 64.0f;
+        while (!text.empty() &&
+               r.measureTextWidth(text, 12.0f, CSS::FontWeight::Normal) > maxW) {
+            text.pop_back();
+        }
+        if (text.size() != m_toastText.size()) text += "...";
         float tc[4] = {0.90f, 0.91f, 0.95f, 1.0f};
-        drawTextAt(r, m_toastText, x + 20, y + 13.0f, tc, 12.0f, CSS::FontWeight::Normal);
+        drawTextAt(r, text, x + 20, y + 13.0f, tc, 12.0f, CSS::FontWeight::Normal);
         float hint[4] = {0.50f, 0.52f, 0.62f, 1.0f};
-        drawTextAt(r, "Press F12 for details", x + 20, y + 29.0f, hint, 10.0f, CSS::FontWeight::Normal);
+        drawTextAt(r, "Press F12 for details", x + 20, y + 29.0f, hint, 10.0f,
+                   CSS::FontWeight::Normal);
     }
 
     void drawOverlay(GLRenderer& r, MorphNode* n) {
@@ -691,11 +940,20 @@ private:
         drawCard(r, cardX, kBuildStatusY, cardW, 76);
         float green[4] = {0.12f, 0.79f, 0.54f, 1.0f};
         float amber[4] = {0.95f, 0.70f, 0.20f, 1.0f};
+        float red[4] = {0.95f, 0.36f, 0.30f, 1.0f};
+        float accent[4] = {0.69f, 0.62f, 1.0f, 1.0f};
         float dim[4] = {0.48f, 0.51f, 0.61f, 1.0f};
-        const char* status = logicBuilding ? "Building..." : (logicStale ? "Stale — build needed" : "Up to date");
-        float* statusCol = (logicBuilding || logicStale) ? amber : green;
+        const char* status = logicBuilding ? "Building..."
+                              : logicFailed ? "Build failed"
+                              : logicStale ? "Changes pending"
+                                           : "Up to date";
+        float* statusCol = logicBuilding ? accent
+                           : logicFailed ? red
+                           : logicStale ? amber
+                                        : green;
         drawRow(r, px + 22, kBuildStatusY + 10, "Status", status, statusCol);
-        drawRow(r, px + 22, kBuildStatusY + 29, "Mode", autoBuildLogic ? "auto" : "manual", dim);
+        drawRow(r, px + 22, kBuildStatusY + 29, "Mode",
+                autoBuildLogic ? "auto" : "manual", dim);
         drawTextAt(r, "CSS and layout reload instantly.", px + 22, kBuildStatusY + 50,
                    dim, 9.5f, CSS::FontWeight::Normal);
 
@@ -706,6 +964,9 @@ private:
         if (logicBuilding) {
             btnBg[0] = 0.10f; btnBg[1] = 0.11f; btnBg[2] = 0.15f; btnBg[3] = 1.0f;
             btnBorder[0] = 0.20f; btnBorder[1] = 0.22f; btnBorder[2] = 0.29f; btnBorder[3] = 1.0f;
+        } else if (logicFailed) {
+            btnBg[0] = 0.32f; btnBg[1] = 0.12f; btnBg[2] = 0.10f; btnBg[3] = 1.0f;
+            btnBorder[0] = 0.72f; btnBorder[1] = 0.30f; btnBorder[2] = 0.24f; btnBorder[3] = 1.0f;
         } else if (logicStale) {
             btnBg[0] = 0.40f; btnBg[1] = 0.29f; btnBg[2] = 0.06f; btnBg[3] = 1.0f;
             btnBorder[0] = 0.72f; btnBorder[1] = 0.52f; btnBorder[2] = 0.14f; btnBorder[3] = 1.0f;
@@ -715,14 +976,20 @@ private:
         }
         r.drawBorderedRoundedRect(cardX, by, cardW, 42, inspRadii(8), btnBg, 1.0f, btnBorder);
         float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        drawHammer(r, px + 24, by + 12, white);
-        drawTextAt(r, logicBuilding ? "Building logic..." : "Build logic",
-                   px + 52, by + 12, white, 12.0f, CSS::FontWeight::Bold);
+        if (logicBuilding)
+            drawSpinner(r, px + 31.0f, by + 21.0f, m_buildSpin, white);
+        else
+            drawHammer(r, px + 24, by + 12, white);
+        const char* buildLabel = logicBuilding ? "Building logic..."
+                                  : logicFailed ? "Retry build"
+                                                     : "Build logic";
+        drawTextAt(r, buildLabel, px + 52, by + 12, white, 12.0f,
+                   CSS::FontWeight::Bold);
         if (!logicBuilding) {
             float hint[4] = {0.86f, 0.87f, 0.95f, 0.8f};
-            const char* shortcut = "compile now";
-            float sw = r.measureTextWidth(shortcut, 9.0f, CSS::FontWeight::Normal);
-            drawTextAt(r, shortcut, px + pw - 22.0f - sw, by + 16, hint, 9.0f,
+            const char* action = logicFailed ? "retry" : "compile now";
+            float sw = r.measureTextWidth(action, 9.0f, CSS::FontWeight::Normal);
+            drawTextAt(r, action, px + pw - 22.0f - sw, by + 16, hint, 9.0f,
                        CSS::FontWeight::Normal);
         }
 
@@ -741,7 +1008,7 @@ private:
                        warn, 9.0f, CSS::FontWeight::Normal);
         }
 
-        // Explainer
+        // Explainer + persistence note
         float ny = ay + 76.0f;
         const std::string note =
             "Manual mode skips the C++ logic compile for CSS and layout edits. "
@@ -752,41 +1019,112 @@ private:
             drawTextAt(r, lines[i], px + 22, ny + (float)i * 13.0f, body, 9.5f,
                        CSS::FontWeight::Normal);
         }
+        float saved[4] = {0.38f, 0.41f, 0.50f, 1.0f};
+        drawTextAt(r, "Settings persist in .morph/devtools.json", px + 22,
+                   ny + 6.0f * 13.0f + 4.0f, saved, 8.5f, CSS::FontWeight::Normal);
     }
 
-    // Floating bottom-corner manual build button (drawn even with the panel
-    // closed, unlike the rest of DevTools).
+    // Floating manual-build control (drawn even with the panel closed).
+    // Collapsed: 44px hammer. Hover: expands into a status pill. Draggable,
+    // with the position persisted by `saveConfig`.
     void drawBuildButton(GLRenderer& r, float winW, float winH) {
-        float x, y;
-        buildButtonRect(winW, winH, x, y);
+        float ix, iy;
+        buildIconRect(winW, winH, ix, iy);
+        float x, y, w;
+        buildPillRect(winW, winH, x, y, w);
+        float h = kBuildSize;
+        float t = std::min(1.0f, std::max(0.0f, m_buildHoverT));
+        bool failed = logicFailed && m_buildFailTimer > 0.0f;
+        bool stale = logicStale && !logicBuilding;
+        float lift = m_buildHover ? 1.0f : 0.0f;
+
+        // Two soft shadow layers for depth over arbitrary app content.
+        float shadow2[4] = {0.0f, 0.0f, 0.0f, 0.10f + 0.04f * lift};
+        float shadow1[4] = {0.0f, 0.0f, 0.0f, 0.17f + 0.05f * lift};
+        r.drawRoundedRect(x + 1.0f, y + 5.0f, w, h, inspRadii(13.0f), shadow2);
+        r.drawRoundedRect(x, y + 2.0f, w, h, inspRadii(12.0f), shadow1);
+
         float bg[4];
         float border[4];
         float icon[4];
         if (logicBuilding) {
-            bg[0] = 0.10f; bg[1] = 0.11f; bg[2] = 0.15f; bg[3] = 0.97f;
-            border[0] = 0.24f; border[1] = 0.26f; border[2] = 0.34f; border[3] = 1.0f;
-            icon[0] = 0.48f; icon[1] = 0.51f; icon[2] = 0.61f; icon[3] = 1.0f;
-        } else if (logicStale) {
-            bg[0] = 0.28f; bg[1] = 0.20f; bg[2] = 0.07f; bg[3] = 0.98f;
-            border[0] = 0.78f; border[1] = 0.56f; border[2] = 0.16f; border[3] = 1.0f;
-            icon[0] = 0.95f; icon[1] = 0.70f; icon[2] = 0.20f; icon[3] = 1.0f;
+            bg[0] = 0.075f; bg[1] = 0.082f; bg[2] = 0.110f; bg[3] = 0.98f;
+            border[0] = 0.30f; border[1] = 0.33f; border[2] = 0.44f; border[3] = 1.0f;
+            icon[0] = 0.58f; icon[1] = 0.51f; icon[2] = 0.99f; icon[3] = 1.0f;
+        } else if (failed) {
+            bg[0] = 0.18f; bg[1] = 0.07f; bg[2] = 0.06f; bg[3] = 0.98f;
+            border[0] = 0.76f; border[1] = 0.28f; border[2] = 0.22f; border[3] = 1.0f;
+            icon[0] = 0.97f; icon[1] = 0.42f; icon[2] = 0.34f; icon[3] = 1.0f;
+        } else if (stale) {
+            bg[0] = 0.18f; bg[1] = 0.14f; bg[2] = 0.05f; bg[3] = 0.98f;
+            border[0] = 0.73f; border[1] = 0.55f; border[2] = 0.16f; border[3] = 1.0f;
+            icon[0] = 0.96f; icon[1] = 0.73f; icon[2] = 0.24f; icon[3] = 1.0f;
         } else {
-            bg[0] = 0.086f; bg[1] = 0.094f; bg[2] = 0.122f; bg[3] = 0.96f;
-            border[0] = 0.20f; border[1] = 0.22f; border[2] = 0.30f; border[3] = 1.0f;
+            bg[0] = 0.075f; bg[1] = 0.082f; bg[2] = 0.110f; bg[3] = 0.96f;
+            border[0] = 0.20f; border[1] = 0.22f; border[2] = 0.29f; border[3] = 1.0f;
             icon[0] = 0.68f; icon[1] = 0.64f; icon[2] = 1.0f; icon[3] = 1.0f;
         }
-        r.drawRoundedRect(x, y, kBuildBtnW, kBuildBtnH, inspRadii(9), bg);
-        r.drawBorderRing(x, y, kBuildBtnW, kBuildBtnH, inspRadii(9), 1.0f, border);
-        drawHammer(r, x + 13, y + 12, icon);
+        if (m_buildHover || m_buildDragging) {
+            bg[0] += 0.025f; bg[1] += 0.025f; bg[2] += 0.035f;
+            border[0] += 0.08f; border[1] += 0.08f; border[2] += 0.10f;
+        }
+        if (m_buildDragging) {
+            border[0] = 0.49f; border[1] = 0.42f; border[2] = 0.96f; border[3] = 1.0f;
+        }
+        r.drawBorderedRoundedRect(x, y, w, h, inspRadii(12.0f), bg, 1.0f, border);
 
-        float labelCol[4] = {0.93f, 0.94f, 0.98f, 1.0f};
-        drawTextAt(r, logicBuilding ? "Building..." : "Build logic",
-                   x + 39, y + 11, labelCol, 11.5f, CSS::FontWeight::Bold);
+        if (logicBuilding) {
+            drawSpinner(r, ix + kBuildSize * 0.5f, iy + kBuildSize * 0.5f,
+                        m_buildSpin, icon);
+        } else {
+            drawHammer(r, ix + 14.0f, iy + 12.0f, icon);
+        }
 
-        // Amber dot marks stale logic even when the label is dim.
-        if (logicStale && !logicBuilding) {
-            float dot[4] = {0.95f, 0.70f, 0.20f, 1.0f};
-            r.drawRoundedRect(x + kBuildBtnW - 16, y + 10, 7, 7, inspRadii(3.5f), dot);
+        // Status dot stays on the icon while collapsed.
+        if ((stale || failed) && !logicBuilding) {
+            float dot[4] = {icon[0], icon[1], icon[2], 1.0f};
+            r.drawRoundedRect(ix + kBuildSize - 13.0f, iy + 8.0f, 6.0f, 6.0f,
+                              inspRadii(3.0f), dot);
+        }
+
+        // Hover-only label. Nothing is drawn in the collapsed state.
+        if (t > 0.01f) {
+            bool left = buildExpandsLeft(winW, winH);
+            float labelX = left ? x + 15.0f : ix + kBuildSize + 11.0f;
+            float titleCol[4] = {0.94f, 0.95f, 0.99f, t};
+            float subCol[4] = {0.52f, 0.55f, 0.65f, 0.92f * t};
+            const char* title = "Build logic";
+            const char* sub = "Up to date";
+            if (logicBuilding) {
+                title = "Building logic";
+                sub = "Compiling C++...";
+            } else if (failed) {
+                title = "Build failed";
+                sub = "Click to retry";
+            } else if (stale) {
+                title = "Build logic";
+                sub = "Changes pending";
+            }
+            drawTextAt(r, title, labelX, iy + 8.0f, titleCol, 11.5f,
+                       CSS::FontWeight::Bold);
+            drawTextAt(r, sub, labelX, iy + 25.0f, subCol, 9.0f,
+                       CSS::FontWeight::Normal);
+        }
+    }
+
+    // Eight-dot ring spinner. The alpha trail is fixed per index while the
+    // ring rotates, which reads as a smooth loader at 60fps.
+    static void drawSpinner(GLRenderer& r, float cx, float cy, float phase,
+                            float color[4]) {
+        constexpr int kDots = 8;
+        constexpr float kPi = 3.14159265358979323846f;
+        for (int i = 0; i < kDots; ++i) {
+            float a = phase + (float)i * (2.0f * kPi / (float)kDots);
+            float px = cx + std::cos(a) * 8.0f - 1.6f;
+            float py = cy + std::sin(a) * 8.0f - 1.6f;
+            float fade = 0.18f + 0.82f * ((float)i / (float)(kDots - 1));
+            float c[4] = {color[0], color[1], color[2], color[3] * fade};
+            r.drawRoundedRect(px, py, 3.2f, 3.2f, inspRadii(1.6f), c);
         }
     }
 

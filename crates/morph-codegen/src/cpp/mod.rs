@@ -1081,6 +1081,48 @@ const WINDOW_PLACEHOLDERS: &[&str] = &[
     "__morph_current_window(",
 ];
 
+/// Dev-mode placeholder resolution for the hot-reload logic TU.
+///
+/// The dev runtime hosts a single window outside `WindowManager` and has
+/// no route manifest, so every window operation lowers to a harmless
+/// literal: creation/navigation resolve to an invalid WID or `false`,
+/// reads to empty values, writes to a no-op. The dev TU then compiles
+/// unchanged without the build TU's route table or window registry.
+pub fn resolve_window_placeholders_dev(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < src.len() {
+        let rest = &src[i..];
+        let found = WINDOW_PLACEHOLDERS
+            .iter()
+            .filter_map(|marker| rest.find(marker).map(|pos| (*marker, pos)))
+            .min_by_key(|(_, pos)| *pos);
+        let Some((marker, pos)) = found else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let arg_start = i + pos + marker.len();
+        let Some((_, end)) = split_call_args(src, arg_start) else {
+            // Malformed generated call: leave it intact so the compiler
+            // reports the real location instead of a resolver guess.
+            out.push_str(&rest[pos..]);
+            break;
+        };
+        out.push_str(match marker {
+            "__morph_new_window("
+            | "__morph_route_wid("
+            | "__morph_use_window("
+            | "__morph_current_window(" => "-1",
+            "__morph_win_navigate(" | "__morph_win_closed(" => "false",
+            "__morph_win_title(" => "std::string{}",
+            _ => "((void)0)",
+        });
+        i = end;
+    }
+    out
+}
+
 pub fn resolve_window_placeholders(src: &str, routes: &[RouteEntry]) -> anyhow::Result<String> {
     let mut out = String::with_capacity(src.len());
     let mut i = 0;

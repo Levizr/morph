@@ -102,8 +102,20 @@ impl IpcClient {
     }
 
     /// Tell DevTools whether the loaded logic library is behind the sources.
+    /// `building: false` also clears the spinner after a compile.
     pub fn send_logic_status(&mut self, stale: bool) -> Result<()> {
-        self.send_json(&serde_json::json!({ "__logic_status__": { "stale": stale } }))
+        self.send_json(&serde_json::json!({
+            "__logic_status__": { "stale": stale, "building": false }
+        }))
+    }
+
+    /// Announce that a logic compile started. The driver sends this before
+    /// invoking the compiler so auto-builds show the same spinner as manual
+    /// ones, even though the runtime did not initiate them.
+    pub fn send_logic_building(&mut self, stale: bool) -> Result<()> {
+        self.send_json(&serde_json::json!({
+            "__logic_status__": { "stale": stale, "building": true }
+        }))
     }
 
     fn send_json(&mut self, value: &serde_json::Value) -> Result<()> {
@@ -257,5 +269,33 @@ mod tests {
         drop(client);
         let value: serde_json::Value = serde_json::from_str(&accepted.join().unwrap()).unwrap();
         assert_eq!(value["__logic_status__"]["stale"], serde_json::Value::Bool(true));
+        assert_eq!(value["__logic_status__"]["building"], serde_json::Value::Bool(false));
+    }
+
+    #[test]
+    fn logic_building_envelope() {
+        use std::io::Read;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                sock.read_exact(&mut byte).unwrap();
+                if byte[0] == 0 {
+                    break;
+                }
+                buf.push(byte[0]);
+            }
+            String::from_utf8(buf).unwrap()
+        });
+        let mut client = IpcClient::connect(port, Duration::from_secs(5)).unwrap();
+        client.send_logic_building(true).unwrap();
+        drop(client);
+        let value: serde_json::Value = serde_json::from_str(&accepted.join().unwrap()).unwrap();
+        assert_eq!(value["__logic_status__"]["stale"], serde_json::Value::Bool(true));
+        assert_eq!(value["__logic_status__"]["building"], serde_json::Value::Bool(true));
     }
 }

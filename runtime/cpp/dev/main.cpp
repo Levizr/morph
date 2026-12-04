@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <csignal>
 #include <chrono>
+#include <filesystem>
 #include <thread>
 #include <string>
 #include <functional>
@@ -104,15 +105,22 @@ static void open_logic(const std::string& path, NodeRegistry& registry, SignalSt
     g_logic_path = path;
     void* handle = libraryLoad(path.c_str());
     if (!handle) {
-        fprintf(stderr, "[morph] failed to load logic library: %s\n", libraryError());
-        devLogAdd(LOG_ERROR, "logic library failed to load: " + std::string(libraryError()));
+        // dlerror() clears on read: capture once so the log line and the
+        // DevTools entry share the same message (a second call returns
+        // null and std::string(nullptr) terminates the runtime).
+        const char* raw = libraryError();
+        std::string err = raw ? raw : "unknown load error";
+        fprintf(stderr, "[morph] failed to load logic library: %s\n", err.c_str());
+        devLogAdd(LOG_ERROR, "logic library failed to load: " + err);
         return;
     }
     void (*init)(NodeRegistry&, SignalStore&) =
         (void (*)(NodeRegistry&, SignalStore&))librarySym(handle, "morph_logic_init");
     if (!init) {
-        fprintf(stderr, "[morph] morph_logic_init not found in logic library: %s\n", libraryError());
-        devLogAdd(LOG_ERROR, "logic library missing morph_logic_init: " + std::string(libraryError()));
+        const char* raw = libraryError();
+        std::string err = raw ? raw : "morph_logic_init not exported";
+        fprintf(stderr, "[morph] morph_logic_init not found in logic library: %s\n", err.c_str());
+        devLogAdd(LOG_ERROR, "logic library missing morph_logic_init: " + err);
 #ifdef _WIN32
         FreeLibrary((HMODULE)handle);
 #else
@@ -195,16 +203,19 @@ static void mouseCb(GLFWwindow* win, int btn, int act, int mods) {
     glfwGetCursorPos(win, &mx, &my);
     int w = 0, h = 0;
     glfwGetWindowSize(win, &w, &h);
-    // The floating hammer button lives outside the panel and must consume
+    // Toast close button sits above all other dev chrome.
+    if (act == GLFW_PRESS &&
+        g_devtools->handleToastClick((float)mx, (float)my, (float)w)) {
+        if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
+            mwin->notifyPendingRender();
+        return;
+    }
+    // The floating build control lives outside the panel and must consume
     // clicks even when DevTools is closed.
-    if (g_devtools->handleBuildButtonClick((float)mx, (float)my, (float)w, (float)h,
+    if (g_devtools->handleBuildButtonMouse((float)mx, (float)my, (float)w, (float)h,
                                            act == GLFW_PRESS)) {
-        if (act == GLFW_PRESS) {
-            g_devtools->showToast(LOG_INFO, "Building logic...");
-            if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win)) {
-                mwin->notifyPendingRender();
-            }
-        }
+        if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
+            mwin->notifyPendingRender();
         return;
     }
     if (g_devtools->open) {
@@ -250,9 +261,9 @@ static void scrollCb(GLFWwindow* win, double dx, double dy) {
 
 static void cursorCb(GLFWwindow* win, double mx, double my) {
     if (g_devtools) {
+        int w = 0, h = 0;
+        glfwGetWindowSize(win, &w, &h);
         if (g_devtools->m_resizing) {
-            int w = 0, h = 0;
-            glfwGetWindowSize(win, &w, &h);
             float pw = (float)w - (float)mx;
             float maxPw = (float)w - 360.0f; // keep the app at least ~360px wide
             if (pw < DevTools::kMinPanelW) pw = DevTools::kMinPanelW;
@@ -265,9 +276,11 @@ static void cursorCb(GLFWwindow* win, double mx, double my) {
             glfwSetCursor(win, ewResizeCursor());
             return;
         }
+        if (g_devtools->handleBuildButtonMove((float)mx, (float)my, (float)w, (float)h)) {
+            if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
+                mwin->notifyPendingRender();
+        }
         if (g_devtools->open) {
-            int w = 0, h = 0;
-            glfwGetWindowSize(win, &w, &h);
             float px = (float)w - g_devtools->m_panelW;
             // Resize handle hover → horizontal-resize cursor
             if (mx >= px - 5.0f && mx <= px + 3.0f) {
@@ -308,8 +321,9 @@ static bool handleControlMessage(const std::string& msg, bool haveDevtools) {
     if (in.has("__logic_status__")) {
         auto& status = in["__logic_status__"];
         bool stale = status.has("stale") && status["stale"].asBool();
+        bool building = status.has("building") && status["building"].asBool();
         if (haveDevtools && g_devtools) {
-            g_devtools->setLogicStatus(stale);
+            g_devtools->setLogicStatus(stale, building);
         }
         return true;
     }
@@ -489,6 +503,14 @@ int main() {
     // ── DevTools ─────────────────────────────────────────────
     DevTools devtools;
     g_devtools = &devtools;
+    {
+        std::error_code ec;
+        auto cwd = std::filesystem::current_path(ec);
+        if (!ec) {
+            devtools.loadConfig((cwd / ".morph" / "devtools.json").string(),
+                                (float)window.width(), (float)window.height());
+        }
+    }
     devtools.onBuildLogic = [&sock]() { sock.sendMessage("{\"__build_logic__\":true}"); };
     devtools.onSetAutoBuild = [&sock](bool enabled) {
         sock.sendMessage(enabled ? "{\"__auto_build_logic__\":true}"
@@ -625,7 +647,8 @@ int main() {
             // work) unless something changed or the devtools panel is open.
             // The devtools overlay is drawn outside the app tree, so it can't
             // rely on dirty flags to trigger repaints.
-            bool debugRender = devtools.open || window.hasPendingRender();
+            bool debugRender = devtools.open || devtools.wantsFrame() ||
+                               window.hasPendingRender();
             if (debugRender) {
                 window.commitFrame();
                 window.renderFrame([&](GLRenderer& r, DirtyStats&) {

@@ -13,8 +13,6 @@ export const windowConfig = {
   minHeight: 420
 }
 
-const APP_VERSION = "1.0"
-
 
 // The C++ worker thread calls these through morph_api.h. Shared setters are
 // mutex-protected, so streaming tokens can land from any thread.
@@ -68,7 +66,7 @@ export default function App() {
   }
 
   return (
-    <body onClick={()=> { if(showMenu) setShowMenu(false); if(showQuit) setShowQuit(false)} } onKeyDown={(e) => handleKey(e)}>
+    <body onClick={()=> { if(showMenu) setShowMenu(false); if(showQuit) setShowMenu(false)} } onKeyDown={(e) => handleKey(e)}>
       <div className="app" id="app">
         <div className="header" id="header">
           <div className="title" id="title">llama-chat</div>

@@ -101,12 +101,17 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
             ldflags: config.native.ldflags.clone(),
         },
         logic: morph_build::logic::LogicSession::default(),
-        auto_build_logic: false,
+        auto_build_logic: devtools_auto_build(&cwd),
         logic_stale: false,
         runtime_hash,
         file_hashes: HashMap::new(),
         graph,
     };
+
+    crate::logger::log_key(
+        "Logic builds",
+        if cmd.auto_build_logic { "auto (saved)" } else { "manual" },
+    );
 
     crate::logger::log_step("Launching dev runtime");
     let (mut child, mut client) = launch_and_connect(&binary, &cwd)?;
@@ -115,9 +120,13 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
     // reuse it until the user builds (or enables auto-build in DevTools).
     reload(&mut cmd, &mut client, Path::new(""), true);
 
-    crate::logger::log_dim(
-        "Ready — watching for changes (logic builds are manual by default; hammer button or F12 → Build)",
-    );
+    if cmd.auto_build_logic {
+        crate::logger::log_dim("Ready — watching for changes (auto-building logic)");
+    } else {
+        crate::logger::log_dim(
+            "Ready — watching for changes (logic builds are manual; hammer button or F12 → Build)",
+        );
+    }
 
     // Watch every directory containing a transitive module so edits to
     // nested components trigger reloads even outside the entry folder.
@@ -308,6 +317,19 @@ struct Session {
     graph: ModuleGraph,
 }
 
+/// Read the persisted DevTools preference written by the runtime.
+/// Missing or malformed configs fall back to manual builds.
+fn devtools_auto_build(cwd: &Path) -> bool {
+    let path = cwd.join(".morph").join("devtools.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|value| value.get("auto_build_logic").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
+}
+
 /// Hot-reload logic compiler: `build.dev_cxx` → `MORPH_DEV_CXX` → default.
 fn dev_compiler(config: &morph_config::MorphConfig) -> morph_build::Compiler {
     let configured = if config.build.dev_cxx.is_empty() {
@@ -317,7 +339,7 @@ fn dev_compiler(config: &morph_config::MorphConfig) -> morph_build::Compiler {
     };
     let name = configured.clone().unwrap_or_else(morph_build::detect_compiler);
     crate::logger::log_key("Logic compiler", &name);
-    morph_build::Compiler::new(configured).silent()
+    morph_build::Compiler::new(configured)
 }
 
 /// Drain follow-up events and wait out the trailing-edge debounce window.
@@ -541,6 +563,11 @@ fn push_windows(
     if let Some(dir) = cmd.cwd.join(&cmd.entry).parent() {
         native.include_dirs.push(dir.display().to_string());
     }
+    if will_compile {
+        // Covers auto-builds as well: the runtime shows the spinner while
+        // the driver is inside the compiler, not just for its own clicks.
+        let _ = client.send_logic_building(cmd.logic.is_stale());
+    }
     let so_path = morph_build::logic::compile_logic(
         &mut cmd.logic,
         &cmd.compiler,
@@ -558,8 +585,10 @@ fn push_windows(
     client.send_ir(&json)?;
     client.send_logic_status(stale)?;
     if stale && !cmd.logic_stale {
+        // Quiet by design: the floating hammer turns amber. A toast here
+        // would cover app content on every logic edit.
         let _ = client.send_log(
-            "warn",
+            "info",
             "Logic changed — click the hammer button (or F12 → Build) to apply it",
         );
         crate::logger::log_dim("Logic changed — press the hammer button to compile it");

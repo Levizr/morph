@@ -284,9 +284,9 @@ body {
 .quit-popup {
   width: 360px;
   padding: 24px;
-  border: 1px solid rgba(240, 163, 163, 0.7);
+  border: 1px solid rgb(255, 255, 255);
   border-radius: 16px;
-  background: linear-gradient(180deg, rgba(255, 241, 241, 0.7) 0%, rgba(255, 220, 220, 0.7) 100%);
+  background: linear-gradient(180deg, rgba(44, 44, 43, 0.7) 0%, rgba(7, 5, 26, 0.7) 100%);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
   color: #4a1f1f;
   animation: popupIn 0.22s ease;
@@ -295,40 +295,42 @@ body {
 .quit-title {
   font-size: 20px;
   font-weight: 700;
-  color: #7a1f1f;
+  color: #fdfdfd;
   margin-bottom: 10px;
 }
 
 .quit-msg {
   font-size: 14px;
   line-height: 1.5;
-  color: #6b2a2a;
+  color: #f6f0f0;
   margin-bottom: 18px;
 }
 
 .quit-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 10px;
 }
 
 .quit-cancel {
-  background: rgba(255, 255, 255, 0.65);
-  color: #6b2a2a;
-  border-color: #e8b3b3;
+  background: rgba(21, 20, 20, 0.65);
+  color: #f2eded;
+  border-color: #faf3f3;
 }
 
 .quit-cancel:hover {
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(0, 0, 0, 0.9);
 }
 
 .quit-yes {
-  background: #d94a4a;
+  background: #780303;
   color: #ffffff;
+  cursor: pointer;
 }
 
 .quit-yes:hover {
-  background: #e25555;
+  background: #390101;
 }
 
 @keyframes fadeIn {
