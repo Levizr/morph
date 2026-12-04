@@ -18,6 +18,20 @@ use crate::{shared_lib_ext, Compiler, NativeFlags};
 pub struct LogicSession {
     last_hash: Option<String>,
     last_so_path: Option<PathBuf>,
+    stale: bool,
+}
+
+impl LogicSession {
+    /// Whether the logic inputs have changed since the library was last
+    /// compiled. Only meaningful after [`compile_logic`] has run.
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
+    /// The most recently compiled library, if any.
+    pub fn last_so_path(&self) -> Option<&Path> {
+        self.last_so_path.as_deref()
+    }
 }
 
 /// Maximum retained logic libraries per cache dir.
@@ -28,6 +42,11 @@ const KEEP_LIBRARIES: usize = 3;
 /// Returns the library path. Mirrors Python `compile_logic`, which compiles
 /// unconditionally whenever windows exist (even a trivial library keeps
 /// the runtime's dlopen path uniform).
+///
+/// When `allow_compile` is false, changed inputs reuse the previous library
+/// and flag [`LogicSession::is_stale`]; the caller can then rebuild on demand
+/// (the DevTools hammer button). A session with no library always compiles so
+/// the initial launch stays interactive.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_logic(
     session: &mut LogicSession,
@@ -38,6 +57,7 @@ pub fn compile_logic(
     user_sources: &[PathBuf],
     runtime_hash: &str,
     native: &NativeFlags,
+    allow_compile: bool,
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(cache_dir)
         .with_context(|| format!("creating logic cache {}", cache_dir.display()))?;
@@ -45,6 +65,47 @@ pub fn compile_logic(
     std::fs::write(&source_path, logic_source)
         .with_context(|| format!("writing {}", source_path.display()))?;
 
+    let cur_hash = logic_source_hash(logic_source, user_sources, runtime_hash)?;
+
+    if session.last_hash.as_deref() == Some(cur_hash.as_str()) {
+        if let Some(path) = session.last_so_path.clone() {
+            session.stale = false;
+            return Ok(path);
+        }
+    }
+    let so_name = format!("logic.{}{}", &cur_hash[..16], shared_lib_ext());
+    let so_path = cache_dir.join(&so_name);
+    if so_path.exists() {
+        session.last_hash = Some(cur_hash);
+        session.last_so_path = Some(so_path.clone());
+        session.stale = false;
+        return Ok(so_path);
+    }
+    if !allow_compile {
+        if let Some(path) = session.last_so_path.clone() {
+            session.stale = true;
+            return Ok(path);
+        }
+        // No previous library: the first launch must build one or the app has
+        // no interactivity at all.
+    }
+    let tmp_path = cache_dir.join(format!("{}.tmp.{}", so_name, std::process::id()));
+    compiler.compile_shared(&source_path, &tmp_path, runtime_dir, &[], native)?;
+    std::fs::rename(&tmp_path, &so_path)
+        .with_context(|| format!("renaming {} to {}", tmp_path.display(), so_path.display()))?;
+    prune_old_libraries(cache_dir, &so_name);
+    session.last_hash = Some(cur_hash);
+    session.last_so_path = Some(so_path.clone());
+    session.stale = false;
+    Ok(so_path)
+}
+
+/// SHA-256 over the logic source, imported user sources, and runtime headers.
+fn logic_source_hash(
+    logic_source: &str,
+    user_sources: &[PathBuf],
+    runtime_hash: &str,
+) -> Result<String> {
     let mut hasher = Sha256::new();
     hasher.update(logic_source.as_bytes());
     for user in user_sources {
@@ -57,31 +118,11 @@ pub fn compile_logic(
     }
     hasher.update(runtime_hash.as_bytes());
     use std::fmt::Write as _;
-    let mut cur_hash = String::with_capacity(64);
+    let mut out = String::with_capacity(64);
     for byte in hasher.finalize() {
-        let _ = write!(cur_hash, "{byte:02x}");
+        let _ = write!(out, "{byte:02x}");
     }
-
-    if session.last_hash.as_deref() == Some(cur_hash.as_str()) {
-        if let Some(path) = session.last_so_path.clone() {
-            return Ok(path);
-        }
-    }
-    let so_name = format!("logic.{}{}", &cur_hash[..16], shared_lib_ext());
-    let so_path = cache_dir.join(&so_name);
-    if so_path.exists() {
-        session.last_hash = Some(cur_hash);
-        session.last_so_path = Some(so_path.clone());
-        return Ok(so_path);
-    }
-    let tmp_path = cache_dir.join(format!("{}.tmp.{}", so_name, std::process::id()));
-    compiler.compile_shared(&source_path, &tmp_path, runtime_dir, &[], native)?;
-    std::fs::rename(&tmp_path, &so_path)
-        .with_context(|| format!("renaming {} to {}", tmp_path.display(), so_path.display()))?;
-    prune_old_libraries(cache_dir, &so_name);
-    session.last_hash = Some(cur_hash);
-    session.last_so_path = Some(so_path.clone());
-    Ok(so_path)
+    Ok(out)
 }
 
 /// Remove old `logic.<hash>.<ext>` libraries, keeping the newest few.
@@ -135,6 +176,7 @@ mod tests {
             &[],
             "runtime-hash",
             &NativeFlags::default(),
+            true,
         )
         .unwrap();
         assert!(first.exists());
@@ -149,10 +191,72 @@ mod tests {
             &[],
             "runtime-hash",
             &NativeFlags::default(),
+            true,
         )
         .unwrap();
         assert_eq!(first, second);
         assert_eq!(std::fs::metadata(&first).unwrap().modified().unwrap(), mtime);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_build_reuses_library_and_flags_stale() {
+        let dir = std::env::temp_dir().join("morph_logic_stale_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut session = LogicSession::default();
+        let compiler = Compiler { gpp: "g++".to_string(), silent: true };
+        if std::process::Command::new("g++").arg("--version").output().is_err() {
+            return;
+        }
+        let source_a = "extern \"C\" { void morph_logic_init() {} void morph_logic_rewire() {} void morph_logic_cleanup() {} }\n";
+        let source_b = "extern \"C\" { int morph_logic_marker() { return 1; } void morph_logic_init() {} void morph_logic_rewire() {} void morph_logic_cleanup() {} }\n";
+        let first = compile_logic(
+            &mut session,
+            &compiler,
+            Path::new("/rt"),
+            &dir,
+            source_a,
+            &[],
+            "runtime-hash",
+            &NativeFlags::default(),
+            true,
+        )
+        .unwrap();
+        assert!(!session.is_stale());
+
+        // Changed logic with automatic builds disabled: reuse the old library
+        // and report staleness so the UI can ask for a manual build.
+        let reused = compile_logic(
+            &mut session,
+            &compiler,
+            Path::new("/rt"),
+            &dir,
+            source_b,
+            &[],
+            "runtime-hash",
+            &NativeFlags::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(first, reused);
+        assert!(session.is_stale());
+
+        // The manual build compiles the new source and clears the flag.
+        let built = compile_logic(
+            &mut session,
+            &compiler,
+            Path::new("/rt"),
+            &dir,
+            source_b,
+            &[],
+            "runtime-hash",
+            &NativeFlags::default(),
+            true,
+        )
+        .unwrap();
+        assert_ne!(first, built);
+        assert!(built.exists());
+        assert!(!session.is_stale());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

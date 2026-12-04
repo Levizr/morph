@@ -5,7 +5,7 @@
 //! bound (preferred `DEV_PORT_DEFAULT`, OS-assigned ephemeral on collision)
 //! on stdout as `[morph] dev socket on 127.0.0.1:PORT`.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ pub fn parse_socket_announce(line: &str) -> Option<u16> {
 /// Null-terminated JSON IPC connection to the dev runtime.
 pub struct IpcClient {
     stream: TcpStream,
+    recv_buf: Vec<u8>,
 }
 
 impl IpcClient {
@@ -47,7 +48,11 @@ impl IpcClient {
                     TcpStream::connect_timeout(&sock_addr, Duration::from_millis(200))
                 {
                     stream.set_nodelay(true).ok();
-                    return Ok(Self { stream });
+                    // Requests from the runtime (build button/toggle) are
+                    // polled from the watch loop; a short read timeout makes
+                    // `try_recv` non-blocking without affecting writes.
+                    stream.set_read_timeout(Some(Duration::from_millis(2))).ok();
+                    return Ok(Self { stream, recv_buf: Vec::new() });
                 }
             }
             if start.elapsed() >= timeout {
@@ -64,25 +69,56 @@ impl IpcClient {
         Ok(())
     }
 
+    /// Read one queued message without blocking. Returns `None` when no
+    /// complete NUL-terminated payload is available yet.
+    pub fn try_recv(&mut self) -> Result<Option<String>> {
+        let mut chunk = [0u8; 8192];
+        loop {
+            // A previous read may already contain more than one message.
+            if let Some(end) = self.recv_buf.iter().position(|byte| *byte == 0) {
+                let payload = self.recv_buf.drain(..=end).collect::<Vec<_>>();
+                let text = String::from_utf8_lossy(&payload[..end]).into_owned();
+                return Ok(Some(text));
+            }
+            match self.stream.read(&mut chunk) {
+                Ok(0) => anyhow::bail!("dev runtime closed the IPC connection"),
+                Ok(n) => self.recv_buf.extend_from_slice(&chunk[..n]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(e).context("reading dev IPC payload"),
+            }
+        }
+    }
+
     /// Push a full IR document (re)builds the runtime tree.
     pub fn send_ir(&mut self, ir_json: &str) -> Result<()> {
         self.send_payload(ir_json)
     }
 
+    /// Tell DevTools whether the loaded logic library is behind the sources.
+    pub fn send_logic_status(&mut self, stale: bool) -> Result<()> {
+        self.send_json(&serde_json::json!({ "__logic_status__": { "stale": stale } }))
+    }
+
+    fn send_json(&mut self, value: &serde_json::Value) -> Result<()> {
+        let text = serde_json::to_string(value).context("serializing dev IPC payload")?;
+        self.send_payload(&text)
+    }
+
     /// Surface a compile error in the in-app DevTools log panel.
     pub fn send_error(&mut self, message: &str) -> Result<()> {
-        let envelope = serde_json::json!({ "__error__": message });
-        let text = serde_json::to_string(&envelope)
-            .unwrap_or_else(|_| "{\"__error__\":\"?\"}".to_string());
-        self.send_payload(&text)
+        self.send_json(&serde_json::json!({ "__error__": message }))
     }
 
     /// Surface a log line in the in-app DevTools log panel.
     pub fn send_log(&mut self, level: &str, message: &str) -> Result<()> {
-        let envelope = serde_json::json!({ "__log__": { "level": level, "msg": message } });
-        let text =
-            serde_json::to_string(&envelope).unwrap_or_else(|_| "{\"__log__\":{}}".to_string());
-        self.send_payload(&text)
+        self.send_json(&serde_json::json!({ "__log__": { "level": level, "msg": message } }))
     }
 }
 
@@ -162,5 +198,64 @@ mod tests {
         let text = accepted.join().unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["__error__"], serde_json::Value::String("boom".to_string()));
+    }
+
+    #[test]
+    fn try_recv_reads_nul_framed_runtime_requests() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.write_all(br#"{"__build_logic__":true}"#).unwrap();
+            sock.write_all(&[0]).unwrap();
+            sock.write_all(br#"{"__auto_build_logic__":true}"#).unwrap();
+            sock.write_all(&[0]).unwrap();
+            // Keep the connection open while the client polls.
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let mut client = IpcClient::connect(port, Duration::from_secs(5)).unwrap();
+        let first = wait_for_message(&mut client);
+        let second = wait_for_message(&mut client);
+        assert_eq!(first.as_deref(), Some(r#"{"__build_logic__":true}"#));
+        assert_eq!(second.as_deref(), Some(r#"{"__auto_build_logic__":true}"#));
+        assert_eq!(wait_for_message(&mut client), None);
+        server.join().unwrap();
+    }
+
+    fn wait_for_message(client: &mut IpcClient) -> Option<String> {
+        for _ in 0..100 {
+            match client.try_recv() {
+                Ok(Some(message)) => return Some(message),
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn logic_status_envelope() {
+        use std::io::Read;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                sock.read_exact(&mut byte).unwrap();
+                if byte[0] == 0 {
+                    break;
+                }
+                buf.push(byte[0]);
+            }
+            String::from_utf8(buf).unwrap()
+        });
+        let mut client = IpcClient::connect(port, Duration::from_secs(5)).unwrap();
+        client.send_logic_status(true).unwrap();
+        drop(client);
+        let value: serde_json::Value = serde_json::from_str(&accepted.join().unwrap()).unwrap();
+        assert_eq!(value["__logic_status__"]["stale"], serde_json::Value::Bool(true));
     }
 }

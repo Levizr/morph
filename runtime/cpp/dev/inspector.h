@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cmath>
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <chrono>
 #include <vector>
@@ -30,9 +31,19 @@ struct DevTools {
     MorphNode* hoveredNode = nullptr;
     MorphNode* selectedNode = nullptr;
     float mouseX = 0.0f, mouseY = 0.0f;
-    int m_activeTab = 0; // 0 = Elements, 1 = Rendering, 2 = Network, 3 = Logs
+    int m_activeTab = 0; // 0 = Elements, 1 = Rendering, 2 = Network, 3 = Logs, 4 = Build
     DirtyStats m_lastStats;
     int m_frameCount = 0;
+
+    // ── Experimental manual logic builds ──
+    // The dev driver reuses the compiled logic library for non-logic edits by
+    // default. The floating hammer button requests a rebuild; the Build tab
+    // can opt back into compile-on-every-change.
+    std::function<void()> onBuildLogic;
+    std::function<void(bool)> onSetAutoBuild;
+    bool autoBuildLogic = false;
+    bool logicStale = false;
+    bool logicBuilding = false;
 
     static constexpr float kMinPanelW = 240.0f;
     float m_panelW = 320.0f;
@@ -78,6 +89,10 @@ struct DevTools {
     static constexpr float kTabY = 56.0f;
     static constexpr float kTabH = 30.0f;
     static constexpr float kContentY = 92.0f;
+    // Build tab geometry (shared by draw + click handling).
+    static constexpr float kBuildStatusY = kContentY + 24.0f;
+    static constexpr float kBuildBtnY = kContentY + 108.0f;
+    static constexpr float kBuildAutoY = kContentY + 158.0f;
 
     void toggle() {
         open = !open;
@@ -108,6 +123,38 @@ struct DevTools {
     void clearSelection() { selectedNode = nullptr; }
 
     void clearRepaintTimers() { m_repaintTimers.clear(); }
+
+    // Apply a status message from the dev driver. Arrives after every IR
+    // push, so it also clears the optimistic "building" state.
+    void setLogicStatus(bool stale) {
+        logicStale = stale;
+        logicBuilding = false;
+    }
+
+    void logicBuildFailed() { logicBuilding = false; }
+
+    // ── Floating "Build logic" button (all corners are app content) ──
+    static constexpr float kBuildBtnW = 132.0f;
+    static constexpr float kBuildBtnH = 38.0f;
+
+    void buildButtonRect(float winW, float winH, float& x, float& y) const {
+        // Dock beside the DevTools panel when it is open so the button never
+        // disappears behind the panel.
+        float right = open ? winW - m_panelW : winW;
+        x = right - kBuildBtnW - 14.0f;
+        y = winH - kBuildBtnH - 14.0f;
+    }
+
+    bool handleBuildButtonClick(float mx, float my, float winW, float winH, bool pressed) {
+        float x, y;
+        buildButtonRect(winW, winH, x, y);
+        if (mx < x || mx > x + kBuildBtnW || my < y || my > y + kBuildBtnH) return false;
+        if (pressed && !logicBuilding) {
+            logicBuilding = true;
+            if (onBuildLogic) onBuildLogic();
+        }
+        return true;
+    }
 
     void noteRepaint(MorphNode* n) {
         if (n) m_repaintTimers[n] = 0.35f;
@@ -193,11 +240,11 @@ struct DevTools {
 
         // ── Segmented tab control ──
         if (my >= kTabY && my <= kTabY + kTabH) {
-            float cX = px + 10, cW = pw - 20, segW = cW / 4.0f;
+            float cX = px + 10, cW = pw - 20, segW = cW / 5.0f;
             if (mx >= cX && mx <= cX + cW) {
                 int idx = (int)((mx - cX) / segW);
                 if (idx < 0) idx = 0;
-                if (idx > 3) idx = 3;
+                if (idx > 4) idx = 4;
                 m_activeTab = idx;
                 return true;
             }
@@ -290,6 +337,23 @@ struct DevTools {
             // Scrollbar drag
             beginScrollDrag(mx, my, winW, winH, m_logScroll);
             if (m_logScroll.dragging) return true;
+        } else if (m_activeTab == 4) {
+            // Primary "Build logic" button
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= kBuildBtnY &&
+                my <= kBuildBtnY + 42.0f) {
+                if (!logicBuilding) {
+                    logicBuilding = true;
+                    if (onBuildLogic) onBuildLogic();
+                }
+                return true;
+            }
+            // Auto-build switch row
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= kBuildAutoY &&
+                my <= kBuildAutoY + 64.0f) {
+                autoBuildLogic = !autoBuildLogic;
+                if (onSetAutoBuild) onSetAutoBuild(autoBuildLogic);
+                return true;
+            }
         }
         return false;
     }
@@ -328,6 +392,9 @@ struct DevTools {
 
         // ── Toast (shown even while the panel is closed) ──
         drawToast(r, winW);
+
+        // ── Floating manual-build button (dev-only chrome, always visible) ──
+        drawBuildButton(r, winW, winH);
 
         if (!open) return;
 
@@ -544,8 +611,10 @@ private:
             drawRenderingTab(r, px, kContentY, pw, winH);
         else if (m_activeTab == 2)
             drawNetworkTab(r, px, kContentY, pw, winH);
-        else
+        else if (m_activeTab == 3)
             drawLogsTab(r, px, kContentY, pw, winH);
+        else
+            drawBuildTab(r, px, kContentY, pw);
     }
 
     // ── Branded header: logo mark + morph wordmark ──
@@ -580,12 +649,12 @@ private:
 
     // ── Segmented pill tab control ──
     void drawTabs(GLRenderer& r, float px, float pw) {
-        float containerW = pw - 20.0f, segW = (containerW - 6.0f) / 4.0f;
+        float containerW = pw - 20.0f, segW = (containerW - 6.0f) / 5.0f;
         float containerBg[4] = {0.043f, 0.047f, 0.063f, 1.0f};
         r.drawRoundedRect(px + 10, kTabY, containerW, kTabH, inspRadii(8), containerBg);
 
-        const char* labels[4] = {"Elements", "Rendering", "Network", "Logs"};
-        for (int i = 0; i < 4; i++) {
+        const char* labels[5] = {"Elements", "Render", "Network", "Logs", "Build"};
+        for (int i = 0; i < 5; i++) {
             float pillX = px + 10 + 3 + segW * i;
             if (m_activeTab == i) {
                 float pill[4] = {0.486f, 0.416f, 0.961f, 1.0f};
@@ -601,6 +670,131 @@ private:
             drawTextAt(r, labels[i], pillX + (segW - tw) * 0.5f, kTabY + 5.0f,
                        col, 11.0f, CSS::FontWeight::Bold);
         }
+    }
+
+    // ── Experimental logic build tab ──
+    void drawBuildTab(GLRenderer& r, float px, float y0, float pw) {
+        float cardX = px + 10, cardW = pw - 20;
+        drawSectionLabel(r, px + 22, y0, "LOGIC BUILD");
+
+        // Experimental badge
+        const char* tag = "EXPERIMENTAL";
+        float tagSize = 8.5f;
+        float tagW = r.measureTextWidth(tag, tagSize, CSS::FontWeight::Bold) + 14.0f;
+        float tagX = px + pw - 22.0f - tagW;
+        float tagBg[4] = {0.20f, 0.16f, 0.34f, 1.0f};
+        r.drawRoundedRect(tagX, y0 - 2.0f, tagW, 16.0f, inspRadii(8), tagBg);
+        float tagCol[4] = {0.69f, 0.62f, 1.0f, 1.0f};
+        drawTextAt(r, tag, tagX + 7.0f, y0 - 3.0f, tagCol, tagSize, CSS::FontWeight::Bold);
+
+        // Status card
+        drawCard(r, cardX, kBuildStatusY, cardW, 76);
+        float green[4] = {0.12f, 0.79f, 0.54f, 1.0f};
+        float amber[4] = {0.95f, 0.70f, 0.20f, 1.0f};
+        float dim[4] = {0.48f, 0.51f, 0.61f, 1.0f};
+        const char* status = logicBuilding ? "Building..." : (logicStale ? "Stale — build needed" : "Up to date");
+        float* statusCol = (logicBuilding || logicStale) ? amber : green;
+        drawRow(r, px + 22, kBuildStatusY + 10, "Status", status, statusCol);
+        drawRow(r, px + 22, kBuildStatusY + 29, "Mode", autoBuildLogic ? "auto" : "manual", dim);
+        drawTextAt(r, "CSS and layout reload instantly.", px + 22, kBuildStatusY + 50,
+                   dim, 9.5f, CSS::FontWeight::Normal);
+
+        // Primary build button
+        float by = kBuildBtnY;
+        float btnBg[4];
+        float btnBorder[4];
+        if (logicBuilding) {
+            btnBg[0] = 0.10f; btnBg[1] = 0.11f; btnBg[2] = 0.15f; btnBg[3] = 1.0f;
+            btnBorder[0] = 0.20f; btnBorder[1] = 0.22f; btnBorder[2] = 0.29f; btnBorder[3] = 1.0f;
+        } else if (logicStale) {
+            btnBg[0] = 0.40f; btnBg[1] = 0.29f; btnBg[2] = 0.06f; btnBg[3] = 1.0f;
+            btnBorder[0] = 0.72f; btnBorder[1] = 0.52f; btnBorder[2] = 0.14f; btnBorder[3] = 1.0f;
+        } else {
+            btnBg[0] = 0.486f; btnBg[1] = 0.416f; btnBg[2] = 0.961f; btnBg[3] = 1.0f;
+            btnBorder[0] = 0.58f; btnBorder[1] = 0.52f; btnBorder[2] = 1.0f; btnBorder[3] = 1.0f;
+        }
+        r.drawBorderedRoundedRect(cardX, by, cardW, 42, inspRadii(8), btnBg, 1.0f, btnBorder);
+        float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        drawHammer(r, px + 24, by + 12, white);
+        drawTextAt(r, logicBuilding ? "Building logic..." : "Build logic",
+                   px + 52, by + 12, white, 12.0f, CSS::FontWeight::Bold);
+        if (!logicBuilding) {
+            float hint[4] = {0.86f, 0.87f, 0.95f, 0.8f};
+            const char* shortcut = "compile now";
+            float sw = r.measureTextWidth(shortcut, 9.0f, CSS::FontWeight::Normal);
+            drawTextAt(r, shortcut, px + pw - 22.0f - sw, by + 16, hint, 9.0f,
+                       CSS::FontWeight::Normal);
+        }
+
+        // Auto-build card
+        float ay = kBuildAutoY;
+        drawCard(r, cardX, ay, cardW, 64);
+        float lbl[4] = {0.85f, 0.87f, 0.92f, 1.0f};
+        drawTextAt(r, "Auto-build logic", px + 22, ay + 9, lbl, 11.0f, CSS::FontWeight::Bold);
+        drawSwitch(r, px + pw - 58.0f, ay + 8.0f, autoBuildLogic);
+        drawTextAt(r, autoBuildLogic ? "Compile on every file change"
+                                     : "Reuse library until you build",
+                   px + 22, ay + 31, dim, 9.5f, CSS::FontWeight::Normal);
+        if (autoBuildLogic) {
+            float warn[4] = {0.95f, 0.70f, 0.20f, 1.0f};
+            drawTextAt(r, "Slower reloads while iterating", px + 22, ay + 44,
+                       warn, 9.0f, CSS::FontWeight::Normal);
+        }
+
+        // Explainer
+        float ny = ay + 76.0f;
+        const std::string note =
+            "Manual mode skips the C++ logic compile for CSS and layout edits. "
+            "Logic and markup changes apply after a build.";
+        auto lines = wrapLogText(r, note, cardW - 24.0f, 9.5f);
+        float body[4] = {0.46f, 0.49f, 0.59f, 1.0f};
+        for (size_t i = 0; i < lines.size() && i < 6; i++) {
+            drawTextAt(r, lines[i], px + 22, ny + (float)i * 13.0f, body, 9.5f,
+                       CSS::FontWeight::Normal);
+        }
+    }
+
+    // Floating bottom-corner manual build button (drawn even with the panel
+    // closed, unlike the rest of DevTools).
+    void drawBuildButton(GLRenderer& r, float winW, float winH) {
+        float x, y;
+        buildButtonRect(winW, winH, x, y);
+        float bg[4];
+        float border[4];
+        float icon[4];
+        if (logicBuilding) {
+            bg[0] = 0.10f; bg[1] = 0.11f; bg[2] = 0.15f; bg[3] = 0.97f;
+            border[0] = 0.24f; border[1] = 0.26f; border[2] = 0.34f; border[3] = 1.0f;
+            icon[0] = 0.48f; icon[1] = 0.51f; icon[2] = 0.61f; icon[3] = 1.0f;
+        } else if (logicStale) {
+            bg[0] = 0.28f; bg[1] = 0.20f; bg[2] = 0.07f; bg[3] = 0.98f;
+            border[0] = 0.78f; border[1] = 0.56f; border[2] = 0.16f; border[3] = 1.0f;
+            icon[0] = 0.95f; icon[1] = 0.70f; icon[2] = 0.20f; icon[3] = 1.0f;
+        } else {
+            bg[0] = 0.086f; bg[1] = 0.094f; bg[2] = 0.122f; bg[3] = 0.96f;
+            border[0] = 0.20f; border[1] = 0.22f; border[2] = 0.30f; border[3] = 1.0f;
+            icon[0] = 0.68f; icon[1] = 0.64f; icon[2] = 1.0f; icon[3] = 1.0f;
+        }
+        r.drawRoundedRect(x, y, kBuildBtnW, kBuildBtnH, inspRadii(9), bg);
+        r.drawBorderRing(x, y, kBuildBtnW, kBuildBtnH, inspRadii(9), 1.0f, border);
+        drawHammer(r, x + 13, y + 12, icon);
+
+        float labelCol[4] = {0.93f, 0.94f, 0.98f, 1.0f};
+        drawTextAt(r, logicBuilding ? "Building..." : "Build logic",
+                   x + 39, y + 11, labelCol, 11.5f, CSS::FontWeight::Bold);
+
+        // Amber dot marks stale logic even when the label is dim.
+        if (logicStale && !logicBuilding) {
+            float dot[4] = {0.95f, 0.70f, 0.20f, 1.0f};
+            r.drawRoundedRect(x + kBuildBtnW - 16, y + 10, 7, 7, inspRadii(3.5f), dot);
+        }
+    }
+
+    static void drawHammer(GLRenderer& r, float x, float y, float color[4]) {
+        float head[4] = {color[0], color[1], color[2], color[3]};
+        float handle[4] = {color[0], color[1], color[2], color[3] * 0.82f};
+        r.drawRoundedRect(x, y + 1, 15, 7, inspRadii(2.5f), head);
+        r.drawRoundedRect(x + 5.5f, y + 7, 4, 12, inspRadii(2.0f), handle);
     }
 
     void drawElementsTab(GLRenderer& r, float px, float y0, float pw) {
@@ -1373,12 +1567,13 @@ private:
         y += cardH + 8.0f;
 
         // ── DISPLAY card ──
-        cardH = 34.0f + 3 * 17.0f;
+        cardH = 34.0f + 4 * 17.0f;
         drawCard(r, cardX, y, cardW, cardH);
         drawSectionLabel(r, px + 22, y + 6, "DISPLAY");
         ry = y + 26.0f;
         drawRow(r, px + 22, ry, "Display", CSS::toString(s.display), valCol); ry += 17.0f;
-        drawRow(r, px + 22, ry, "Overflow", CSS::toString(s.overflow), valCol); ry += 17.0f;
+        drawRow(r, px + 22, ry, "Overflow X", CSS::toString(s.overflowX), valCol); ry += 17.0f;
+        drawRow(r, px + 22, ry, "Overflow Y", CSS::toString(s.overflowY), valCol); ry += 17.0f;
         drawRow(r, px + 22, ry, "Box Sizing", CSS::toString(s.boxSizing), valCol);
         y += cardH + 8.0f;
 

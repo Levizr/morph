@@ -69,6 +69,7 @@ set(RENDERER_SOURCES
     ${RUNTIME_DIR}/renderers/forge/forge.cpp
     ${RUNTIME_DIR}/renderers/forge/damage.h
     ${RUNTIME_DIR}/renderers/forge/damage.cpp
+    ${RUNTIME_DIR}/renderers/forge/mover_layer.cpp
     ${RUNTIME_DIR}/renderers/forge/tile.h
     ${RUNTIME_DIR}/renderers/forge/tile_pool.h
     ${RUNTIME_DIR}/renderers/forge/tile_pool.cpp

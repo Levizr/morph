@@ -77,6 +77,10 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
     crate::logger::log_step("Parsing component graph");
     let graph = resolve_graph(&cwd.join(&entry_file), &cwd)
         .with_context(|| format!("resolving component graph from {entry_file}"))?;
+    // The dev runtime only changes at startup (`ensure_built` above), so hash
+    // its headers once instead of re-walking them on every hot reload.
+    let runtime_hash =
+        morph_build::devrt::compute_source_hash(&runtime_dir.join("dev"), &runtime_dir)?;
 
     let mut cmd = Session {
         cwd: cwd.clone(),
@@ -97,6 +101,9 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
             ldflags: config.native.ldflags.clone(),
         },
         logic: morph_build::logic::LogicSession::default(),
+        auto_build_logic: false,
+        logic_stale: false,
+        runtime_hash,
         file_hashes: HashMap::new(),
         graph,
     };
@@ -104,9 +111,14 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
     crate::logger::log_step("Launching dev runtime");
     let (mut child, mut client) = launch_and_connect(&binary, &cwd)?;
 
-    reload(&mut cmd, &mut client, Path::new(""));
+    // First launch must always produce a logic library; after this, reloads
+    // reuse it until the user builds (or enables auto-build in DevTools).
+    reload(&mut cmd, &mut client, Path::new(""), true);
 
-    crate::logger::log_dim("Ready — watching for changes (Ctrl+C to stop)");
+    crate::logger::log_dim(
+        "Ready — watching for changes (logic builds are manual by default; hammer button or F12 → Build)",
+    );
+
     // Watch every directory containing a transitive module so edits to
     // nested components trigger reloads even outside the entry folder.
     let mut watch_dirs: Vec<PathBuf> =
@@ -182,6 +194,11 @@ fn watch_loop(
             crate::logger::log_success("Window closed — dev mode stopping");
             break;
         }
+        // DevTools requests (hammer button / auto-build toggle) arrive over
+        // the same IPC socket; poll them alongside file events.
+        if !poll_dev_messages(cmd, client)? {
+            break;
+        }
         let changed = match watch_rx.recv_timeout(Duration::from_millis(300)) {
             Ok(path) => drain_debounced(watch_rx, child, path)?,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
@@ -192,9 +209,80 @@ fn watch_loop(
             crate::logger::log_success("Window closed — dev mode stopping");
             break;
         }
-        reload(cmd, client, &changed);
+        reload(cmd, client, &changed, cmd.auto_build_logic);
     }
     Ok(())
+}
+
+/// Drain queued runtime → driver requests. Returns `false` when the IPC
+/// connection is gone (the window is usually closing at that point).
+fn poll_dev_messages(cmd: &mut Session, client: &mut morph_build::ipc::IpcClient) -> Result<bool> {
+    loop {
+        match client.try_recv() {
+            Ok(Some(raw)) => {
+                if let Some(request) = parse_dev_request(&raw) {
+                    handle_dev_request(cmd, client, request);
+                }
+            }
+            Ok(None) => return Ok(true),
+            Err(e) => {
+                crate::logger::log_dim(&format!("IPC read stopped: {e:#}"));
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// Runtime → driver control requests.
+#[derive(Debug, PartialEq, Eq)]
+enum DevRequest {
+    BuildLogic,
+    SetAutoBuild(bool),
+}
+
+fn parse_dev_request(raw: &str) -> Option<DevRequest> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if value.get("__build_logic__").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Some(DevRequest::BuildLogic);
+    }
+    value
+        .get("__auto_build_logic__")
+        .and_then(serde_json::Value::as_bool)
+        .map(DevRequest::SetAutoBuild)
+}
+
+fn handle_dev_request(
+    cmd: &mut Session,
+    client: &mut morph_build::ipc::IpcClient,
+    request: DevRequest,
+) {
+    match request {
+        DevRequest::BuildLogic => build_logic_now(cmd, client),
+        DevRequest::SetAutoBuild(enabled) => {
+            cmd.auto_build_logic = enabled;
+            let state = if enabled { "enabled" } else { "disabled" };
+            crate::logger::log_key("Auto-build logic", state);
+            let _ = client.send_log("info", &format!("Auto-build logic {state}"));
+            // Turning it on is expected to catch up immediately when edits
+            // were made while it was off.
+            if enabled && cmd.logic_stale {
+                build_logic_now(cmd, client);
+            }
+        }
+    }
+}
+
+/// Rebuild from the current sources, forcing a logic compile. Used by the
+/// DevTools hammer button and when auto-build is toggled on with stale logic.
+fn build_logic_now(cmd: &mut Session, client: &mut morph_build::ipc::IpcClient) {
+    // A save may not have produced a watch event yet when the button is
+    // clicked, so always re-resolve the component graph first.
+    if let Ok(graph) = resolve_graph(&cmd.cwd.join(&cmd.entry), &cmd.cwd) {
+        cmd.graph = graph;
+    }
+    crate::logger::log_step("Building logic (manual request)");
+    let _ = client.send_log("info", "Building logic…");
+    reload(cmd, client, Path::new(""), true);
 }
 
 /// Per-session reload state.
@@ -211,6 +299,11 @@ struct Session {
     compiler: morph_build::Compiler,
     native: morph_build::NativeFlags,
     logic: morph_build::logic::LogicSession,
+    /// Experimental: when false, reloads reuse the last logic library.
+    auto_build_logic: bool,
+    /// Logic inputs changed since the loaded library was compiled.
+    logic_stale: bool,
+    runtime_hash: String,
     file_hashes: HashMap<PathBuf, String>,
     graph: ModuleGraph,
 }
@@ -335,7 +428,16 @@ fn wait_settle(path: &Path) {
 
 /// Full reload: parse → CSS → IR → serialize → push. Errors are reported
 /// to the terminal and the in-app DevTools panel; watching continues.
-fn reload(cmd: &mut Session, client: &mut morph_build::ipc::IpcClient, changed: &Path) {
+///
+/// `allow_logic_compile` is false for the experimental "manual logic" mode:
+/// the IR/CSS tree still reloads, but the previous logic library is reused
+/// until the DevTools hammer button requests a build.
+fn reload(
+    cmd: &mut Session,
+    client: &mut morph_build::ipc::IpcClient,
+    changed: &Path,
+    allow_logic_compile: bool,
+) {
     // If a changed module source belongs to the strict source set, re-resolve
     // the graph before rebuilding.
     if should_reresolve_graph(changed) {
@@ -356,7 +458,7 @@ fn reload(cmd: &mut Session, client: &mut morph_build::ipc::IpcClient, changed: 
         crate::logger::log_step(&format!("Change detected — recompiling {rel}"));
     }
     match build_windows(cmd) {
-        Ok(windows) => match push_windows(cmd, client, &windows) {
+        Ok(windows) => match push_windows(cmd, client, &windows, allow_logic_compile) {
             Ok(timing) => {
                 if changed.as_os_str().is_empty() {
                     crate::logger::log_success(&format!("Rebuilt & reloaded in {timing}"));
@@ -384,22 +486,29 @@ fn push_windows(
     cmd: &mut Session,
     client: &mut morph_build::ipc::IpcClient,
     windows: &[morph_ir::IRWindow],
+    allow_logic_compile: bool,
 ) -> Result<String> {
     let started = Instant::now();
     let logic = morph_codegen::logic_emitter::emit_logic_with_app(windows, &cmd.env, &cmd.app_id);
     morph_codegen::cpp::reject_generated_markers("app_logic.cpp", &logic.source)?;
-    if let Some(header) = logic.state_header.as_deref() {
-        morph_codegen::cpp::reject_generated_markers("_morph_state.h", header)?;
-        std::fs::create_dir_all(&cmd.cache_dir)
-            .with_context(|| format!("creating logic cache {}", cmd.cache_dir.display()))?;
-        std::fs::write(cmd.cache_dir.join(morph_codegen::logic_emitter::STATE_HEADER_NAME), header)
+    // Headers are only needed when the logic TU is about to be compiled.
+    // A session with no library yet must compile regardless of the mode.
+    let will_compile = allow_logic_compile || cmd.logic.last_so_path().is_none();
+    if will_compile {
+        if let Some(header) = logic.state_header.as_deref() {
+            morph_codegen::cpp::reject_generated_markers("_morph_state.h", header)?;
+            std::fs::create_dir_all(&cmd.cache_dir)
+                .with_context(|| format!("creating logic cache {}", cmd.cache_dir.display()))?;
+            std::fs::write(
+                cmd.cache_dir.join(morph_codegen::logic_emitter::STATE_HEADER_NAME),
+                header,
+            )
             .with_context(|| "writing native state header")?;
-    }
-    // Dev-flow `morph_api.h`: same declaration surface as the build
-    // header, bound to dev-TU definitions. Written to the cache (the
-    // logic TU includes it via `-I`) and to the output dir (the stable
-    // IDE path, refreshed by both flows on every rebuild).
-    {
+        }
+        // Dev-flow `morph_api.h`: same declaration surface as the build
+        // header, bound to dev-TU definitions. Written to the cache (the
+        // logic TU includes it via `-I`) and to the output dir (the stable
+        // IDE path, refreshed by both flows on every rebuild).
         let premain: Vec<String> =
             windows.iter().flat_map(|w| w.premain_functions.clone()).collect();
         let api = morph_codegen::cpp::generate_morph_api_header_dev(windows, &premain);
@@ -426,8 +535,6 @@ fn push_windows(
             }
         }
     }
-    let runtime_hash =
-        morph_build::devrt::compute_source_hash(&cmd.runtime_dir.join("dev"), &cmd.runtime_dir)?;
     // User `.cpp` imports are entry-relative (`./native.cpp`); resolve them
     // for the logic TU via the entry dir (quoted includes search `-I` dirs).
     let mut native = cmd.native.clone();
@@ -441,12 +548,23 @@ fn push_windows(
         &cmd.cache_dir,
         &logic.source,
         &user_sources,
-        &runtime_hash,
+        &cmd.runtime_hash,
         &native,
+        allow_logic_compile,
     )?;
+    let stale = cmd.logic.is_stale();
     let json = morph_ir::IRSerializer::to_json(windows, Some(&so_path.display().to_string()))
         .context("serializing dev IR")?;
     client.send_ir(&json)?;
+    client.send_logic_status(stale)?;
+    if stale && !cmd.logic_stale {
+        let _ = client.send_log(
+            "warn",
+            "Logic changed — click the hammer button (or F12 → Build) to apply it",
+        );
+        crate::logger::log_dim("Logic changed — press the hammer button to compile it");
+    }
+    cmd.logic_stale = stale;
     Ok(format!("{:.1}s", started.elapsed().as_secs_f32()))
 }
 
@@ -539,5 +657,20 @@ mod tests {
         for path in ["app.css", "app.js"] {
             assert!(!should_reresolve_graph(Path::new(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn dev_requests_parse_hammer_and_auto_build() {
+        assert_eq!(parse_dev_request(r#"{"__build_logic__":true}"#), Some(DevRequest::BuildLogic));
+        assert_eq!(
+            parse_dev_request(r#"{"__auto_build_logic__":true}"#),
+            Some(DevRequest::SetAutoBuild(true))
+        );
+        assert_eq!(
+            parse_dev_request(r#"{"__auto_build_logic__":false}"#),
+            Some(DevRequest::SetAutoBuild(false))
+        );
+        assert_eq!(parse_dev_request(r#"{"__log__":{"msg":"x"}}"#), None);
+        assert_eq!(parse_dev_request("not json"), None);
     }
 }
