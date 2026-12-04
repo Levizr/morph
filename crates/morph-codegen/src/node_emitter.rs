@@ -475,6 +475,23 @@ pub fn fmt(v: f32) -> String {
     }
 }
 
+/// Transform matrices and origins carry trig/scale math, where `fmt`'s
+/// one-decimal rounding collapses `scale(0.96)` to identity and visibly
+/// distorts rotations. Emit them at full precision instead.
+pub fn fmt_precise(v: f32) -> String {
+    if !v.is_finite() {
+        return "0.0f".into();
+    }
+    let mut s = format!("{v:.6}");
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.push('0');
+    }
+    format!("{s}f")
+}
+
 fn color4(c: &[f32; 4]) -> String {
     format!("{:.4}f, {:.4}f, {:.4}f, {:.4}f", c[0], c[1], c[2], c[3])
 }
@@ -2033,16 +2050,16 @@ fn set_style_at(
     // ── TRANSFORM ──
     if features.contains("transform") {
         if let Some(m) = s.transform_matrix {
-            lines.push(format!("{ind}transformSet = true;"));
+            lines.push(format!("{ind}.transformSet = true;"));
             for (i, v) in m.iter().enumerate() {
-                lines.push(format!("{ind}matrix[{i}] = {};", fmt(*v)));
+                lines.push(format!("{ind}.matrix[{i}] = {};", fmt_precise(*v)));
             }
         }
         if let Some(o) = s.transform_origin_resolved {
             if o != (0.5, 0.5) {
-                lines.push(format!("{ind}originSet = true;"));
-                lines.push(format!("{ind}originX = {};", fmt(o.0)));
-                lines.push(format!("{ind}originY = {};", fmt(o.1)));
+                lines.push(format!("{ind}.originSet = true;"));
+                lines.push(format!("{ind}.originX = {};", fmt_precise(o.0)));
+                lines.push(format!("{ind}.originY = {};", fmt_precise(o.1)));
             }
         }
     }
@@ -2967,7 +2984,7 @@ fn emit_state_delta(
             if s.transform_matrix != base.transform_matrix {
                 o.push(format!("{hv}->transformSet = true;"));
                 for (i, v) in m.iter().enumerate() {
-                    o.push(format!("{hv}->matrix[{i}] = {};", fmt(*v)));
+                    o.push(format!("{hv}->matrix[{i}] = {};", fmt_precise(*v)));
                 }
             }
         }
@@ -2975,8 +2992,8 @@ fn emit_state_delta(
         {
             if or != bor {
                 o.push(format!("{hv}->originSet = true;"));
-                o.push(format!("{hv}->originX = {};", fmt(or.0)));
-                o.push(format!("{hv}->originY = {};", fmt(or.1)));
+                o.push(format!("{hv}->originX = {};", fmt_precise(or.0)));
+                o.push(format!("{hv}->originY = {};", fmt_precise(or.1)));
             }
         }
     }
@@ -3908,6 +3925,35 @@ mod tests {
             emit_grid_delta("node_0000->hoverStyle", &hover, &node.style, &features).join("\n");
         assert!(out.contains("rowGapSet = true"), "{out}");
         assert!(out.contains("columnGapSet = true"), "{out}");
+    }
+
+    #[test]
+    fn transform_matrix_keeps_precision_and_dotted_access() {
+        let matrix = morph_ir::transforms::compose_transform(
+            &morph_ir::transforms::parse_transform("scale(0.96)").unwrap(),
+            0.0,
+            0.0,
+        );
+        let mut node = IRNode { node_id: "node_0000".to_string(), ..Default::default() };
+        node.style.transform_matrix = Some(matrix);
+        let mut features = std::collections::HashSet::new();
+        features.insert("transform".to_string());
+
+        let out = set_style(&node, "", None, &features, false);
+        assert!(out.contains("node_0000->style.transformSet = true;"), "{out}");
+        assert!(out.contains("node_0000->style.matrix[0] = 0.96f;"), "{out}");
+        assert!(!out.contains("styletransformSet"), "{out}");
+
+        let mut hover = IRStyle::new();
+        hover.transform_matrix = Some(morph_ir::transforms::compose_transform(
+            &morph_ir::transforms::parse_transform("scale(0.5)").unwrap(),
+            0.0,
+            0.0,
+        ));
+        node.hover_style = Some(hover);
+        let out = emit_hover_style(&node, "", &features, false);
+        assert!(out.contains("hoverStyle->matrix[0] = 0.5f;"), "{out}");
+        assert!(!out.contains("hoverStyle->matrix[0] = 1.0f;"), "{out}");
     }
 
     #[test]
