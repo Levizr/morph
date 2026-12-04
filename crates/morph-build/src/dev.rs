@@ -97,19 +97,7 @@ pub fn dev_shared_flags(
             cmd.push(dir.clone());
         }
     }
-    for dir in &native.library_dirs {
-        if !dir.is_empty() {
-            cmd.push("-L".to_string());
-            cmd.push(dir.clone());
-        }
-    }
-    for lib in &native.libraries {
-        if !lib.is_empty() {
-            cmd.push(format!("-l{lib}"));
-        }
-    }
     cmd.extend(native.cflags.iter().cloned());
-    cmd.extend(native.ldflags.iter().cloned());
     // FreeType/HarfBuzz headers (needed by node.h → gl_renderer.h), with
     // the same system fallbacks as the app compile.
     let have_ft = append_pkg_config(&mut cmd, "freetype2", "--cflags");
@@ -142,6 +130,22 @@ impl Compiler {
         let mut cmd = vec![self.gpp.clone()];
         cmd.extend(dev_shared_flags(runtime_dir, defines, native));
         cmd.push(source_path.display().to_string());
+        // Link inputs must follow the object file: the toolchain default
+        // `--as-needed` drops `-l` flags seen before any undefined symbol,
+        // silently producing a library with no NEEDED entries for the
+        // user's native deps (dlopen then fails on the first symbol).
+        for dir in &native.library_dirs {
+            if !dir.is_empty() {
+                cmd.push("-L".to_string());
+                cmd.push(dir.clone());
+            }
+        }
+        for lib in &native.libraries {
+            if !lib.is_empty() {
+                cmd.push(format!("-l{lib}"));
+            }
+        }
+        cmd.extend(native.ldflags.iter().cloned());
         cmd.push("-o".to_string());
         cmd.push(output_path.display().to_string());
 

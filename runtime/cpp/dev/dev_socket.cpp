@@ -187,7 +187,10 @@ bool DevSocket::readMessage(std::string& out, int timeoutMs) {
 
 bool DevSocket::sendMessage(const std::string& msg) {
     if (m_client < 0) return false;
-    std::string payload = msg + "\0";
+    // `msg + "\0"` would append nothing: the C string literal is empty.
+    // Push the frame terminator explicitly so the driver can dispatch it.
+    std::string payload = msg;
+    payload.push_back('\0');
     int n = (int)send(m_client, payload.data(), (int)payload.size(), 0);
     return n > 0;
 }
