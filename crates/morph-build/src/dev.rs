@@ -43,6 +43,9 @@ pub const DEV_FEATURES: &[&str] = &[
     "MORPH_FEATURE_GRID",
     "MORPH_FEATURE_SHADOW",
     "MORPH_FEATURE_ANIMATION",
+    "MORPH_FEATURE_MEDIA",
+    "MORPH_FEATURE_OUTLINE",
+    "MORPH_FEATURE_TEXT_SHADOW",
     "MORPH_FEATURE_REACTIVITY",
     "MORPH_FEATURE_TASKS",
     "MORPH_FEATURE_ANIMATION_FRAME",
@@ -53,6 +56,12 @@ pub const DEV_FEATURES: &[&str] = &[
     "MORPH_FEATURE_PAGECACHE",
     "MORPH_FEATURE_HARFBUZZ",
     "MORPH_FEATURE_DEV",
+    // Must mirror `runtime/cpp/dev/CMakeLists.txt` (the morph_devrt build):
+    // the logic library's `MorphNode` layout has to match the runtime's or
+    // hot-reload writes land on the wrong offsets (ODR/layout mismatch →
+    // SIGSEGV in paint-order flattening).
+    "MORPH_FEATURE_DEV_RENDERER_SWITCH",
+    "MORPH_RENDERER_FORGE",
 ];
 
 /// Flag set shared by dev logic compiles.
