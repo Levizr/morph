@@ -13,25 +13,23 @@ export default function App() {
   const [q, setQ] = morphState("")
   const [copiedId, setCopiedId] = morphState("")
 
-  const totalSeconds = 30;
-
-  const [secondsLeft, setSecondsLeft] = morphState(30);
+  const totalMs = 30000;
+  const [msLeft, setMsLeft] = morphState(30000);
 
   const win = useWindow();
 
   // Settings writes its own copy and broadcasts; apply it to this copy.
 
   morphEffect(() => {
-    // Stop the timer when it reaches 0
-    if (secondsLeft <= 0) return;
-
+    if (msLeft <= 0) {
+      setMsLeft(totalMs);
+      return;
+    }
     const timer = setInterval(() => {
-      setSecondsLeft((prev) => prev - 1);
-    }, 1000);
-
-    // Cleanup interval on unmount or re-render
+      setMsLeft(msLeft <= 50 ? totalMs : msLeft - 50);
+    }, 50);
     return () => clearInterval(timer);
-  }, [secondsLeft]);
+  }, [msLeft]);
 
   prefsChanged.on((p) => { setTheme(p.theme); setCodeSize(p.codeSize) })
 
@@ -51,8 +49,8 @@ export default function App() {
         <div className="topbar" id="topbar">
           <div className="apptitle" id="apptitle">Authenticator</div>
          <div className="pie" style={{
-            background: `conic-gradient( #ffce56 0% ${(secondsLeft / totalSeconds) * 100}%, #e0e0e0 ${(secondsLeft / totalSeconds) * 100}% 100%)`,
-        }} id="avatar">{secondsLeft}</div>
+            background: `conic-gradient(transparent 0% ${((totalMs - msLeft) / totalMs) * 100}%, #0b57d0 ${(((totalMs - msLeft) / totalMs) * 100) + 1.5}% 100%)`,
+        }} id="avatar"></div>
         </div>
 
         <div className="searchbar" id="searchbar"

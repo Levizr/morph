@@ -3180,6 +3180,7 @@ pub(crate) fn css_to_style_field(css_prop: &str) -> Option<(&'static str, &'stat
         "position" => ("position", "string"),
         "flex-basis" => ("flexBasis", "string"),
         "transform" => ("transform", "transform"),
+        "background" | "background-image" => ("bgGradient", "gradient"),
         _ => return None,
     })
 }
@@ -3188,6 +3189,9 @@ pub(crate) fn css_to_style_field(css_prop: &str) -> Option<(&'static str, &'stat
 pub(crate) fn css_field_reset(node_var: &str, field_name: &str, indent: &str) -> Vec<String> {
     if field_name == "transform" {
         return vec![format!("{indent}        morph::resetCssTransform({node_var}->style);")];
+    }
+    if field_name == "bgGradient" {
+        return vec![format!("{indent}        {node_var}->style.bgGradient = BgGradient();")];
     }
     let prefix = format!("{node_var}->style.{field_name}");
     let lines: Vec<String> = match field_name {
@@ -3604,6 +3608,24 @@ fn emit_reactive_effects(
                     lines.push(open_effect(id, &cpp));
                     lines.push(format!("{indent}    {id}->interruptStateTransitions();"));
                     lines.push(format!("{indent}    morph::setCssTransform({id}->style, morph::str({cpp}), {id}->w, {id}->h);"));
+                    lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
+                    lines.push(close_effect.to_string());
+                }
+                "gradient" => {
+                    lines.push(open_effect(id, &cpp));
+                    lines.push(format!("{indent}    {id}->interruptStateTransitions();"));
+                    lines.push(format!("{indent}    std::string __bg = morph::str({cpp});"));
+                    lines.push(format!("{indent}#ifdef MORPH_FEATURE_GRADIENT"));
+                    lines.push(format!("{indent}    {id}->style.bgGradient = BgGradient();"));
+                    lines.push(format!("{indent}    if (!morph::parseGradientCss(__bg, {id}->style.bgGradient)) {{"));
+                    lines.push(format!("{indent}        {id}->style.bgGradient.enabled = false;"));
+                    lines.push(format!(
+                        "{indent}        morph::set_color({id}->style.bgColor, __bg);"
+                    ));
+                    lines.push(format!("{indent}    }}"));
+                    lines.push(format!("{indent}#else"));
+                    lines.push(format!("{indent}    morph::set_color({id}->style.bgColor, __bg);"));
+                    lines.push(format!("{indent}#endif"));
                     lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
                     lines.push(close_effect.to_string());
                 }
