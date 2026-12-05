@@ -416,6 +416,57 @@ static void testSmoothWheelChainsAtLimit()
     CHECK(near(outer->scrollY, 40.0f), "spent smooth box chains to outer");
 }
 
+
+
+// Scroll-sync: hit-testing must agree with rendered scroll position.
+// A button inside a scrollable container is hit at its rendered
+// (scrolled) location; a viewport-locked fixed child inside a scroller
+// is hit at its unscrolled viewport location, not offset by scroll.
+static void testScrollSyncHitTest()
+{
+    // Plain scrollable container + button inside, scrolled.
+    {
+        LayoutNode holder;
+        LayoutNode* scroller = makeBox(200.0f, 100.0f);
+        scroller->style.overflowY = CSS::Overflow::Auto;
+        LayoutNode* btn = makeBox(200.0f, 50.0f);
+        LayoutNode* tall = makeBox(-1.0f, 400.0f);
+        attach(&holder, scroller);
+        attach(scroller, btn);
+        attach(scroller, tall);
+        holder.layout(0.0f, 0.0f, 800.0f, 600.0f, nullptr);
+        scroller->scrollY = 150.0f;
+        scroller->scrollTargetY = 150.0f;
+        // button rendered at (btn->y - scrollY); click its center.
+        float px = scroller->x + 100.0f;
+        float py = scroller->y + (btn->y - scroller->y) - scroller->scrollY + 25.0f;
+        CHECK(holder.hitTest(px, py) == btn, "scrolled button hit at rendered pos");
+    }
+#ifdef MORPH_FEATURE_POSITION
+    // position:fixed child inside a scrolled container renders unscrolled;
+    // it must be hit-tested at its viewport position, not scrolled.
+    {
+        LayoutNode holder;
+        LayoutNode* scroller = makeBox(400.0f, 400.0f);
+        scroller->style.overflowY = CSS::Overflow::Auto;
+        LayoutNode* tall = makeBox(-1.0f, 1000.0f);
+        LayoutNode* fixedBtn = makeBox(100.0f, 50.0f);
+        fixedBtn->style.position = CSS::Position::Fixed;
+        attach(&holder, scroller);
+        attach(scroller, tall);
+        attach(scroller, fixedBtn);
+        holder.layout(0.0f, 0.0f, 800.0f, 600.0f, nullptr);
+        // viewport-locked at (50,50)
+        fixedBtn->x = 50.0f; fixedBtn->y = 50.0f; fixedBtn->w = 100.0f; fixedBtn->h = 50.0f;
+        scroller->scrollY = 200.0f;
+        scroller->scrollTargetY = 200.0f;
+        // rendered (unscrolled) at (50,50); click its center.
+        CHECK(holder.hitTest(100.0f, 75.0f) == fixedBtn,
+              "fixed child hit at viewport pos after scroll");
+    }
+#endif
+}
+
 int main()
 {
     testVerticalOnly();
@@ -436,6 +487,7 @@ int main()
     testSmoothWheelGlides();
     testAutoWheelStillJumps();
     testSmoothWheelChainsAtLimit();
+    testScrollSyncHitTest();
     std::printf("[scroll-layout-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -62,8 +62,14 @@ MorphNode* MorphNode::hitTestImpl(float ex, float ey, const float* accInv) {
             // in its own box space (default center).
             float invScroll[16], invRel[16], invM[16], invO[16], posO[16],
                   t1[16], t2[16], t3[16];
-            float sx = (scrollXEnabled && contentW > w) ? scrollX : 0.0f;
-            float s = (scrollYEnabled && contentH > h) ? scrollY : 0.0f;
+            // A viewport-locked fixed subtree renders WITHOUT ancestor scroll
+            // (renderNode/flatten shed it); don't bake scroll in for it either.
+            bool childFixed = false;
+#ifdef MORPH_FEATURE_POSITION
+            childFixed = c->m_subtreeHasFixed && !c->hasTransformedAncestor();
+#endif
+            float sx = (scrollXEnabled && contentW > w && !childFixed) ? scrollX : 0.0f;
+            float s = (scrollYEnabled && contentH > h && !childFixed) ? scrollY : 0.0f;
             morph::mat4Identity(invScroll);
             invScroll[12] = sx;
             invScroll[13] = s;
@@ -381,8 +387,15 @@ bool MorphNode::dispatchEvent(MorphEvent& e, float ex, float ey) {
         const auto& po = paintOrder();
         for (auto it = po.rbegin(); it != po.rend(); ++it) {
             auto* c = *it;
-            float exAdj = ex + (scrollXEnabled ? scrollX : 0.0f);
-            float eyAdj = ey + (scrollYEnabled ? scrollY : 0.0f);
+            // Points travel in each child's unscrolled space; a viewport-locked
+            // fixed subtree keeps THIS level's scroll backed out (it renders
+            // unscrolled), matching hitTestImpl + renderNode.
+            bool childFixed = false;
+#ifdef MORPH_FEATURE_POSITION
+            childFixed = c->m_subtreeHasFixed && !c->hasTransformedAncestor();
+#endif
+            float exAdj = ex + (!childFixed && scrollXEnabled ? scrollX : 0.0f);
+            float eyAdj = ey + (!childFixed && scrollYEnabled ? scrollY : 0.0f);
             // Route by subtree hit, not own-box bounds: absolutely-positioned
             // content and zero-size conditional wrappers can render (and must
             // receive events) outside this child's box.

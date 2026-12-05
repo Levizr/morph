@@ -34,6 +34,7 @@ const LOGIC_PREHEADER: &str = r#"#include <cstdio>
 // get_or_create<T> + console.log sinks, all resolved from the devrt host.
 #include "logic_prelude.h"
 #include "core/node.h"
+#include "core/window_manager.h"
 #include "reactivity/signal.h"
 #include "reactivity/channel.h"
 #include "core/color.h"
@@ -67,6 +68,7 @@ const BUILTIN_HEADERS: &[&str] = &[
     "<string>",
     "\"logic_prelude.h\"",
     "\"core/node.h\"",
+    "\"core/window_manager.h\"",
     "\"reactivity/signal.h\"",
     "\"reactivity/channel.h\"",
     "\"core/event.h\"",
@@ -2454,6 +2456,37 @@ mod tests {
         assert_eq!(
             strip_leading_decl_defaults("std::function<void()> make(JsNumber n = 1);"),
             "std::function<void()> make(JsNumber n);"
+        );
+    }
+
+    #[test]
+    fn window_handlers_compile_in_dev_tu() {
+        use morph_ir::{IREvent, IRNode};
+        // Dev mode has no route manifest, so `new Window(...)` lowers to a
+        // no-op WID placeholder (`-1`). The TU must still define `WID` or the
+        // generated handler fails to compile (`'WID' does not name a type`).
+        let node = IRNode {
+            node_id: "node_0001".to_string(),
+            node_type: "div".to_string(),
+            events: vec![IREvent {
+                trigger: "click".to_string(),
+                action: "call".to_string(),
+                target: "() => { const a = new Window(\"/settings\") }".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let window = IRWindow { nodes: vec![node], ..Default::default() };
+        let output = emit_logic(&[window]);
+        assert!(
+            output.source.contains("#include \"core/window_manager.h\""),
+            "dev TU must define WID: {}",
+            output.source
+        );
+        assert!(
+            output.source.contains("n->onClick = [](JsObject e) { static WID a = -1; };"),
+            "dev window placeholder: {}",
+            output.source
         );
     }
 }

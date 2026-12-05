@@ -1,0 +1,21 @@
+import { morphState } from "morph";
+import "style.css";
+
+export default function App() {
+  const [count, setCount] = morphState(0);
+
+  return (
+    <div className="App">
+      <h1>Count: {count}</h1>
+      <div className="container fixed">
+        <button onClick={() => setCount(count + 1)}>Increment</button>
+        <button onClick={() => setCount(count - 1)}>Decrement</button>
+        <button onClick={() => setCount(count + 1)}>Increment</button>
+        <button onClick={() => setCount(count - 1)}>Decrement</button>
+        <button onClick={() => setCount(count + 1)}>Increment</button>
+        <button onClick={() => setCount(count - 1)}>Decrement</button>
+      </div>
+      <div className="container absolute"></div>
+    </div>
+  );
+}
