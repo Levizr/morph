@@ -134,6 +134,9 @@ impl<'a> CppEmitter<'a> {
         node_emitter::reset_snippet_includes();
         node_emitter::set_snippet_env(&self.env);
         node_emitter::set_snippet_app_id(&self.app_id);
+        // Consts lowered to module-scope reactive lambdas whose bodies read
+        // mount state become ctx-taking helpers during the route pass below.
+        let mut ctx_const_names: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         let mut fs = FeatureSet::new();
         fs.scan(self.windows);
@@ -293,9 +296,16 @@ impl<'a> CppEmitter<'a> {
                     }
                 }
             }
-            // Reactive const lambdas re-evaluate on every reference.
+            // Reactive const lambdas re-evaluate on every reference. Consts
+            // whose body reads mount state became ctx-taking helpers during the
+            // route pass — their reads must forward the mount context.
             for name in &win.reactive_consts {
-                state_map.insert(name.clone(), format!("{name}()"));
+                let read = if ctx_const_names.contains(name) {
+                    format!("{name}(ctx)")
+                } else {
+                    format!("{name}()")
+                };
+                state_map.insert(name.clone(), read);
             }
             let state_types = ambient_state_types(win);
             let mut code = String::new();
@@ -447,7 +457,12 @@ impl<'a> CppEmitter<'a> {
                 }
             }
             for name in &w.reactive_consts {
-                state_map.insert(name.clone(), format!("{name}()"));
+                let read = if ctx_const_names.contains(name) {
+                    format!("{name}(ctx)")
+                } else {
+                    format!("{name}()")
+                };
+                state_map.insert(name.clone(), read);
             }
             let state_types = ambient_state_types(w);
             for n in logic_emitter::collect_list_nodes(&w.nodes) {
@@ -460,7 +475,7 @@ impl<'a> CppEmitter<'a> {
         // state map. A factory body touching `ctx->` cannot compile at
         // namespace scope — that stays a clear `mx-route-state` error.
         for (route, win) in self.routes_ir {
-            let state_map = route_state_map(win);
+            let state_map = route_state_map(win, &ctx_const_names);
             let state_types = ambient_state_types(win);
             for n in logic_emitter::collect_list_nodes(&win.nodes) {
                 match list_factory_for(n, &state_map, &state_types, &fs.features) {
@@ -540,19 +555,30 @@ impl<'a> CppEmitter<'a> {
                     if !needs {
                         continue;
                     }
-                    match route_ctx_helper(rest) {
-                        Some((name, body)) => {
-                            done.push((name, rest.clone(), body));
-                            made = true;
+                    if let Some((name, body)) = const_lambda_ctx_helper(&rest) {
+                        done.push((name.clone(), rest.clone(), body.clone()));
+                        ctx_const_names.insert(name.clone());
+                        made = true;
+                        // The const lambda is replaced by the context-taking
+                        // helper: drop module-scope const-lambda entries with
+                        // the same name so the helper is the only definition.
+                        let marker = format!("auto {} = []()", name);
+                        premain_entries.retain(|e| !e.contains(&marker));
+                    } else {
+                        match route_ctx_helper(&rest) {
+                            Some((name, body)) => {
+                                done.push((name, rest.clone(), body));
+                                made = true;
+                            }
+                            None => anyhow::bail!(
+                                "mx-route-state: route {} references route state/props from module scope ({}); move it into the component body or pass explicit parameters. Learn more: https://morph.levizr.com/docs/errors/mx-route-state",
+                                route.id,
+                                rest.lines()
+                                    .find(|l| !l.trim().is_empty())
+                                    .unwrap_or("?")
+                                    .trim()
+                            ),
                         }
-                        None => anyhow::bail!(
-                            "mx-route-state: route {} references route state/props from module scope ({}); move it into the component body or pass explicit parameters. Learn more: https://morph.levizr.com/docs/errors/mx-route-state",
-                            route.id,
-                            rest.lines()
-                                .find(|l| !l.trim().is_empty())
-                                .unwrap_or("?")
-                                .trim()
-                        ),
                     }
                 }
                 if !made {
@@ -637,6 +663,15 @@ impl<'a> CppEmitter<'a> {
         }
         let native_mode = !cpp_includes.is_empty();
 
+        // Const-derived ctx helpers (`auto NAME = []() { … ctx->… };`) are
+        // invoked through the reactive-const read path as `NAME()`; the
+        // ctx-taking helper must receive the mount context, so rewrite those
+        // call sites too.
+        let mut window_code = window_code;
+        for n in &ctx_const_names {
+            window_code = window_code.replacen(&format!("{n}()"), &format!("{n}(ctx)"), 0);
+        }
+
         // Render via Tera one_off
         let mut ctx = tera::Context::new();
         // (main loop pumps the WindowManager registry — no per-window
@@ -647,8 +682,8 @@ impl<'a> CppEmitter<'a> {
         // mount resolves to the mounting window (`__wid`); every other
         // window placeholder resolves against the manifest. Channel
         // placeholders lower like window code.
-        let route_mounts = generate_route_mounts(self.routes_ir, &fs.features, &channel_lower);
-        let route_mounts = rewrite_helper_calls(&route_mounts, &ctx_helpers);
+        let mut route_mounts = generate_route_mounts(self.routes_ir, &fs.features, &channel_lower);
+        route_mounts = rewrite_helper_calls(&route_mounts, &ctx_helpers);
         let route_mounts = route_mounts.replace("__morph_current_window()", "__wid");
         let route_mounts = resolve_window_placeholders(&route_mounts, self.routes)?;
         let mut route_mounts = lower_channels(route_mounts);
@@ -1649,6 +1684,37 @@ fn rewrite_helper_calls(code: &str, names: &[String]) -> String {
     out
 }
 
+/// Context-taking helper synthesis for reactive consts lowered to module
+/// scope (`auto NAME = []() { return …; };`) whose body reads mount state.
+/// The plain-function path above cannot parse the const-lambda shape, so
+/// normalize it to `auto NAME() { … }` first and reuse the conversion.
+fn const_lambda_ctx_helper(entry: &str) -> Option<(String, String)> {
+    let marker = "= []()";
+    let idx = entry.find(marker)?;
+    let head = entry[..idx].trim_end(); // e.g. "auto remainingPercent"
+    let sig = head.strip_prefix("auto ")?.trim().to_string(); // "remainingPercent"
+    let name = sig.clone();
+    let open_rel = entry[idx + marker.len()..].find('{')? + idx + marker.len();
+    let mut depth = 0usize;
+    let mut close = open_rel;
+    for (i, c) in entry[open_rel..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = open_rel + i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = entry[open_rel + 1..close].trim();
+    let normalized = format!("auto {sig}() {{ {body} }}");
+    route_ctx_helper(&normalized)
+}
+
 /// Mount-prologue extraction for one declared prop: plain C++ out of the
 /// runtime `props` object (the only JsValue touchpoint — see
 /// route-mounts.md). Returns (member declaration, assignment statement).
@@ -1733,7 +1799,10 @@ fn ambient_state_types(win: &IRWindow) -> std::collections::HashMap<String, Stri
 /// (baked `ctx->` refs survive via the member-access guard in
 /// translate_js). Single source for mount bodies and route list
 /// factories.
-fn route_state_map(win: &IRWindow) -> std::collections::HashMap<String, String> {
+fn route_state_map(
+    win: &IRWindow,
+    ctx_const_names: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, String> {
     let mut state_map = std::collections::HashMap::new();
     for sv in &win.state_vars {
         if let (Some(getter), Some(_)) = (sv.get("getter"), sv.get("setter")) {
@@ -1779,7 +1848,12 @@ fn route_state_map(win: &IRWindow) -> std::collections::HashMap<String, String> 
         }
     }
     for name in &win.reactive_consts {
-        state_map.insert(name.clone(), format!("{name}()"));
+        let read = if ctx_const_names.contains(name) {
+            format!("{name}(ctx)")
+        } else {
+            format!("{name}()")
+        };
+        state_map.insert(name.clone(), read);
     }
     state_map
 }
@@ -1936,7 +2010,7 @@ pub fn generate_route_mounts(
         }
         // Route state map: bare reads rewrite to context members (baked
         // `ctx->` refs survive via the member-access guard in translate_js).
-        let state_map = route_state_map(win);
+        let state_map = route_state_map(win, &std::collections::HashSet::new());
         let state_types = ambient_state_types(win);
         for node in &win.nodes {
             let c = node_emitter::emit_node_with_state(
@@ -3874,6 +3948,18 @@ mod tests {
             "// inst0_checkIp()\ninst0_checkIp(ctx);"
         );
         assert_eq!(rewrite_helper_calls("otherIp();", &names), "otherIp();");
+    }
+
+    #[test]
+    fn rewrite_helper_calls_rewrites_const_in_effect() {
+        let names = vec!["remainingPercent".to_string()];
+        assert_eq!(
+            rewrite_helper_calls(
+                "morph::create_effect([node_0011, ctx, __wid, win]() {\n    node_0011->setText(morph::str(remainingPercent()));\n});",
+                &names
+            ),
+            "morph::create_effect([node_0011, ctx, __wid, win]() {\n    node_0011->setText(morph::str(remainingPercent(ctx)));\n});"
+        );
     }
 
     #[test]

@@ -41,7 +41,7 @@ export default function SettingsPage(props: { theme: string, codeSize: string })
            style={{ backgroundColor: isDark() ? "#000000" : "#ffffff",
                     color: isDark() ? "#f5f5f5" : "#1f1f1f" }}>
         <div className="header" id="header">
-          <button className="iconbtn" id="btn-back" onClick={() => { const w = useWindow(); w.close() }}>←</button>
+          <button className="iconbtn" id="btn-back" onClick={() => { const w = useWindow(); w.navigate("/") }}>←</button>
           <div className="pagetitle" id="pagetitle">Settings</div>
         </div>
 

@@ -581,6 +581,36 @@ mod tests {
     }
 
     #[test]
+    fn effect_cleanup_with_early_bare_return_uses_cleanup_return_type() {
+        // Void-or-cleanup effect shape: a bare early `return;` plus a
+        // returned cleanup closure. Inferred `auto` cannot unify `void` with
+        // the cleanup callable, so the emitter must declare the cleanup
+        // return type (`std::function<void()>`) and let the cleanup overload
+        // of create_effect pick the cleanup path.
+        let out = translate_snippet(
+            "() => {\n  if (secondsLeft <= 0) {\n    return;\n  }\n  const timer = setInterval(() => {}, 1000);\n  return () => clearInterval(timer);\n}\n",
+            "snippet.ts",
+            TranslateOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            out.body.contains("-> std::function<void()>"),
+            "cleanup effect uses explicit cleanup return type: {}",
+            out.body
+        );
+        assert!(
+            out.body.contains("return std::function<void()>();"),
+            "bare early return yields empty cleanup: {}",
+            out.body
+        );
+        assert!(
+            out.body.contains("return [&, timer]() -> void { morph::clear_timer((*timer)); };"),
+            "cleanup return kept: {}",
+            out.body
+        );
+    }
+
+    #[test]
     fn plain_effect_body_keeps_empty_capture() {
         let out = translate_snippet(
             "() => {\n  console.log(count);\n}\n",
