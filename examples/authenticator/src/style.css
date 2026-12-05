@@ -9,6 +9,7 @@ body {
 }
 
 .app {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -306,4 +307,98 @@ body {
   width: 38px;
   height: 38px;
   border-radius: 19px;
+}
+/* Add-account popup */
+.modal-overlay {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 100%;
+  height: 100%;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.45);
+  padding: 20px;
+}
+.modal-card {
+  display: flex;
+  flex-direction: column;
+  width: 70%;
+  padding: 20px;
+  border-radius: 28px;
+  border-width: 1px;
+  border-style: solid;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+.modal-title {
+  font-size: 22px;
+  font-weight: bold;
+  margin-bottom: 6px;
+}
+.modal-sub {
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 14px;
+}
+.field-label {
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.field-input {
+  height: 44px;
+  padding-left: 14px;
+  padding-right: 14px;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  font-size: 14px;
+  background-color: transparent;
+}
+.toggle-row {
+  display: flex;
+  flex-direction: row;
+  gap: 10px;
+}
+.toggle-pill {
+  flex-grow: 1;
+  height: 40px;
+  border-radius: 20px;
+  border-width: 1px;
+  border-style: solid;
+  font-size: 13px;
+  font-weight: bold;
+  cursor: pointer;
+}
+.modal-actions {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+.btn-text {
+  height: 40px;
+  padding-left: 16px;
+  padding-right: 16px;
+  border-width: 0px;
+  background-color: transparent;
+  font-size: 14px;
+  font-weight: bold;
+  cursor: pointer;
+}
+.btn-filled {
+  height: 40px;
+  padding-left: 20px;
+  padding-right: 20px;
+  border-width: 0px;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: bold;
+  cursor: pointer;
 }

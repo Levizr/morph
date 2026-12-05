@@ -1,0 +1,13 @@
+.box {
+    width: 100px;
+    height: 100px;
+    cursor: grab;
+}
+
+.box-one {
+    background-color: #3498db;
+}
+
+.box-two {
+    background-color: #e67e22;
+}

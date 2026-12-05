@@ -136,7 +136,8 @@ impl<'a> CppEmitter<'a> {
         node_emitter::set_snippet_app_id(&self.app_id);
         // Consts lowered to module-scope reactive lambdas whose bodies read
         // mount state become ctx-taking helpers during the route pass below.
-        let mut ctx_const_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut ctx_const_names: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         let mut fs = FeatureSet::new();
         fs.scan(self.windows);

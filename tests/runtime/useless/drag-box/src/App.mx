@@ -1,0 +1,107 @@
+import { morphState } from "morph";
+import "style.css";
+
+export default function App() {
+  const [boxOneX, setBoxOneX] = morphState(120);
+  const [boxOneY, setBoxOneY] = morphState(140);
+  const [boxTwoX, setBoxTwoX] = morphState(320);
+  const [boxTwoY, setBoxTwoY] = morphState(140);
+  const [draggingBox, setDraggingBox] = morphState(0);
+  const [dragOffsetX, setDragOffsetX] = morphState(0);
+  const [dragOffsetY, setDragOffsetY] = morphState(0);
+
+  const handleMouseDown = (e, box) => {
+    setDraggingBox(box);
+    setDragOffsetX(e.clientX - (box === 1 ? boxOneX : boxTwoX));
+    setDragOffsetY(e.clientY - (box === 1 ? boxOneY : boxTwoY));
+  };
+
+  const handleMouseMove = (e) => {
+    if (draggingBox === 1) {
+      const nextX = e.clientX - dragOffsetX;
+      const nextY = e.clientY - dragOffsetY;
+      const moveX = nextX - boxOneX;
+      const moveY = nextY - boxOneY;
+      const overlapsX = nextX < boxTwoX + 100 && nextX + 100 > boxTwoX;
+      const overlapsY = nextY < boxTwoY + 100 && nextY + 100 > boxTwoY;
+
+      setBoxOneX(nextX);
+      setBoxOneY(nextY);
+
+      if (overlapsX && overlapsY) {
+        const overlapX = nextX < boxTwoX
+          ? nextX + 100 - boxTwoX
+          : boxTwoX + 100 - nextX;
+        const overlapY = nextY < boxTwoY
+          ? nextY + 100 - boxTwoY
+          : boxTwoY + 100 - nextY;
+
+        if (overlapX - overlapY < 0) {
+          if (moveX > 0 || (moveX === 0 && nextX < boxTwoX)) {
+            setBoxTwoX(boxTwoX + overlapX);
+          } else {
+            setBoxTwoX(boxTwoX - overlapX);
+          }
+        } else if (moveY > 0 || (moveY === 0 && nextY < boxTwoY)) {
+          setBoxTwoY(boxTwoY + overlapY);
+        } else {
+          setBoxTwoY(boxTwoY - overlapY);
+        }
+      }
+    } else if (draggingBox === 2) {
+      const nextX = e.clientX - dragOffsetX;
+      const nextY = e.clientY - dragOffsetY;
+      const moveX = nextX - boxTwoX;
+      const moveY = nextY - boxTwoY;
+      const overlapsX = nextX < boxOneX + 100 && nextX + 100 > boxOneX;
+      const overlapsY = nextY < boxOneY + 100 && nextY + 100 > boxOneY;
+
+      setBoxTwoX(nextX);
+      setBoxTwoY(nextY);
+
+      if (overlapsX && overlapsY) {
+        const overlapX = nextX < boxOneX
+          ? nextX + 100 - boxOneX
+          : boxOneX + 100 - nextX;
+        const overlapY = nextY < boxOneY
+          ? nextY + 100 - boxOneY
+          : boxOneY + 100 - nextY;
+
+        if (overlapX - overlapY < 0) {
+          if (moveX > 0 || (moveX === 0 && nextX < boxOneX)) {
+            setBoxOneX(boxOneX + overlapX);
+          } else {
+            setBoxOneX(boxOneX - overlapX);
+          }
+        } else if (moveY > 0 || (moveY === 0 && nextY < boxOneY)) {
+          setBoxOneY(boxOneY + overlapY);
+        } else {
+          setBoxOneY(boxOneY - overlapY);
+        }
+      }
+    }
+  };
+
+  const handleMouseUp = () => {
+    setDraggingBox(0);
+  };
+
+  return (
+    <div
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+      style={{ position: "relative", width: "100%", height: "100%", backgroundColor: "#000000" }}
+    >
+      <div
+        style={{ position: "absolute", left: boxOneX, top: boxOneY }}
+        onMouseDown={(e) => handleMouseDown(e, 1)}
+        className="box box-one"
+      ></div>
+      <div
+        style={{ position: "absolute", left: boxTwoX, top: boxTwoY }}
+        onMouseDown={(e) => handleMouseDown(e, 2)}
+        className="box box-two"
+      ></div>
+    </div>
+  );
+}
