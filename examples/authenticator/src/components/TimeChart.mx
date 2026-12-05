@@ -1,0 +1,8 @@
+export default function TimeChart (remainingPercent: number) {
+    
+    return (
+        <div className="pie" style={{
+            background: `conic-gradient(#ffce56 0% ${remainingPercent}%, #e0e0e0 ${remainingPercent}% 100%)`,
+        }} id="avatar"></div>
+    )
+}

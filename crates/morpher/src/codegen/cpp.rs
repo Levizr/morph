@@ -4097,6 +4097,13 @@ impl<'a> CppTranslator<'a> {
             }
             format!("{}{} {};", self.indent(), kw, self.emit_expression(arg))
         } else {
+            let ret_type = self.ctx.current_return_type.clone().unwrap_or_else(|| "void".to_string());
+            if ret_type != "void" && ret_type != "auto" && !ret_type.is_empty() {
+                // Non-void returns: a bare early exit hands back an empty
+                // value of the declared return type (void-or-cleanup effects
+                // return an empty `std::function<void()>` before scheduling).
+                return format!("{}{} {}();", self.indent(), kw, ret_type);
+            }
             format!("{}{};", self.indent(), kw)
         }
     }
@@ -5695,6 +5702,57 @@ impl<'a> CppTranslator<'a> {
             }
             _ => false,
         }
+    }
+
+    /// True when a statement is a bare `return;` (no value) — an early
+    /// exit, or the void path of a void-or-cleanup effect.
+    fn stmt_is_bare_return(&self, stmt: &Statement<'a>) -> bool {
+        matches!(stmt, Statement::ReturnStatement(r) if r.argument.is_none())
+    }
+
+    /// True when a statement subtree mixes bare returns (`return;`) with
+    /// value returns (`return <cleanup>;`). Such bodies cannot use inferred
+    /// return types — `auto` would have to unify `void` with the cleanup
+    /// callable, which fails deduction.
+    fn stmt_mixes_returns(&self, stmt: &Statement<'a>) -> (bool, bool) {
+        match stmt {
+            Statement::ReturnStatement(r) => {
+                if r.argument.is_none() { (true, false) } else { (false, true) }
+            }
+            Statement::BlockStatement(b) => {
+                let mut bare = false;
+                let mut value = false;
+                for s in &b.body {
+                    let (bb, vv) = self.stmt_mixes_returns(s);
+                    bare |= bb;
+                    value |= vv;
+                }
+                (bare, value)
+            }
+            Statement::IfStatement(i) => {
+                let (mut bare, mut value) = self.stmt_mixes_returns(&i.consequent);
+                if let Some(alt) = &i.alternate {
+                    let (bb, vv) = self.stmt_mixes_returns(alt);
+                    bare |= bb;
+                    value |= vv;
+                }
+                (bare, value)
+            }
+            _ => (false, false),
+        }
+    }
+
+    /// True when a function/arrow body both early-returns (bare) and
+    /// returns a value (the effect cleanup closure). Only meaningful for
+    /// the documented void-or-cleanup `morphEffect` contract (docs/dev/bugs#4).
+    fn body_mixes_bare_and_value_returns(&self, body: &FunctionBody<'a>) -> bool {
+        let (mut bare, mut value) = (false, false);
+        for s in &body.statements {
+            let (bb, vv) = self.stmt_mixes_returns(s);
+            bare |= bb;
+            value |= vv;
+        }
+        bare && value
     }
 
     fn result_inner(s: &str) -> Option<String> {
@@ -12839,9 +12897,25 @@ impl<'a> CppTranslator<'a> {
             }
             return format!("{}({}) -> {} {{}}", capture, params, ret);
         } else {
+            let ret_final = if !is_async && ret == "auto" {
+                let body = f.body.as_function_body().unwrap();
+                if self.has_return(body) && self.body_mixes_bare_and_value_returns(body) {
+                    // Void-or-cleanup effect shape: bare early `return;` plus a
+                    // returned cleanup closure. Inferred `auto` cannot unify
+                    // `void` and the cleanup callable — declare the cleanup
+                    // return type so deduction stays consistent and the
+                    // cleanup overload of create_effect is selected.
+                    "std::function<void()>".to_string()
+                } else {
+                    ret.clone()
+                }
+            } else {
+                ret.clone()
+            };
+            self.ctx.need(&ret_final);
             let saved_drop = self.ctx.drop_return_value;
             self.ctx.drop_return_value = false;
-            let saved_ret_type = self.ctx.current_return_type.replace(ret.clone());
+            let saved_ret_type = self.ctx.current_return_type.replace(ret_final.clone());
             let body = if is_async {
                 self.ctx.is_async_fn += 1;
                 let b = self.emit_function_body_with_params(
@@ -12858,7 +12932,7 @@ impl<'a> CppTranslator<'a> {
             };
             self.ctx.current_return_type = saved_ret_type;
             self.ctx.drop_return_value = saved_drop;
-            return format!("{}({}) -> {} {}", capture, params, ret, body);
+            return format!("{}({}) -> {} {}", capture, params, ret_final, body);
         }
     }
 

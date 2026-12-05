@@ -1,5 +1,6 @@
-import { morphState, Window, useWindow } from 'morph'
+import { morphState, morphEffect, useWindow } from 'morph'
 import { theme, setTheme, codeSize, setCodeSize, prefsChanged } from './store.mx'
+import TimeChart from './components/TimeChart.mx'
 import './style.css'
 
 export const windowConfig = {
@@ -12,9 +13,26 @@ export default function App() {
   const [q, setQ] = morphState("")
   const [copiedId, setCopiedId] = morphState("")
 
+  const totalSeconds = 30;
+
+  const [secondsLeft, setSecondsLeft] = morphState(30);
+
   const win = useWindow();
 
   // Settings writes its own copy and broadcasts; apply it to this copy.
+
+  morphEffect(() => {
+    // Stop the timer when it reaches 0
+    if (secondsLeft <= 0) return;
+
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => prev - 1);
+    }, 1000);
+
+    // Cleanup interval on unmount or re-render
+    return () => clearInterval(timer);
+  }, [secondsLeft]);
+
   prefsChanged.on((p) => { setTheme(p.theme); setCodeSize(p.codeSize) })
 
   function markCopied(id: string) {
@@ -22,30 +40,35 @@ export default function App() {
     setTimeout(() => setCopiedId(""), 1500)
   }
 
+
   return (
     <body>
       <div className="app" id="app"
-           style={{ backgroundColor: theme == "dark" ? "#000000" : "#ffffff",
-                    color: theme == "dark" ? "#f5f5f5" : "#1f1f1f" }}>
+        style={{
+          backgroundColor: theme == "dark" ? "#000000" : "#ffffff",
+          color: theme == "dark" ? "#f5f5f5" : "#1f1f1f"
+        }}>
         <div className="topbar" id="topbar">
           <div className="apptitle" id="apptitle">Authenticator</div>
-          <div className="avatar" id="avatar">L</div>
+         <div className="pie" style={{
+            background: `conic-gradient( #ffce56 0% ${(secondsLeft / totalSeconds) * 100}%, #e0e0e0 ${(secondsLeft / totalSeconds) * 100}% 100%)`,
+        }} id="avatar">{secondsLeft}</div>
         </div>
 
         <div className="searchbar" id="searchbar"
-             style={{ backgroundColor: theme == "dark" ? "#2e2e30" : "#f1f3f4" }}>
-          <button className="iconbtn" id="btn-menu" onClick={() => { new Window("/settings", { width: 400, height: 600, data: { theme: theme, codeSize: codeSize } }) }}>
+          style={{ backgroundColor: theme == "dark" ? "#2e2e30" : "#f1f3f4" }}>
+          <button className="iconbtn" id="btn-menu" onClick={() => { win.navigate("/settings", { theme: theme, codeSize: codeSize }) }}>
             <div className="hamburger">
-              <div className="hamburger-line"/>
-              <div className="hamburger-line"/>
-              <div className="hamburger-line"/>
+              <div className="hamburger-line" />
+              <div className="hamburger-line" />
+              <div className="hamburger-line" />
             </div>
           </button>
           <input className="search-field" id="search" placeholder="Search..."
-                 style={{ color: theme == "dark" ? "#f5f5f5" : "#1f1f1f" }}
-                 value={q} onInput={(e) => { setQ(e.value) }} />
+            style={{ color: theme == "dark" ? "#f5f5f5" : "#1f1f1f" }}
+            value={q} onInput={(e) => { setQ(e.value) }} />
           <div className="cloud" id="cloud">
-            <img className="cloud-img" src="src/assets/cloud.png" alt=""/>
+            <img className="cloud-img" src="src/assets/cloud.png" alt="" />
           </div>
         </div>
 
@@ -55,129 +78,133 @@ export default function App() {
               <div className="row-text">
                 <div className="acc-name">GitHub 2 factor authentication</div>
                 <div className="acc-code"
-                     style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
-                              fontSize: codeSize == "large" ? 40.0 : 32.0 }}>130 344</div>
+                  style={{
+                    color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
+                    fontSize: codeSize == "large" ? 40.0 : 32.0
+                  }}>130 344</div>
               </div>
               <button className="copybtn" onClick={() => { markCopied("acc1") }}>
                 {copiedId == "acc1" ? (<span className="copied">✓</span>) : (<div className="copybox"
-                     style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }}/>)}
+                  style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }} />)}
               </button>
             </div>
             <div className="divider"
-                 style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }}/>
+              style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }} />
           </div>
           <div className={(q == "" || "Pypi w step verification".indexOf(q) != -1) ? "acc-wrap" : "acc-wrap hidden"}>
             <div className="acc-row">
               <div className="row-text">
                 <div className="acc-name">Pypi w step verification</div>
                 <div className="acc-code"
-                     style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
-                              fontSize: codeSize == "large" ? 40.0 : 32.0 }}>315 698</div>
+                  style={{
+                    color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
+                    fontSize: codeSize == "large" ? 40.0 : 32.0
+                  }}>315 698</div>
               </div>
               <button className="copybtn" onClick={() => { markCopied("acc2") }}>
                 {copiedId == "acc2" ? (<span className="copied">✓</span>) : (<div className="copybox"
-                     style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }}/>)}
+                  style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }} />)}
               </button>
             </div>
             <div className="divider"
-                 style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }}/>
+              style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }} />
           </div>
           <div className={(q == "" || "minercraft638@gmail.com".indexOf(q) != -1) ? "acc-wrap" : "acc-wrap hidden"}>
             <div className="acc-row">
               <div className="row-text">
                 <div className="acc-name">minercraft638@gmail.com</div>
                 <div className="acc-code"
-                     style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
-                              fontSize: codeSize == "large" ? 40.0 : 32.0 }}>839 919</div>
+                  style={{
+                    color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
+                    fontSize: codeSize == "large" ? 40.0 : 32.0
+                  }}>839 919</div>
               </div>
               <button className="copybtn" onClick={() => { markCopied("acc3") }}>
                 {copiedId == "acc3" ? (<span className="copied">✓</span>) : (<div className="copybox"
-                     style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }}/>)}
+                  style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }} />)}
               </button>
             </div>
             <div className="divider"
-                 style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }}/>
+              style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }} />
           </div>
           <div className={(q == "" || "ultrawab@gmail.com".indexOf(q) != -1) ? "acc-wrap" : "acc-wrap hidden"}>
             <div className="acc-row">
               <div className="row-text">
                 <div className="acc-name">ultrawab@gmail.com</div>
                 <div className="acc-code"
-                     style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
-                              fontSize: codeSize == "large" ? 40.0 : 32.0 }}>057 868</div>
+                  style={{
+                    color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
+                    fontSize: codeSize == "large" ? 40.0 : 32.0
+                  }}>057 868</div>
               </div>
               <button className="copybtn" onClick={() => { markCopied("acc4") }}>
                 {copiedId == "acc4" ? (<span className="copied">✓</span>) : (<div className="copybox"
-                     style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }}/>)}
+                  style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }} />)}
               </button>
             </div>
             <div className="divider"
-                 style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }}/>
+              style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }} />
           </div>
           <div className={(q == "" || "Amazon: service.levizr@gmail.com".indexOf(q) != -1) ? "acc-wrap" : "acc-wrap hidden"}>
             <div className="acc-row">
               <div className="row-text">
                 <div className="acc-name">Amazon: service.levizr@gmail.com</div>
                 <div className="acc-code"
-                     style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
-                              fontSize: codeSize == "large" ? 40.0 : 32.0 }}>679 923</div>
+                  style={{
+                    color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
+                    fontSize: codeSize == "large" ? 40.0 : 32.0
+                  }}>679 923</div>
               </div>
               <button className="copybtn" onClick={() => { markCopied("acc5") }}>
                 {copiedId == "acc5" ? (<span className="copied">✓</span>) : (<div className="copybox"
-                     style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }}/>)}
+                  style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }} />)}
               </button>
             </div>
             <div className="divider"
-                 style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }}/>
+              style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }} />
           </div>
           <div className={(q == "" || "Cloudflare: ultrawab@gmail.com".indexOf(q) != -1) ? "acc-wrap" : "acc-wrap hidden"}>
             <div className="acc-row">
               <div className="row-text">
                 <div className="acc-name">Cloudflare: ultrawab@gmail.com</div>
                 <div className="acc-code"
-                     style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
-                              fontSize: codeSize == "large" ? 40.0 : 32.0 }}>400 566</div>
+                  style={{
+                    color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
+                    fontSize: codeSize == "large" ? 40.0 : 32.0
+                  }}>400 566</div>
               </div>
               <button className="copybtn" onClick={() => { markCopied("acc6") }}>
                 {copiedId == "acc6" ? (<span className="copied">✓</span>) : (<div className="copybox"
-                     style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }}/>)}
+                  style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }} />)}
               </button>
             </div>
             <div className="divider"
-                 style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }}/>
+              style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }} />
           </div>
           <div className={(q == "" || "Twitter: @LevizrOfficial".indexOf(q) != -1) ? "acc-wrap" : "acc-wrap hidden"}>
             <div className="acc-row">
               <div className="row-text">
                 <div className="acc-name">Twitter: @LevizrOfficial</div>
                 <div className="acc-code"
-                     style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
-                              fontSize: codeSize == "large" ? 40.0 : 32.0 }}>201 445</div>
+                  style={{
+                    color: theme == "dark" ? "#8fd0f7" : "#0b57d0",
+                    fontSize: codeSize == "large" ? 40.0 : 32.0
+                  }}>201 445</div>
               </div>
               <button className="copybtn" onClick={() => { markCopied("acc7") }}>
                 {copiedId == "acc7" ? (<span className="copied">✓</span>) : (<div className="copybox"
-                     style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }}/>)}
+                  style={{ borderColor: theme == "dark" ? "#6aa9e8" : "#0b57d0" }} />)}
               </button>
             </div>
             <div className="divider"
-                 style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }}/>
+              style={{ backgroundColor: theme == "dark" ? "#262626" : "#e1e3e1" }} />
           </div>
         </div>
 
-        <div onClick={()=> {
-          
-          const a = new Window("/settings")}
-        
-      } className="fab" id="fab"
-             style={{ backgroundColor: theme == "dark" ? "#3a3a3c" : "#dde3ea" }}>
+        <div className="fab" id="fab"
+          style={{ backgroundColor: theme == "dark" ? "#3a3a3c" : "#dde3ea" }}>
           <div className="plus">
-            <div className="arm-v arm-top"/>
-            <div className="plus-mid">
-              <div className="arm-h arm-left"/>
-              <div className="arm-c"/>
-              <div className="arm-h arm-right"/>
-            </div>
-            <div className="arm-v arm-bot"/>
+            <text>+</text>
           </div>
         </div>
       </div>
