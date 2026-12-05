@@ -4097,7 +4097,8 @@ impl<'a> CppTranslator<'a> {
             }
             format!("{}{} {};", self.indent(), kw, self.emit_expression(arg))
         } else {
-            let ret_type = self.ctx.current_return_type.clone().unwrap_or_else(|| "void".to_string());
+            let ret_type =
+                self.ctx.current_return_type.clone().unwrap_or_else(|| "void".to_string());
             if ret_type != "void" && ret_type != "auto" && !ret_type.is_empty() {
                 // Non-void returns: a bare early exit hands back an empty
                 // value of the declared return type (void-or-cleanup effects
@@ -5717,7 +5718,11 @@ impl<'a> CppTranslator<'a> {
     fn stmt_mixes_returns(&self, stmt: &Statement<'a>) -> (bool, bool) {
         match stmt {
             Statement::ReturnStatement(r) => {
-                if r.argument.is_none() { (true, false) } else { (false, true) }
+                if r.argument.is_none() {
+                    (true, false)
+                } else {
+                    (false, true)
+                }
             }
             Statement::BlockStatement(b) => {
                 let mut bare = false;

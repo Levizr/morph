@@ -12,6 +12,10 @@ export const windowConfig = {
 export default function App() {
   const [q, setQ] = morphState("")
   const [copiedId, setCopiedId] = morphState("")
+  const [showAdd, setShowAdd] = morphState(false)
+  const [accName, setAccName] = morphState("")
+  const [accKey, setAccKey] = morphState("")
+  const [isTimeBased, setIsTimeBased] = morphState(true)
 
   const totalMs = 30000;
   const [msLeft, setMsLeft] = morphState(30000);
@@ -36,6 +40,13 @@ export default function App() {
   function markCopied(id: string) {
     setCopiedId(id)
     setTimeout(() => setCopiedId(""), 1500)
+  }
+
+  function closeAdd() {
+    setShowAdd(false)
+    setAccName("")
+    setAccKey("")
+    setIsTimeBased(true)
   }
 
 
@@ -199,8 +210,51 @@ export default function App() {
           </div>
         </div>
 
+        {showAdd ? (
+          <div className="modal-overlay" id="add-overlay">
+            <div className="modal-card" style={{ backgroundColor: theme == "dark" ? "#1e1f20" : "#f6f8fa", color: theme == "dark" ? "#f5f5f5" : "#1f1f1f", borderColor: theme == "dark" ? "#3a3a3a" : "#d7dde3" }}>
+              <div className="modal-title">Add account</div>
+              <div className="modal-sub" style={{ color: theme == "dark" ? "#b8c9da" : "#5f6368" }}>Enter account details.</div>
+
+              <div className="field">
+                <div className="field-label" style={{ color: theme == "dark" ? "#b8c9da" : "#5f6368" }}>Account name</div>
+                <input className="field-input" type="text" placeholder="e.g. GitHub: me@gmail.com"
+                  value={accName}
+                  style={{ backgroundColor: theme == "dark" ? "#2a2a2a" : "#eef3f8", color: theme == "dark" ? "#f5f5f5" : "#1f1f1f", borderColor: theme == "dark" ? "#3a3a3a" : "#d7dde3" }}
+                  onChange={(e) => { setAccName(e.value) }} />
+              </div>
+
+              <div className="field">
+                <div className="field-label" style={{ color: theme == "dark" ? "#b8c9da" : "#5f6368" }}>Secret key</div>
+                <input className="field-input" type="text" placeholder="Enter your key"
+                  value={accKey}
+                  style={{ backgroundColor: theme == "dark" ? "#2a2a2a" : "#eef3f8", color: theme == "dark" ? "#f5f5f5" : "#1f1f1f", borderColor: theme == "dark" ? "#3a3a3a" : "#d7dde3" }}
+                  onChange={(e) => { setAccKey(e.value) }} />
+              </div>
+
+              <div className="field">
+                <div className="field-label" style={{ color: theme == "dark" ? "#b8c9da" : "#5f6368" }}>Type</div>
+                <div className="toggle-row">
+                  <button className={isTimeBased ? "toggle-pill active" : "toggle-pill"}
+                    style={{ backgroundColor: isTimeBased ? (theme == "dark" ? "#8fd0f7" : "#0b57d0") : "transparent", color: isTimeBased ? "#ffffff" : (theme == "dark" ? "#e8eaed" : "#1f1f1f"), borderColor: isTimeBased ? (theme == "dark" ? "#8fd0f7" : "#0b57d0") : (theme == "dark" ? "#3a3a3a" : "#d7dde3") }}
+                    onClick={() => { setIsTimeBased(true) }}>Time based</button>
+                  <button className={!isTimeBased ? "toggle-pill active" : "toggle-pill"}
+                    style={{ backgroundColor: !isTimeBased ? (theme == "dark" ? "#8fd0f7" : "#0b57d0") : "transparent", color: !isTimeBased ? "#ffffff" : (theme == "dark" ? "#e8eaed" : "#1f1f1f"), borderColor: !isTimeBased ? (theme == "dark" ? "#8fd0f7" : "#0b57d0") : (theme == "dark" ? "#3a3a3a" : "#d7dde3") }}
+                    onClick={() => { setIsTimeBased(false) }}>Counter based</button>
+                </div>
+              </div>
+
+              <div className="modal-actions">
+                <button className="btn-text" style={{ color: theme == "dark" ? "#8fd0f7" : "#0b57d0" }} onClick={() => { closeAdd() }}>Cancel</button>
+                <button className="btn-filled" style={{ backgroundColor: theme == "dark" ? "#8fd0f7" : "#0b57d0", color: "#ffffff" }} onClick={() => { closeAdd() }}>Add</button>
+              </div>
+            </div>
+          </div>
+        ) : (<div className="hidden"></div>)}
+
         <div className="fab" id="fab"
-          style={{ backgroundColor: theme == "dark" ? "#3a3a3c" : "#dde3ea" }}>
+          style={{ backgroundColor: theme == "dark" ? "#3a3a3c" : "#dde3ea" }}
+          onClick={() => { setShowAdd(true) }}>
           <div className="plus">
             <text>+</text>
           </div>
