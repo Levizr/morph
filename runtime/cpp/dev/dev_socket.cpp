@@ -139,6 +139,18 @@ bool DevSocket::readMessage(std::string& out, int timeoutMs) {
         return false;
     }
 
+    // Drain frames already buffered before polling the socket. One recv()
+    // can carry several NUL-terminated messages (the driver writes build
+    // status + IR + logic status back-to-back on a cached build), and
+    // select() would otherwise block on an empty socket while the IR sits
+    // in m_recvBuf — the runtime then waits forever before showing a window.
+    size_t pos = m_recvBuf.find('\0');
+    if (pos != std::string::npos) {
+        out = m_recvBuf.substr(0, pos);
+        m_recvBuf.erase(0, pos + 1);
+        return true;
+    }
+
     // select() is available on both POSIX and Winsock, so polling stays
     // portable while the socket itself remains non-blocking.
     fd_set rfds;
@@ -166,9 +178,10 @@ bool DevSocket::readMessage(std::string& out, int timeoutMs) {
     if (n > 0) {
         m_recvBuf.append(buf, n);
 
-        // Extract null-terminated messages
-        size_t pos;
-        while ((pos = m_recvBuf.find('\0')) != std::string::npos) {
+        // Extract the first complete null-terminated message; any following
+        // frames stay buffered for the next call (see the pre-check above).
+        pos = m_recvBuf.find('\0');
+        if (pos != std::string::npos) {
             out = m_recvBuf.substr(0, pos);
             m_recvBuf.erase(0, pos + 1);
             return true;
