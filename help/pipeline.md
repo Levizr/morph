@@ -229,7 +229,7 @@ g++ -std=c++23 -O2 app.cpp /path/to/glad.c -o app \
 - Shared unit quad (top-left origin, 0..1 range)
 - Shader programs: quad (rounded rect SDF), text (glyph atlas texture), border (SDF ring)
 - Stencil buffer for border-radius clipping: `GL_INCR` for proper nesting
-- Flush order: fills → text → images (per-texture-ID batches) → borders (on top of everything)
+- Flush order: painter order. Consecutive fills/rings, text, and per-texture images merge into runs; a later draw always covers earlier content
 
 ### Text Rendering
 
@@ -237,13 +237,13 @@ g++ -std=c++23 -O2 app.cpp /path/to/glad.c -o app \
 - Two-pass glyph loading: `FT_LOAD_DEFAULT` for advance metrics, `FT_LOAD_RENDER` for bitmap
 - Space characters get advance without bitmap
 - `_effFontSize()` / `_effFontWeight()` resolve effective font properties for alignment, wrapping, and measurement
-- Per-font-size text batches flushed separately
+- Consecutive text runs at the same size/weight share a batch, whatever their color
 
 ### Image Rendering
 
 - `stb_image`-backed: PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC
 - Texture cache keyed by `src` path
-- Batch-per-texture-ID: `m_imageBatches: unordered_map<GLuint, vector<ImageInstance>>`
+- Consecutive draws sharing a texture merge into one ordered batch (`Batch::images`); an intervening fill or text run starts a new batch
 - `border-radius` applied via stencil clipping; border ring drawn inside stencil scope
 
 ### Style Inheritance

@@ -21,6 +21,13 @@ struct TransformStyle {
     // explicitly set the property.
     bool originSet = false;
     float originX = 0.5f, originY = 0.5f;
+    // Source CSS text. Percentages resolve against the element's own
+    // border-box size, which is not known when a static style is constructed
+    // (and can change on relayout). Layout re-applies this value once the box
+    // is final; cssW/cssH remember the size it was last resolved against so
+    // an unchanged box never clobbers an animation/hover matrix.
+    std::string cssValue;
+    float cssW = 0.0f, cssH = 0.0f;
 };
 
 namespace morph {

@@ -26,6 +26,11 @@ MorphNode* MorphNode::hitTest(float ex, float ey) {
 // receive hits) outside their parent's box. Children are checked first;
 // the node itself is a candidate only for points inside its own box.
 MorphNode* MorphNode::hitTestImpl(float ex, float ey, const float* accInv) {
+#ifdef MORPH_FEATURE_TRANSFORM
+    // Percentage transforms depend on the final box; layout resolves them,
+    // but keep hit testing self-sufficient if it runs before a paint pass.
+    morph::resolveCssTransform(style, w, h);
+#endif
 #ifdef MORPH_FEATURE_POSITION
     // Viewport-locked fixed boxes don't move with ancestor scroll, but the
     // dispatch path added every scrolling ancestor's scroll into the point
@@ -79,6 +84,7 @@ MorphNode* MorphNode::hitTestImpl(float ex, float ey, const float* accInv) {
             float ox = 0.0f, oy = 0.0f;
             if (c->style.transformSet)
             {
+                morph::resolveCssTransform(c->style, c->w, c->h);
                 morph::mat4Inverse(c->style.matrix, invM);
                 ox = c->style.originX * c->w;
                 oy = c->style.originY * c->h;

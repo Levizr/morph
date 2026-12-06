@@ -301,13 +301,25 @@ float MorphNode::contentWidth(Renderer* r) {
     }
 #endif
 
+    // Flex and grid blockify their items: inline-block children are separate
+    // items stacked on the cross axis, not an inline run. Summing them (the
+    // block-container path below) made a shrink-to-fit flex column as wide as
+    // all its buttons together instead of as wide as the widest one.
+    bool itemContainer = false;
+#ifdef MORPH_FEATURE_FLEX
+    if (style.display == CSS::Display::Flex) itemContainer = true;
+#endif
+#ifdef MORPH_FEATURE_GRID
+    if (style.display == CSS::Display::Grid) itemContainer = true;
+#endif
+
     float maxCW = -1.0f;
 #ifdef MORPH_FEATURE_INLINE
     // Inline runs form an anonymous block whose width is their sum, but they
     // must not hide wider block siblings. JSX indentation leaves whitespace
     // text nodes around every block child; returning the whitespace sum here
     // made containers with block children measure a few pixels wide.
-    {
+    if (!itemContainer) {
         float totalInline = 0.0f;
         for (auto* c : children) {
             if (outOfFlow(c)) continue;
@@ -331,6 +343,11 @@ float MorphNode::contentWidth(Renderer* r) {
 #endif
         if (outOfFlow(c)) continue;
         float cw = c->contentWidth(r);
+        if (cw > 0.0f && itemContainer) {
+            UnitEnv cEnv = c->unitEnv(0.0f, r);
+            cw += resolveUnits(c->style.margin[3], cEnv)
+                + resolveUnits(c->style.margin[1], cEnv);
+        }
         if (cw > maxCW) maxCW = cw;
     }
     if (maxCW > -0.5f) {

@@ -111,7 +111,7 @@ runtime/                      # C++ runtime headers
 │   ├── window_manager.h      #   multi-window management
 │   └── event.h               #   event system (MouseDown/Up/Move, Click, Scroll)
 ├── render/                   #   OpenGL batch renderer
-│   └── gl_renderer.h / .cpp  #   VAO/VBO/IBO, stencil ops, border batch
+│   └── gl_renderer.h / .cpp  #   VAO/VBO/IBO, ordered batches, stencil ops
 ├── renderers/                #   Paint backends
 │   ├── renderer.h / .cpp     #   RenderMode dispatch (Flash | Forge)
 │   ├── flash/                #   flash: full-clear direct renderer
@@ -211,11 +211,11 @@ For images, the border ring (`drawBorderRing()`) is drawn inside the stencil sco
 
 ### Image Rendering Pipeline
 
-Images are loaded via `stb_image` and cached in a texture map keyed by `src` path. They are batched by texture ID: `m_imageBatches: unordered_map<GLuint, vector<ImageInstance>>`. This avoids binding the same texture multiple times per frame.
+Images are loaded via `stb_image` and cached in a texture map keyed by `src` path. Consecutive draws sharing a texture merge into one ordered batch (`Batch::images`); an intervening fill or text run starts a new batch, preserving painter order.
 
 ### Border Rendering
 
-Borders are rendered as SDF rings via a dedicated `m_borderBatch` flushed last — on top of fills, text, and images. Each element splits into a fill draw and a border ring draw.
+Borders are rendered as SDF rings in the same ordered quad batch as their fill. Each element queues fill then ring; a later node's background therefore covers the ring exactly as it covers the fill.
 
 ### Margin Auto at Runtime
 

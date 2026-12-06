@@ -55,7 +55,7 @@ The changelog's "How CSS Transitions Work" section (IR fields → `m_transitionD
 
 ## Paint order (`paint_order.cpp`)
 
-Under `MORPH_FEATURE_ZINDEX`, lazy `ensurePaintOrder()` builds CSS 2.1 Appendix-E buckets (negative z / block flow / inline flow / auto / positioned), invalidated on child-list change or runtime z-index change. Hit-testing walks children in reverse paint order, transform-aware. The `zindex-test` fixture (negative/auto/0/5/10 vs a static backdrop) is the visual contract.
+Under `MORPH_FEATURE_ZINDEX`, lazy `ensurePaintOrder()` builds CSS 2.1 Appendix-E buckets (negative z / block flow / inline flow / auto / positioned), invalidated on child-list change or runtime z-index change. Positioned children and flex/grid items participate in z-index ordering; plain in-flow siblings paint in DOM order between the negative and non-negative layers. Hit-testing walks children in reverse paint order, transform-aware. The `zindex-test` fixture (negative/auto/0/5/10 vs a static backdrop) is the visual contract.
 
 ## The style headers (`style/`)
 

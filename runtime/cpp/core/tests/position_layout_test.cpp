@@ -143,6 +143,24 @@ static void testAbsStatic()
     CHECK(near(abs->y, spacer->y + spacer->h + spacer->m_computedMargin[2]), "all-auto abs keeps flow slot");
 }
 
+// An empty absolutely-positioned box with auto width shrinks to its
+// padding/border instead of filling the containing block.
+static void testEmptyAbsShrinksToPadding()
+{
+    LayoutNode holder;
+    LayoutNode* cb = makeBox(400.0f, 300.0f);
+    cb->style.position = CSS::Position::Relative;
+    LayoutNode* abs = makeBox(-1.0f, -1.0f);
+    abs->style.position = CSS::Position::Absolute;
+    abs->style.left.value = 0.0f;
+    abs->style.top.value = 0.0f;
+    for (int i = 0; i < 4; i++) abs->style.padding[i].value = 20.0f;
+    attach(&holder, cb);
+    attach(cb, abs);
+    holder.layout(0.0f, 0.0f, 1000.0f, 0.0f, nullptr);
+    CHECK(near(abs->w, 40.0f), "empty absolute box shrinks to padding");
+}
+
 // Over-constrained keeps width and ignores the far offset (LTR).
 static void testAbsOverConstrained()
 {
@@ -497,6 +515,110 @@ static void testAbsChildDoesNotSizeParent()
 #endif
 }
 
+// Flex/grid blockify their items: a shrink-to-fit flex column measures the
+// widest item, not the sum of all items (which made a fixed popup as wide as
+// its button stack).
+static void testFlexColumnIntrinsicWidth()
+{
+#ifdef MORPH_FEATURE_FLEX
+    LayoutNode holder;
+    LayoutNode* col = makeBox(-1.0f, -1.0f);
+    col->style.display = CSS::Display::Flex;
+    col->style.flexDirection = CSS::FlexDirection::Column;
+    LayoutNode* a = makeBox(80.0f, 20.0f);
+    LayoutNode* b = makeBox(120.0f, 20.0f);
+    a->style.display = CSS::Display::InlineBlock;
+    b->style.display = CSS::Display::InlineBlock;
+    attach(&holder, col);
+    attach(col, a);
+    attach(col, b);
+    CHECK(near(col->contentWidth(nullptr), 120.0f),
+          "flex column intrinsic width is widest item");
+#else
+    (void)makeBox;
+    (void)near;
+#endif
+}
+
+// Percentage transforms have no base until layout fixes the box. The static
+// style composes against 0×0; layout must re-resolve the source CSS against
+// the final border-box size.
+static void testPercentTransformResolvesAfterLayout()
+{
+#ifdef MORPH_FEATURE_TRANSFORM
+    LayoutNode holder;
+    LayoutNode* box = makeBox(100.0f, 40.0f);
+    box->style.position = CSS::Position::Absolute;
+    box->style.left.value = 0.0f;
+    box->style.top.value = 0.0f;
+    CHECK(morph::setCssTransform(box->style, "translate(-50%, -50%)", 0.0f, 0.0f),
+          "percentage transform parses");
+    CHECK(near(box->style.matrix[12], 0.0f) && near(box->style.matrix[13], 0.0f),
+          "percentage transform starts at zero before layout");
+    attach(&holder, box);
+    holder.layout(0.0f, 0.0f, 800.0f, 600.0f, nullptr);
+    CHECK(near(box->style.matrix[12], -50.0f) &&
+              near(box->style.matrix[13], -20.0f),
+          "percentage transform resolves against final box");
+#else
+    (void)makeBox;
+    (void)near;
+#endif
+}
+
+// A positioned descendant of a non-stacking ancestor participates in the
+// nearest stacking context, so a menu nested in a header paints above a later
+// sibling (the transcript) instead of being buried with the header.
+static void testNestedParticipantHoistsToStackingContext()
+{
+#if defined(MORPH_FEATURE_ZINDEX) && defined(MORPH_FEATURE_POSITION)
+    LayoutNode root;
+    LayoutNode* app = makeBox(-1.0f, -1.0f);
+    app->style.position = CSS::Position::Relative;
+    LayoutNode* header = makeBox(-1.0f, 30.0f);
+    LayoutNode* transcript = makeBox(-1.0f, 100.0f);
+    LayoutNode* menu = makeBox(50.0f, 50.0f);
+    menu->style.position = CSS::Position::Absolute;
+    menu->style.zIndexSet = true;
+    menu->style.zIndex = 20;
+    attach(&root, app);
+    attach(app, header);
+    attach(app, transcript);
+    attach(header, menu);
+
+    const auto& order = root.paintOrder();
+    auto appIt = std::find(order.begin(), order.end(), app);
+    auto menuIt = std::find(order.begin(), order.end(), menu);
+    CHECK(appIt != order.end(), "positioned app participates at root");
+    CHECK(menuIt != order.end(), "nested menu hoists to root context");
+    CHECK(appIt != order.end() && menuIt != order.end() && appIt < menuIt,
+          "hoisted menu paints after its non-stacking ancestor");
+
+    const auto& appOrder = app->paintOrder();
+    CHECK(std::find(appOrder.begin(), appOrder.end(), menu) == appOrder.end(),
+          "hoisted menu leaves its DOM parent's paint order");
+
+    // Hit testing follows the same order: the hoisted menu must win over the
+    // header it overlaps.
+    root.layout(0.0f, 0.0f, 800.0f, 600.0f, nullptr);
+    CHECK(root.hitTest(10.0f, 10.0f) == menu,
+          "hoisted menu wins hit test over its ancestor");
+
+    // A clipping ancestor keeps the descendant inside its subtree: hoisting
+    // would let it escape a clip that CSS still applies.
+    header->style.overflowY = CSS::Overflow::Hidden;
+    header->invalidatePaintOrder();
+    app->invalidatePaintOrder();
+    root.invalidatePaintOrder();
+    CHECK(menu->paintParent() == header, "clip boundary blocks hoisting");
+    const auto& clippedApp = app->paintOrder();
+    CHECK(std::find(clippedApp.begin(), clippedApp.end(), header) != clippedApp.end(),
+          "clipped header stays in app order");
+#else
+    (void)makeBox;
+#endif
+}
+
 // A conditional child flips display:none → visible at runtime. That must
 // invalidate the parent's cached paint order, or the parent keeps painting
 // the snapshot taken while the child was hidden and the new subtree never
@@ -525,11 +647,39 @@ static void testRevealedChildReentersPaintOrder()
 #endif
 }
 
+// Grid items are stacking participants too: z-index applies even with
+// position:static, exactly like flex items. Sorting is per-parent, so the
+// negative item moves below its z-auto sibling and the positive one above.
+static void testGridItemsFollowZIndex()
+{
+#ifdef MORPH_FEATURE_ZINDEX
+    LayoutNode parent;
+    parent.style.display = CSS::Display::Grid;
+    LayoutNode* top = makeBox(-1.0f, -1.0f);
+    LayoutNode* middle = makeBox(-1.0f, -1.0f);
+    LayoutNode* neg = makeBox(-1.0f, -1.0f);
+    top->style.zIndexSet = true;
+    top->style.zIndex = 5;
+    neg->style.zIndexSet = true;
+    neg->style.zIndex = -1;
+    attach(&parent, top);
+    attach(&parent, middle);
+    attach(&parent, neg);
+
+    const auto& order = parent.paintOrder();
+    CHECK(order.size() == 3, "all grid items painted");
+    CHECK(order[0] == neg, "negative grid item paints first");
+    CHECK(order[1] == middle, "z-auto grid item keeps DOM order");
+    CHECK(order[2] == top, "positive grid item paints last");
+#endif
+}
+
 int main()
 {
     testWhitespaceCollapse();
     testAbsAnchored();
     testAbsStatic();
+    testEmptyAbsShrinksToPadding();
     testAbsOverConstrained();
     testAbsAutoMargins();
     testPercentInsets();
@@ -546,7 +696,11 @@ int main()
     testBfcContainsChildMargin();
     testInlineVerticalPadding();
     testAbsChildDoesNotSizeParent();
+    testFlexColumnIntrinsicWidth();
+    testPercentTransformResolvesAfterLayout();
+    testNestedParticipantHoistsToStackingContext();
     testRevealedChildReentersPaintOrder();
+    testGridItemsFollowZIndex();
     testLengthLerp();
     std::printf("[position-layout-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

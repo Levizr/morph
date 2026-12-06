@@ -420,6 +420,19 @@ fn resolve_length(comp: LengthComp, own: f32) -> f32 {
     }
 }
 
+/// True when a transform's matrix depends on the element's own box size
+/// (a percentage in `translate`/`translate3d`). Such values must be
+/// re-resolved after layout; everything else composes to a fixed matrix.
+pub fn uses_percentage(ops: &[TransformOp]) -> bool {
+    ops.iter().any(|op| match op {
+        TransformOp::Translate((_, ux), (_, uy))
+        | TransformOp::Translate3d((_, ux), (_, uy), _) => {
+            *ux == LengthUnit::Pct || *uy == LengthUnit::Pct
+        }
+        _ => false,
+    })
+}
+
 /// Compose parsed ops into a single column-major 4x4 matrix.
 ///
 /// `own_w` / `own_h` are the element's border-box size, used to resolve `%`

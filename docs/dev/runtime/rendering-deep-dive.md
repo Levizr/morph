@@ -62,7 +62,7 @@ Supporting cast: `damage.h`/`damage.cpp` (`DamageRect`, `DamageSet` with greedy 
 
 ## The GL backend (`render/`): batches, SDF edges, and atlases
 
-`gl_renderer.h`/`.cpp` turns draw ops into pixels with instanced batching: one unit quad, per-instance VBOs, `flush()` order fixed as quad batch → per-atlas text batches → per-texture image batches → **border batch last** (borders always on top).
+`gl_renderer.h`/`.cpp` turns draw ops into pixels with instanced batching: one unit quad, per-instance VBOs, and an ordered list of contiguous same-kind batches. Consecutive quads/text runs/images merge; a quad after text starts a new batch instead of jumping ahead of it. `flush()` therefore replays the node walk's painter order exactly — a later overlay covers earlier text and borders, just like the browser.
 
 - **Shaders** (`render/shader.h`): GLSL spliced with `#ifdef` macros (per-instance `mat4 aModel`). The quad fragment shader is an exact SDF rounded box with explicit directional derivatives (`dFdx`/`dFdy`) for a true 1px anti-aliased edge, nested fill+border blending, stencil mode. Text (R8 + RGBA atlas), image, and helpers round it out.
 - **Clips**: scissor with flush-on-both-edges for the simple case; **rounded clips via stencil `GL_INCR` nesting** for intersecting masks.
@@ -85,7 +85,7 @@ Nearly everything above is wrapped in `MORPH_FEATURE_*` defines (ANIMATION, POSI
 | Change what's compositor-safe | `render_frame.h` (`CompositorAnimProperty`) + `compositor.cpp` interpolation — and prove the property never affects layout |
 | Fix a flash bug | `renderers/flash/flash.cpp` + `window.cpp` `renderNode` — small surface, read it all |
 | Fix forge damage/scroll ghosts | `renderers/forge/forge.cpp` + `damage.*` — check `g_prevRects` pruning and old+new rect union first |
-| Change batching/shaders | `render/gl_renderer.*`, `render/shader.h` — flush order matters, borders last |
+| Change batching/shaders | `render/gl_renderer.*`, `render/shader.h` — never reorder draws across kinds; `flush()` must preserve painter order |
 | Change font behavior | Atlas + shaping in `gl_renderer.cpp` — test emoji, bold, and CJK, not just ASCII |
 | Add a render feature | New `MORPH_FEATURE_*` + `feature_set.rs` detection + CMake wiring |
 

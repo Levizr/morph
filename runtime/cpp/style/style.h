@@ -117,6 +117,8 @@ inline bool setCssTransform(MorphStyle& s, const std::string& value,
     if (low == "none" || low == "inherit" || low == "initial" ||
         low == "revert" || low == "revert-layer" || low == "unset") {
         s.transformSet = false;
+        s.cssValue.clear();
+        s.cssW = s.cssH = 0.0f;
         return true;
     }
     // Rewind so the function-list loop below parses the first function
@@ -159,12 +161,26 @@ inline bool setCssTransform(MorphStyle& s, const std::string& value,
     }
     mat4Copy(s.matrix, acc);
     s.transformSet = true;
+    s.cssValue = value;
+    s.cssW = own_w;
+    s.cssH = own_h;
     return true;
+}
+
+// Re-resolve a CSS-sourced transform after layout has fixed the element's
+// border-box size. Percentages (`translate(-50%, -50%)`) depend on it.
+// Returns true when the matrix changed.
+inline bool resolveCssTransform(MorphStyle& s, float own_w, float own_h) {
+    if (s.cssValue.empty()) return false;
+    if (s.cssW == own_w && s.cssH == own_h) return false;
+    return setCssTransform(s, s.cssValue, own_w, own_h);
 }
 
 // Reset a style's transform to `none`.
 inline void resetCssTransform(MorphStyle& s) {
     s.transformSet = false;
+    s.cssValue.clear();
+    s.cssW = s.cssH = 0.0f;
 }
 
 // Apply a CSS `transform-origin` value to a style.  Lengths and percentages

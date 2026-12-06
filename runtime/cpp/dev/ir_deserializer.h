@@ -458,6 +458,12 @@ static void applyStyle(MorphStyle& s, const JsonValue& styleVal) {
             s.transformSet = true;
         }
     }
+    // Percentage transforms keep their source text so layout can resolve
+    // them against the final border box.
+    if (styleVal.has("transform_raw") && !styleVal["transform_raw"].isNull()) {
+        s.cssValue = styleVal["transform_raw"].asString();
+        s.cssW = s.cssH = 0.0f;
+    }
     // transform-origin as fractions of the border box (default center).
     if (!styleVal["transform_origin"].isNull()) {
         const JsonValue& o = styleVal["transform_origin"];

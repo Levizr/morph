@@ -7855,6 +7855,12 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
                     if !ops.is_empty() {
                         style.transform_matrix =
                             Some(transforms::compose_transform(&ops, 0.0, 0.0));
+                        // Percentages have no valid base at build time; keep
+                        // the source so layout can resolve them against the
+                        // element's final border box.
+                        if transforms::uses_percentage(&ops) {
+                            style.transform_raw = Some(val.trim().to_string());
+                        }
                     }
                     Some("transform")
                 }

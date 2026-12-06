@@ -173,6 +173,11 @@ pub struct IRStyle {
     // ── Transform (feature: transform) ───────────────────────────────
     pub transform_ops: Option<Vec<crate::transforms::TransformOp>>,
     pub transform_matrix: Option<[f32; 16]>,
+    // Raw CSS kept only when the value contains percentages: those resolve
+    // against the element's final border-box size, so the runtime must
+    // re-apply the source text after layout.
+    #[serde(default)]
+    pub transform_raw: Option<String>,
     pub transform_origin: Option<((f32, bool), (f32, bool))>,
     pub transform_origin_resolved: Option<(f32, f32)>,
     // ── Grid (feature: grid) ─────────────────────────────────────────
@@ -311,6 +316,7 @@ impl IRStyle {
             && self.top.is_none()
             && self.bottom.is_none()
             && self.transform_matrix.is_none()
+            && self.transform_raw.is_none()
             && self.transform_origin.is_none()
     }
 }

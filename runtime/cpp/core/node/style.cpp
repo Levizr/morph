@@ -251,6 +251,11 @@ static void applyStyleDelta(MorphStyle& target, const MorphStyle& delta) {
     if (delta.transformSet) {
         memcpy(target.matrix, delta.matrix, sizeof(float) * 16);
         target.transformSet = true;
+        // Carry the source CSS so the caller can re-resolve percentages
+        // against the node's real border box.
+        target.cssValue = delta.cssValue;
+        target.cssW = delta.cssW;
+        target.cssH = delta.cssH;
     }
     if (delta.originSet) {
         target.originX = delta.originX;
@@ -260,11 +265,13 @@ static void applyStyleDelta(MorphStyle& target, const MorphStyle& delta) {
 #endif
 }
 
-#ifdef MORPH_FEATURE_ZINDEX
-// A node's z-index only affects ordering among its parent's children, so a
-// runtime change must invalidate the parent's cached paint order.
-static void invalidatePaintOrderOnZ(MorphNode* n) {
-    if (n && n->parent) n->parent->invalidatePaintOrder();
+#ifdef MORPH_FEATURE_TRANSFORM
+// A state delta may carry a percentage transform. Its matrix was composed
+// against a zero box (state styles are build-time deltas), so re-resolve it
+// against the node's current size after the delta lands.
+static void resolveDeltaTransform(MorphNode* node, MorphStyle& target) {
+    if (!target.cssValue.empty())
+        morph::resolveCssTransform(target, node->w, node->h);
 }
 #endif
 
@@ -480,6 +487,15 @@ static void buildReleaseStyle(MorphStyle& target, const MorphStyle& current,
     if (memcmp(pressStyle.matrix, preState.matrix, sizeof(float) * 16) != 0
         && memcmp(current.matrix, pressStyle.matrix, sizeof(float) * 16) == 0)
         memcpy(target.matrix, preState.matrix, sizeof(float) * 16);
+    // The source CSS drives post-layout percentage resolution. A released
+    // state must restore it too, or a later resize would re-apply the hover
+    // transform.
+    if (pressStyle.cssValue != preState.cssValue
+        && current.cssValue == pressStyle.cssValue) {
+        target.cssValue = preState.cssValue;
+        target.cssW = preState.cssW;
+        target.cssH = preState.cssH;
+    }
     SCALAR_REVERT(originSet);
     if (pressStyle.originSet && !preState.originSet
         && current.originSet == pressStyle.originSet) {
@@ -519,9 +535,15 @@ void MorphNode::applyResponsiveStyles(float viewportWidth) {
             // the newly selected breakpoint base.
             if (m_hoverState && hoverStyle) {
                 applyStyleDelta(style, *hoverStyle);
+#ifdef MORPH_FEATURE_TRANSFORM
+                resolveDeltaTransform(this, style);
+#endif
             }
             if (m_activeState && activeStyle) {
                 applyStyleDelta(style, *activeStyle);
+#ifdef MORPH_FEATURE_TRANSFORM
+                resolveDeltaTransform(this, style);
+#endif
             }
             markDirty(LayoutDirty);
             markDirty(PaintDirty);
@@ -570,6 +592,9 @@ static void _retargetState(MorphNode* node, bool hover, bool on) {
 #endif
     if (on) {
         applyStyleDelta(target, *delta);
+#ifdef MORPH_FEATURE_TRANSFORM
+        resolveDeltaTransform(node, target);
+#endif
         // Snapshot the pre-state at press — must capture the BASE animation
         // list (node->style is untouched so far) before the swap below.
         if (hover) {
@@ -645,6 +670,7 @@ static void _retargetState(MorphNode* node, bool hover, bool on) {
     }
 #endif
 #endif
+    node->invalidatePaintOrder();
     node->markDirty(PaintDirty);
     if (hasLayoutDiff(layoutBefore, node->style))
         node->markDirty(LayoutDirty);
@@ -674,17 +700,27 @@ static void _applyOneAncestorRule(MorphNode* child, const AncestorHoverRule& rul
         if (child->m_transitionDuration > 0.0f && t->active) {
             t->targetStyle = child->style;
             applyStyleDelta(t->targetStyle, rule.style);
+#ifdef MORPH_FEATURE_TRANSFORM
+            resolveDeltaTransform(child, t->targetStyle);
+#endif
             t->applying = true;
             t->elapsed = 0.0f;
         } else if (child->m_transitionDuration > 0.0f) {
             t->targetStyle = child->style;
             applyStyleDelta(t->targetStyle, rule.style);
+#ifdef MORPH_FEATURE_TRANSFORM
+            resolveDeltaTransform(child, t->targetStyle);
+#endif
             t->applying = true;
             t->elapsed = 0.0f;
             t->active = true;
         } else {
             applyStyleDelta(child->style, rule.style);
+#ifdef MORPH_FEATURE_TRANSFORM
+            resolveDeltaTransform(child, child->style);
+#endif
         }
+        child->invalidatePaintOrder();
         child->markDirty(PaintDirty);
         if (hasLayoutDiff(layoutBefore, child->style))
             child->markDirty(LayoutDirty);
@@ -704,6 +740,7 @@ static void _applyOneAncestorRule(MorphNode* child, const AncestorHoverRule& rul
         } else {
             child->style = t->revertStyle;
         }
+        child->invalidatePaintOrder();
         child->markDirty(PaintDirty);
         if (hasLayoutDiff(layoutBefore, child->style))
             child->markDirty(LayoutDirty);

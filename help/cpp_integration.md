@@ -48,7 +48,7 @@ public:
 
 ## Renderer Notes
 
-- The SDF shader clamps `border-radius` to `[0.001, 100.0]`; borders render as SDF rings on a batch flushed on top of everything
+- The SDF shader clamps `border-radius` to `[0.001, 100.0]`; borders render as SDF rings in painter-ordered batches, so later content can cover them
 - Border-radius clipping is stencil-based (`GL_INCR` so nested clips intersect correctly)
 - Newer nodes implement `recordDisplayList()` (draw-op recording) rather than immediate `draw()`; display lists are cached and replayed each frame (see `MORPH_FEATURE_DIRTY_RENDERING`)
 - Production picks Flash or Forge at compile time; dev builds both and hot-switches via DevTools (`MORPH_FEATURE_DEV_RENDERER_SWITCH`)

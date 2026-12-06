@@ -118,7 +118,7 @@ impl FeatureSet {
         {
             self.features.insert("border".into());
         }
-        if s.transform_ops.is_some() || s.transform_origin.is_some() {
+        if s.transform_ops.is_some() || s.transform_raw.is_some() || s.transform_origin.is_some() {
             self.features.insert("transform".into());
         }
         if s.bg_gradient.is_some() {

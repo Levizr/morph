@@ -63,7 +63,7 @@ runtime/
 │   ├── window_manager.h         ─ Multi-window management
 │   └── event.h                  ─ Event system (MouseDown/Up/Move, Click, Scroll)
 ├── render/
-│   └── gl_renderer.h / .cpp     ─ OpenGL 3.3 batch renderer (VAO/VBO/IBO, stencil, border batch)
+│   └── gl_renderer.h / .cpp     ─ OpenGL 3.3 batch renderer (VAO/VBO/IBO, stencil, ordered batches)
 ├── renderers/
 │   ├── renderer.h / .cpp        ─ RenderMode dispatch (Flash | Forge), activeRenderMode()
 │   ├── flash/                   ─ flash renderer (full-clear direct path)
@@ -140,10 +140,10 @@ The dev binary (`morph_devrt`) is a CMake project auto-built on missing binary o
 
 ### Flush Order
 
-1. `m_batch` (quad fills — background colors, rounded rects)
-2. Text (glyph atlas quads)
-3. `m_imageBatches` (per-texture-ID batched images)
-4. `m_borderBatch` (border rings drawn on top of everything)
+Draws accumulate into contiguous same-kind batches in the order the node walk
+emits them. `flush()` replays that order unchanged: consecutive quads (fills,
+rings), text runs, and per-texture images merge, but a later background always
+rasterizes over earlier text or borders. Nothing is hoisted by kind.
 
 ### Border-radius Clipping
 

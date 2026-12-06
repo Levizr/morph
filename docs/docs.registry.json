@@ -1187,6 +1187,139 @@
         "publishedAt": "2026-09-16",
         "priority": "0.9",
         "changefreq": "monthly"
+      },
+      {
+        "title": "morphStorage FAQ",
+        "sidebarTitle": "morphStorage FAQ",
+        "slug": "api/faq/morph-storage",
+        "file": "api/faq/morphStorage",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Frequently asked questions about morphStorage: localStorage difference, string coercion, size limits, persistence, window sharing, secrets, corruption, and comparisons with morphState/morphShared.",
+        "keywords": [
+          "morphStorage faq",
+          "morphStorage vs localStorage",
+          "morph storage limit",
+          "morph storage persistence"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
+        "priority": "0.9",
+        "changefreq": "monthly"
+      },
+      {
+        "title": "morphClipboard FAQ",
+        "sidebarTitle": "morphClipboard FAQ",
+        "slug": "api/faq/morph-clipboard",
+        "file": "api/faq/morphClipboard",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Frequently asked questions about morphClipboard: synchronous access, missing-window fallback, copy/paste patterns, rich-content limits, and untrusted clipboard text.",
+        "keywords": [
+          "morphClipboard faq",
+          "morph clipboard",
+          "morph copy paste"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
+        "priority": "0.9",
+        "changefreq": "monthly"
+      },
+      {
+        "title": "morphDialog FAQ",
+        "sidebarTitle": "morphDialog FAQ",
+        "slug": "api/faq/morph-dialog",
+        "file": "api/faq/morphDialog",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Frequently asked questions about morphDialog: Linux backend today, macOS/Windows support coming, synchronous behavior, cancellation, options, and fallback semantics.",
+        "keywords": [
+          "morphDialog faq",
+          "morph dialog linux",
+          "morph native dialogs",
+          "morph dialog macos windows"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
+        "priority": "0.9",
+        "changefreq": "monthly"
+      },
+      {
+        "title": "requestAnimationFrame FAQ",
+        "sidebarTitle": "requestAnimationFrame FAQ",
+        "slug": "api/faq/request-animation-frame",
+        "file": "api/faq/requestAnimationFrame",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Frequently asked questions about requestAnimationFrame: frame timing, timestamp, async/callback limits, cancellation handles, and default rendering order.",
+        "keywords": [
+          "requestAnimationFrame faq",
+          "morph animation frame",
+          "morph raf"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
+        "priority": "0.9",
+        "changefreq": "monthly"
+      },
+      {
+        "title": "JavaScript Global Helpers FAQ",
+        "sidebarTitle": "JavaScript Global Helpers FAQ",
+        "slug": "api/faq/javascript-globals",
+        "file": "api/faq/javascriptGlobals",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Frequently asked questions about Morph's JavaScript global helpers: isNaN coercion, URI errors, base64, structuredClone limits, queueMicrotask, and crypto.randomUUID.",
+        "keywords": [
+          "morph javascript globals faq",
+          "morph isNaN",
+          "morph structuredClone",
+          "morph queueMicrotask"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
+        "priority": "0.9",
+        "changefreq": "monthly"
+      },
+      {
+        "title": "Windows FAQ",
+        "sidebarTitle": "Windows FAQ",
+        "slug": "api/faq/windows",
+        "file": "api/faq/windows",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Frequently asked questions about Window/useWindow: file-based routes vs router libraries, handle lifecycle, closed handles, navigation, ownership/modals, external links, and supported members.",
+        "keywords": [
+          "morph windows faq",
+          "morph useWindow",
+          "morph new Window",
+          "morph window modal",
+          "morph file based routing",
+          "morph routes vs react router"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
+        "priority": "0.9",
+        "changefreq": "monthly"
+      },
+      {
+        "title": "DOM Events FAQ",
+        "sidebarTitle": "Events FAQ",
+        "slug": "api/faq/events",
+        "file": "api/faq/events",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Frequently asked questions about DOM events in Morph: event fields, input/change behavior, pointer parity, click semantics, and absent bubbling.",
+        "keywords": [
+          "morph events faq",
+          "morph onClick",
+          "morph onInput",
+          "morph onClick event"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
+        "priority": "0.9",
+        "changefreq": "monthly"
       }
     ]
   },
@@ -1320,6 +1453,28 @@
         ],
         "lastUpdated": "2026-09-29",
         "publishedAt": "2026-09-21",
+        "priority": 0.8,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "Security Model and Current Caveats",
+        "sidebarTitle": "Security",
+        "slug": "guides/security",
+        "file": "guides/security",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Morph security model: current native-runtime caveats (URL opening, fetch, storage, dialogs, supply chain) and planned hardening including future sandboxing.",
+        "keywords": [
+          "morph security",
+          "morph sandbox",
+          "morph security model",
+          "morph fetch security",
+          "morph storage security",
+          "morph url open security",
+          "morph caveats"
+        ],
+        "lastUpdated": "2026-12-06",
+        "publishedAt": "2026-12-06",
         "priority": 0.8,
         "changefreq": "monthly"
       }

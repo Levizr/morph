@@ -106,8 +106,6 @@ public:
 #endif
     };
 
-    std::vector<Instance> m_borderBatch;
-
 #ifdef MORPH_FEATURE_TEXT
     struct TextInstance
     {
@@ -189,6 +187,33 @@ public:
     };
 #endif
 
+    // One contiguous run of same-kind draws. The batch list is kept in
+    // painter order: a quad drawn after text must not be reordered ahead of
+    // it (or the text would cover a later overlay). Only consecutive draws
+    // of the same kind/key merge, so instance order inside a run is the
+    // caller's order.
+    struct Batch
+    {
+        enum class Kind
+        {
+            Quad,
+            Text,
+            Image,
+        };
+
+        Kind kind = Kind::Quad;
+        std::vector<Instance> quads;
+#ifdef MORPH_FEATURE_TEXT
+        int textSize = 0;
+        CSS::FontWeight textWeight = CSS::FontWeight::Normal;
+        std::vector<TextInstance> text;
+#endif
+#ifdef MORPH_FEATURE_IMAGE
+        GLuint texture = 0;
+        std::vector<ImageInstance> images;
+#endif
+    };
+
 private:
     // Quad batch
     GLuint m_vao = 0, m_vbo = 0, m_ibo = 0, m_instVBO = 0;
@@ -208,8 +233,48 @@ private:
     // would keep clipping everything drawn after the inner clip ends.
     std::vector<std::array<float, 4>> m_scissorStack;
     bool m_ready = false;
-    std::vector<Instance> m_batch;
+    std::vector<Batch> m_batches;
     float m_proj[16] = {};
+
+    Batch &quadBatch()
+    {
+        if (m_batches.empty() || m_batches.back().kind != Batch::Kind::Quad)
+        {
+            m_batches.emplace_back();
+            m_batches.back().kind = Batch::Kind::Quad;
+        }
+        return m_batches.back();
+    }
+
+#ifdef MORPH_FEATURE_TEXT
+    Batch &textBatch(int size, CSS::FontWeight weight)
+    {
+        if (m_batches.empty() || m_batches.back().kind != Batch::Kind::Text ||
+            m_batches.back().textSize != size ||
+            m_batches.back().textWeight != weight)
+        {
+            m_batches.emplace_back();
+            m_batches.back().kind = Batch::Kind::Text;
+            m_batches.back().textSize = size;
+            m_batches.back().textWeight = weight;
+        }
+        return m_batches.back();
+    }
+#endif
+
+#ifdef MORPH_FEATURE_IMAGE
+    Batch &imageBatch(GLuint texture)
+    {
+        if (m_batches.empty() || m_batches.back().kind != Batch::Kind::Image ||
+            m_batches.back().texture != texture)
+        {
+            m_batches.emplace_back();
+            m_batches.back().kind = Batch::Kind::Image;
+            m_batches.back().texture = texture;
+        }
+        return m_batches.back();
+    }
+#endif
 
 #ifdef MORPH_FEATURE_TRANSFORM
     // Model-path transform stack (see Renderer::pushTransform).
@@ -260,7 +325,6 @@ private:
                  ^ static_cast<size_t>(static_cast<uint8_t>(k.weight));
         }
     };
-    std::unordered_map<AtlasKey, std::vector<TextInstance>, AtlasKeyHash> m_textBatches;
     FT_Library m_ft = nullptr;
     std::unordered_map<AtlasKey, FontAtlas, AtlasKeyHash> m_atlases;
 
@@ -280,7 +344,6 @@ private:
     GLuint m_imageVAO = 0, m_imageVBO = 0, m_imageIBO = 0, m_imageInstVBO = 0;
     GLuint m_imageShader = 0;
     GLint m_imageUProj = -1, m_imageUTexture = -1, m_imageUStencil = -1;
-    std::unordered_map<GLuint, std::vector<ImageInstance>> m_imageBatches;
     std::unordered_map<std::string, std::pair<GLuint, int>> m_textureCache; // src -> (texId, refCount)
     void createImageBuffers();
 #endif
@@ -408,12 +471,13 @@ public:
 
     void drawRect(float x, float y, float w, float h, float color[4]) override
     {
-        m_batch.push_back({x + m_scrollX, y + m_scrollY, w, h,
-                           color[0], color[1], color[2], color[3],
-                           {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                           0.0f});
+        auto &batch = quadBatch();
+        batch.quads.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                               color[0], color[1], color[2], color[3],
+                               {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                               0.0f});
 #ifdef MORPH_FEATURE_TRANSFORM
-        applyModel(m_batch.back());
+        applyModel(batch.quads.back());
 #endif
     }
 
@@ -423,12 +487,13 @@ public:
     void drawRoundedRect(float x, float y, float w, float h,
                           const float radii[4], float color[4]) override
     {
-        m_batch.push_back({x + m_scrollX, y + m_scrollY, w, h,
-                           color[0], color[1], color[2], color[3],
-                           {radii[0], radii[1], radii[2], radii[3]}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                           0.0f});
+        auto &batch = quadBatch();
+        batch.quads.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                               color[0], color[1], color[2], color[3],
+                               {radii[0], radii[1], radii[2], radii[3]}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                               0.0f});
 #ifdef MORPH_FEATURE_TRANSFORM
-        applyModel(m_batch.back());
+        applyModel(batch.quads.back());
 #endif
     }
 
@@ -436,21 +501,23 @@ public:
                           float color[4], float borderWidth,
                           float borderColor[4]) override
     {
-        // Fill
-        m_batch.push_back({x + m_scrollX, y + m_scrollY, w, h,
-                           color[0], color[1], color[2], color[3],
-                           {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                           0.0f});
-        // Border ring
-        m_borderBatch.push_back({x + m_scrollX, y + m_scrollY, w, h,
-                                 0.0f, 0.0f, 0.0f, 0.0f,
-                                 {0.0f, 0.0f, 0.0f, 0.0f}, borderWidth,
-                                 borderColor[0], borderColor[1],
-                                 borderColor[2], borderColor[3],
-                                 1.0f, 0.0f, -1.0f, -1.0f});
+        auto &batch = quadBatch();
+        // Fill then ring in the same ordered run: the shader's borderOnly
+        // instance paints over its own fill without jumping ahead of later
+        // text or overlays.
+        batch.quads.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                               color[0], color[1], color[2], color[3],
+                               {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                               0.0f});
+        batch.quads.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                               0.0f, 0.0f, 0.0f, 0.0f,
+                               {0.0f, 0.0f, 0.0f, 0.0f}, borderWidth,
+                               borderColor[0], borderColor[1],
+                               borderColor[2], borderColor[3],
+                               1.0f, 0.0f, -1.0f, -1.0f});
 #ifdef MORPH_FEATURE_TRANSFORM
-        applyModel(m_batch.back());
-        applyModel(m_borderBatch.back());
+        applyModel(batch.quads[batch.quads.size() - 2]);
+        applyModel(batch.quads.back());
 #endif
     }
 
@@ -459,21 +526,21 @@ public:
                                  float borderWidth,
                                  float borderColor[4]) override
     {
-        // Fill
-        m_batch.push_back({x + m_scrollX, y + m_scrollY, w, h,
-                           color[0], color[1], color[2], color[3],
-                           {radii[0], radii[1], radii[2], radii[3]}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                           0.0f});
-        // Border ring
-        m_borderBatch.push_back({x + m_scrollX, y + m_scrollY, w, h,
-                                 0.0f, 0.0f, 0.0f, 0.0f,
-                                 {radii[0], radii[1], radii[2], radii[3]}, borderWidth,
-                                 borderColor[0], borderColor[1],
-                                 borderColor[2], borderColor[3],
-                                 1.0f, 0.0f, -1.0f, -1.0f});
+        auto &batch = quadBatch();
+        // Fill then ring in the same ordered run (see drawBorderedRect).
+        batch.quads.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                               color[0], color[1], color[2], color[3],
+                               {radii[0], radii[1], radii[2], radii[3]}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                               0.0f});
+        batch.quads.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                               0.0f, 0.0f, 0.0f, 0.0f,
+                               {radii[0], radii[1], radii[2], radii[3]}, borderWidth,
+                               borderColor[0], borderColor[1],
+                               borderColor[2], borderColor[3],
+                               1.0f, 0.0f, -1.0f, -1.0f});
 #ifdef MORPH_FEATURE_TRANSFORM
-        applyModel(m_batch.back());
-        applyModel(m_borderBatch.back());
+        applyModel(batch.quads[batch.quads.size() - 2]);
+        applyModel(batch.quads.back());
 #endif
     }
 
@@ -484,14 +551,15 @@ public:
     {
         float adjS = (adjStart < 0.0f) ? borderWidth : adjStart;
         float adjE = (adjEnd < 0.0f) ? borderWidth : adjEnd;
-        m_borderBatch.push_back({x + m_scrollX, y + m_scrollY, w, h,
-                                 0.0f, 0.0f, 0.0f, 0.0f,
-                                 {radii[0], radii[1], radii[2], radii[3]}, borderWidth,
-                                 borderColor[0], borderColor[1],
-                                 borderColor[2], borderColor[3],
-                                 1.0f, mode, adjS, adjE});
+        auto &batch = quadBatch();
+        batch.quads.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                               0.0f, 0.0f, 0.0f, 0.0f,
+                               {radii[0], radii[1], radii[2], radii[3]}, borderWidth,
+                               borderColor[0], borderColor[1],
+                               borderColor[2], borderColor[3],
+                               1.0f, mode, adjS, adjE});
 #ifdef MORPH_FEATURE_TRANSFORM
-        applyModel(m_borderBatch.back());
+        applyModel(batch.quads.back());
 #endif
     }
 
@@ -524,14 +592,15 @@ public:
                      const float tint[4] = nullptr) override
     {
 #ifdef MORPH_FEATURE_IMAGE
-        m_imageBatches[tex].push_back({x + m_scrollX, y + m_scrollY, w, h,
-                                       0.0f, 0.0f, 1.0f, 1.0f,
-                                       tint ? tint[0] : 1.0f,
-                                       tint ? tint[1] : 1.0f,
-                                       tint ? tint[2] : 1.0f,
-                                       tint ? tint[3] : 1.0f});
+        auto &batch = imageBatch(tex);
+        batch.images.push_back({x + m_scrollX, y + m_scrollY, w, h,
+                                0.0f, 0.0f, 1.0f, 1.0f,
+                                tint ? tint[0] : 1.0f,
+                                tint ? tint[1] : 1.0f,
+                                tint ? tint[2] : 1.0f,
+                                tint ? tint[3] : 1.0f});
 #ifdef MORPH_FEATURE_TRANSFORM
-        applyModel(m_imageBatches[tex].back());
+        applyModel(batch.images.back());
 #endif
 #else
         (void)tex;

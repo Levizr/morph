@@ -373,6 +373,10 @@ impl IRSerializer {
             s.transform_matrix.map_or(Value::Null, |m| floats(&m)),
         );
         out.insert(
+            "transform_raw".to_string(),
+            s.transform_raw.clone().map_or(Value::Null, Value::String),
+        );
+        out.insert(
             "transform_origin".to_string(),
             s.transform_origin_resolved
                 .map_or(Value::Null, |(x, y)| Value::Array(vec![num(x), num(y)])),

@@ -689,7 +689,7 @@ void GLRenderer::drawText(const std::string &text, float x, float y,
     else if (align == TextAlign::Right)
         penX -= totalW;
 
-    auto &batch = m_textBatches[AtlasKey{fs, fontWeight}];
+    auto &batch = textBatch(fs, fontWeight).text;
 
     for (size_t si = 0; si < shaped.size(); si++)
     {
@@ -1118,40 +1118,46 @@ void GLRenderer::flush(const float proj[16])
         glStencilFunc(GL_EQUAL, m_stencilClipDepth | 0x80, 0xFF);
     }
 
-    if (!m_batch.empty())
+    // Emit in recorded order. Batches group only *consecutive* same-kind
+    // draws, so a quad queued after text still rasterizes after it — the
+    // painter's order of the node walk survives batching.
+    for (auto &batch : m_batches)
     {
-        glUseProgram(m_shader);
-        glUniformMatrix4fv(m_uProj, 1, GL_FALSE, proj);
-        glUniform1i(m_uStencilMode, 0);
-        glBindVertexArray(m_vao);
-
-        glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
-        glBufferData(GL_ARRAY_BUFFER, m_batch.size() * sizeof(Instance),
-                     m_batch.data(), GL_DYNAMIC_DRAW);
-
-        glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
-                                (void *)0, (GLsizei)m_batch.size());
-        m_batch.clear();
-    }
-
-#ifdef MORPH_FEATURE_TEXT
-    if (!m_textBatches.empty())
-    {
-        glUseProgram(m_textShader);
-        glUniformMatrix4fv(m_textUProj, 1, GL_FALSE, proj);
-        glUniform1i(m_textUAtlas, 0);
-        glUniform1i(m_textUColorAtlas, 1);
-        glBindVertexArray(m_textVAO);
-
-        for (auto &[key, batch] : m_textBatches)
+        switch (batch.kind)
         {
-            if (batch.empty())
-                continue;
+        case Batch::Kind::Quad:
+        {
+            if (batch.quads.empty())
+                break;
+            glUseProgram(m_shader);
+            glUniformMatrix4fv(m_uProj, 1, GL_FALSE, proj);
+            glUniform1i(m_uStencilMode, 0);
+            glBindVertexArray(m_vao);
 
-            // Find the atlas for this key (regular)
+            glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
+            glBufferData(GL_ARRAY_BUFFER, batch.quads.size() * sizeof(Instance),
+                         batch.quads.data(), GL_DYNAMIC_DRAW);
+
+            glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
+                                    (void *)0, (GLsizei)batch.quads.size());
+            break;
+        }
+#ifdef MORPH_FEATURE_TEXT
+        case Batch::Kind::Text:
+        {
+            if (batch.text.empty())
+                break;
+
+            AtlasKey key{batch.textSize, batch.textWeight};
             auto it = m_atlases.find(key);
             if (it == m_atlases.end())
-                continue;
+                break;
+
+            glUseProgram(m_textShader);
+            glUniformMatrix4fv(m_textUProj, 1, GL_FALSE, proj);
+            glUniform1i(m_textUAtlas, 0);
+            glUniform1i(m_textUColorAtlas, 1);
+            glBindVertexArray(m_textVAO);
 
             // Bind R8 atlas to unit 0
             glActiveTexture(GL_TEXTURE0);
@@ -1170,60 +1176,43 @@ void GLRenderer::flush(const float proj[16])
             glBindTexture(GL_TEXTURE_2D, colorTex);
 
             glBindBuffer(GL_ARRAY_BUFFER, m_textInstVBO);
-            glBufferData(GL_ARRAY_BUFFER, batch.size() * sizeof(TextInstance),
-                         batch.data(), GL_DYNAMIC_DRAW);
+            glBufferData(GL_ARRAY_BUFFER, batch.text.size() * sizeof(TextInstance),
+                         batch.text.data(), GL_DYNAMIC_DRAW);
 
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
-                                    (void *)0, (GLsizei)batch.size());
+                                    (void *)0, (GLsizei)batch.text.size());
+            break;
         }
-        m_textBatches.clear();
-    }
 #endif
-
 #ifdef MORPH_FEATURE_IMAGE
-    if (!m_imageBatches.empty())
-    {
-        glUseProgram(m_imageShader);
-        glUniformMatrix4fv(m_imageUProj, 1, GL_FALSE, proj);
-        glUniform1i(m_imageUTexture, 0);
-        glUniform1i(m_imageUStencil, 0);
-        glBindVertexArray(m_imageVAO);
-
-        for (auto &[texId, batch] : m_imageBatches)
+        case Batch::Kind::Image:
         {
-            if (batch.empty() || !texId)
-                continue;
+            if (batch.images.empty() || !batch.texture)
+                break;
+
+            glUseProgram(m_imageShader);
+            glUniformMatrix4fv(m_imageUProj, 1, GL_FALSE, proj);
+            glUniform1i(m_imageUTexture, 0);
+            glUniform1i(m_imageUStencil, 0);
+            glBindVertexArray(m_imageVAO);
 
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, texId);
+            glBindTexture(GL_TEXTURE_2D, batch.texture);
 
             glBindBuffer(GL_ARRAY_BUFFER, m_imageInstVBO);
-            glBufferData(GL_ARRAY_BUFFER, batch.size() * sizeof(ImageInstance),
-                         batch.data(), GL_DYNAMIC_DRAW);
+            glBufferData(GL_ARRAY_BUFFER, batch.images.size() * sizeof(ImageInstance),
+                         batch.images.data(), GL_DYNAMIC_DRAW);
 
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
-                                    (void *)0, (GLsizei)batch.size());
+                                    (void *)0, (GLsizei)batch.images.size());
+            break;
         }
-        m_imageBatches.clear();
-    }
 #endif
-
-    // Border ring batch — drawn last so it's on top of everything
-    if (!m_borderBatch.empty())
-    {
-        glUseProgram(m_shader);
-        glUniformMatrix4fv(m_uProj, 1, GL_FALSE, proj);
-        glUniform1i(m_uStencilMode, 0);
-        glBindVertexArray(m_vao);
-
-        glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
-        glBufferData(GL_ARRAY_BUFFER, m_borderBatch.size() * sizeof(Instance),
-                     m_borderBatch.data(), GL_DYNAMIC_DRAW);
-
-        glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
-                                (void *)0, (GLsizei)m_borderBatch.size());
-        m_borderBatch.clear();
+        default:
+            break;
+        }
     }
+    m_batches.clear();
 
     glBindVertexArray(0);
 

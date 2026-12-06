@@ -1,0 +1,12 @@
+{
+  "name": "dialog-test",
+  "entry": "src/App.mx",
+  "window": {
+    "width": 520,
+    "height": 520,
+    "title": "Morph Dialog Test"
+  },
+  "dependencies": {},
+  "cpp_sources": [],
+  "renderer": "flash"
+}

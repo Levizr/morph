@@ -281,7 +281,22 @@ public:
     std::vector<MorphNode*> m_paintOrder;
     bool m_paintOrderValid = false;
     void ensurePaintOrder();
-    void invalidatePaintOrder() { m_paintOrderValid = false; }
+    // A node can participate in an ancestor's stacking context, so clearing
+    // a cache must walk all the way up: a hoisted popup changes both its DOM
+    // parent's and the stacking-context ancestor's cached order.
+    void invalidatePaintOrder() {
+        for (MorphNode* n = this; n; n = n->parent) n->m_paintOrderValid = false;
+    }
+    // True when this node starts a new CSS stacking context (root, positioned
+    // with z-index, fixed/sticky, transformed or translucent).
+    bool createsStackingContext() const;
+    // Where this node paints: its DOM parent, or the nearest stacking-context
+    // ancestor when it is a positioned participant that can escape its
+    // non-stacking ancestors without crossing a clip/scroll boundary.
+    MorphNode* paintParent() const;
+#else
+    // No cached order to invalidate when z-index is compiled out.
+    void invalidatePaintOrder() {}
 #endif
 
     // Transition config (0 duration = no transition, instant snap)

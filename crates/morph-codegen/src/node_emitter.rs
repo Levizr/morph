@@ -2049,7 +2049,13 @@ fn set_style_at(
 
     // ── TRANSFORM ──
     if features.contains("transform") {
-        if let Some(m) = s.transform_matrix {
+        if let Some(raw) = &s.transform_raw {
+            // Percentages need the final border box. Parse at construction
+            // (w/h are still 0) and let layout re-resolve against the real
+            // size before painting/hit-testing.
+            let esc = raw.replace('\\', "\\\\").replace('"', "\\\"");
+            lines.push(format!("{indent}morph::setCssTransform({access}, \"{esc}\", 0.0f, 0.0f);"));
+        } else if let Some(m) = s.transform_matrix {
             lines.push(format!("{ind}.transformSet = true;"));
             for (i, v) in m.iter().enumerate() {
                 lines.push(format!("{ind}.matrix[{i}] = {};", fmt_precise(*v)));
@@ -2980,7 +2986,12 @@ fn emit_state_delta(
         o.push(format!("{hv}->cursor = {lit};"));
     }
     if features.contains("transform") {
-        if let Some(m) = s.transform_matrix {
+        if let Some(raw) = &s.transform_raw {
+            if Some(raw) != base.transform_raw.as_ref() {
+                let esc = raw.replace('\\', "\\\\").replace('"', "\\\"");
+                o.push(format!("morph::setCssTransform(*{hv}, \"{esc}\", 0.0f, 0.0f);"));
+            }
+        } else if let Some(m) = s.transform_matrix {
             if s.transform_matrix != base.transform_matrix {
                 o.push(format!("{hv}->transformSet = true;"));
                 for (i, v) in m.iter().enumerate() {

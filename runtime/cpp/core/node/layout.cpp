@@ -5,6 +5,7 @@
 #endif
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -548,7 +549,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             if (lSet) avail -= rL;
             if (rSet) avail -= rR;
             float sw = r ? contentWidth(r) : 0.0f;
-            w = (sw > 0.0f && sw < avail) ? sw : avail;
+            // contentWidth() returns -1 for "no in-flow content". A
+            // shrink-to-fit box then measures its padding/border only; it
+            // must not expand to the containing block (an empty absolute
+            // overlay would otherwise cover the whole window).
+            if (sw < 0.0f) sw = padBwW;
+            w = (sw > 0.0f && sw < avail) ? sw : (sw > 0.0f ? avail : 0.0f);
             if (w < 0.0f) w = 0.0f;
         }
         if (w < minBoxW) w = minBoxW;
@@ -2146,6 +2152,12 @@ after_children:
         if (scrollTargetX > contentW - w) scrollTargetX = contentW - w;
         if (scrollTargetX < 0) scrollTargetX = 0;
     }
+
+#ifdef MORPH_FEATURE_TRANSFORM
+    // Percentage transforms resolve against the final border box (auto
+    // height is only known now). Static styles were parsed against 0×0.
+    morph::resolveCssTransform(style, w, h);
+#endif
 
     clearDirty(LayoutDirty);
     clearDirty(StyleDirty);

@@ -39,6 +39,9 @@ int MorphNode::flatten(RenderFrame& frame, int parentId, float scrollOffset, flo
 int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
                            const float* parentAcc, float parentOpacity, float scrollOffsetX) {
 #ifdef MORPH_FEATURE_TRANSFORM
+    // Final safety net: layout normally resolves percentage transforms, but
+    // a parent can stretch a flex/grid item after its own layout pass.
+    morph::resolveCssTransform(style, w, h);
     // Accumulated model transform of this node, matching the renderer's push
     // order in renderNode():
     //   A(node) = A(parent) × T(rel) × M(node)

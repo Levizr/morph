@@ -1,0 +1,107 @@
+import { morphState } from 'morph'
+import "./style.css"
+
+export const windowConfig = {
+  title: "Morph Dialog Test",
+  width: 520,
+  height: 520
+}
+
+export default function App() {
+  const [status, setStatus] = morphState("Ready")
+  const [lastAction, setLastAction] = morphState("none")
+  const available = morphDialog.isAvailable()
+
+  function openFile() {
+    setLastAction("showOpen")
+    const path = morphDialog.showOpen({
+      title: "Open a file",
+      filter: "Text | *.txt"
+    })
+    if (path == '') {
+      setStatus("Open cancelled (empty result)")
+    } else {
+      setStatus("Opened: " + path)
+    }
+  }
+
+  function saveFile() {
+    setLastAction("showSave")
+    const path = morphDialog.showSave({
+      title: "Save file as",
+      defaultName: "note.txt"
+    })
+    if (path == '') {
+      setStatus("Save cancelled (empty result)")
+    } else {
+      setStatus("Save path: " + path)
+    }
+  }
+
+  function showMessage() {
+    setLastAction("showMessage")
+    const ok = morphDialog.showMessage({
+      title: "Hello from Morph",
+      message: "This is morphDialog.showMessage()."
+    })
+    setStatus("showMessage returned: " + String(ok))
+  }
+
+  function showConfirm() {
+    setLastAction("showConfirm")
+    const ok = morphDialog.showConfirm({
+      title: "Confirm action",
+      message: "Do you want to continue?"
+    })
+    if (ok) {
+      setStatus("Confirm: accepted (true)")
+    } else {
+      setStatus("Confirm: rejected/cancelled (false)")
+    }
+  }
+
+  function showPrompt() {
+    setLastAction("showPrompt")
+    const name = morphDialog.showPrompt({
+      title: "Rename item",
+      message: "Enter a new name:",
+      defaultValue: "untitled"
+    })
+    if (name == '') {
+      setStatus("Prompt cancelled (empty result)")
+    } else {
+      setStatus("Prompt value: " + name)
+    }
+  }
+
+  return (
+    <body>
+      <div className="app">
+        <div className="title">morphDialog test</div>
+        <div className="subtitle">Manual test app covering all morphDialog.show* methods.</div>
+
+        <div className="status-box">
+          <div className="status-label">Available: {String(available)}</div>
+          <div className="status-label">Last action: {lastAction}</div>
+          <div className="status-value">{status}</div>
+        </div>
+
+        <div className="buttons">
+          <div className="row">
+            <button className="btn" onClick={() => { openFile() }}>showOpen</button>
+            <button className="btn" onClick={() => { saveFile() }}>showSave</button>
+          </div>
+          <div className="row">
+            <button className="btn" onClick={() => { showMessage() }}>showMessage</button>
+            <button className="btn" onClick={() => { showConfirm() }}>showConfirm</button>
+          </div>
+          <div className="row">
+            <button className="btn primary" onClick={() => { showPrompt() }}>showPrompt</button>
+          </div>
+        </div>
+
+        <div className="note">Dialogs block the main thread until closed. Empty string / false means cancelled or unavailable.</div>
+      </div>
+    </body>
+  )
+}

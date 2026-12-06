@@ -1174,6 +1174,49 @@ int main()
         check(near(p, 255, 255, 255, 16), "border-butt-tl");
     }
 
+    // T8: painter's order survives batching across draw kinds. A later
+    // sibling must cover an earlier sibling's border ring the same way it
+    // covers its fill. The old kind-bucketed flusher reordered every ring
+    // after every quad, so the ring leaked over later content.
+    {
+        RenderFrame frame;
+        int ringX = 0;
+        int ringY = 0;
+        int ring2X = 0;
+        int ring2Y = 0;
+        buildBorderScene(frame, ringX, ringY, ring2X, ring2Y);
+        const float cover[4] = {0.2f, 0.2f, 0.8f, 1.0f};
+        int coverIdx = addNode(frame, 0, 20.0f, 20.0f, 140.0f, 20.0f);
+        paintRect(frame, coverIdx, 20.0f, 20.0f, 140.0f, 20.0f, cover);
+        win->frameChannel().frontFrame.store(&frame, std::memory_order_release);
+        FBO order;
+        check(makeFBO(order), "fbo-order-complete");
+        glBindFramebuffer(GL_FRAMEBUFFER, order.m_fbo);
+        glViewport(0, 0, WIN_W, WIN_H);
+        glClearColor(body[0], body[1], body[2], body[3]);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        win->drawFrameNodes();
+        std::vector<unsigned char> px = readFBO(order);
+        auto at = [&](int x, int y, unsigned char out[4]) {
+            size_t i = ((size_t)(WIN_H - 1 - y) * (size_t)WIN_W + (size_t)x) * 4;
+            out[0] = px[i];
+            out[1] = px[i + 1];
+            out[2] = px[i + 2];
+            out[3] = px[i + 3];
+        };
+        auto near = [&](unsigned char p[4], int r, int g, int b, int tol) {
+            return abs((int)p[0] - r) <= tol && abs((int)p[1] - g) <= tol &&
+                   abs((int)p[2] - b) <= tol;
+        };
+        unsigned char p[4];
+        // Top ring band: covered by the later sibling.
+        at(84, 26, p);
+        check(near(p, 51, 51, 204, 32), "paint-order-covers-ring");
+        // Below the cover, the first box's fill still paints normally.
+        at(84, 60, p);
+        check(near(p, 22, 33, 58, 32), "paint-order-keeps-fill");
+    }
+
     printf("[forge-pixel-test] %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
