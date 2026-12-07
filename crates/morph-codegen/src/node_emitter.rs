@@ -257,6 +257,17 @@ pub(crate) fn style_enum_literal(prop: &str, value: &str) -> Option<&'static str
         ("textAlign", "center") => Some("CSS::TextAlign::Center"),
         ("textAlign", "right") => Some("CSS::TextAlign::Right"),
         ("textAlign", "justify") => Some("CSS::TextAlign::Justify"),
+        ("listStyleType", "disc") => Some("CSS::ListStyleType::Disc"),
+        ("listStyleType", "circle") => Some("CSS::ListStyleType::Circle"),
+        ("listStyleType", "square") => Some("CSS::ListStyleType::Square"),
+        ("listStyleType", "decimal") => Some("CSS::ListStyleType::Decimal"),
+        ("listStyleType", "lower-alpha") => Some("CSS::ListStyleType::LowerAlpha"),
+        ("listStyleType", "upper-alpha") => Some("CSS::ListStyleType::UpperAlpha"),
+        ("listStyleType", "lower-roman") => Some("CSS::ListStyleType::LowerRoman"),
+        ("listStyleType", "upper-roman") => Some("CSS::ListStyleType::UpperRoman"),
+        ("listStyleType", "none") => Some("CSS::ListStyleType::None"),
+        ("listStylePosition", "outside") => Some("CSS::ListStylePosition::Outside"),
+        ("listStylePosition", "inside") => Some("CSS::ListStylePosition::Inside"),
         ("fontWeight", "normal") => Some("CSS::FontWeight::Normal"),
         ("fontWeight", "bold")
         | ("fontWeight", "600")
@@ -400,6 +411,8 @@ fn keyword_literal(field: &str, value: &str) -> Option<&'static str> {
         "display" => ("display", "CSS::Display::Block"),
         "position" => ("position", "CSS::Position::Static"),
         "textAlign" => ("textAlign", "CSS::TextAlign::Left"),
+        "listStyleType" => ("listStyleType", "CSS::ListStyleType::Unset"),
+        "listStylePosition" => ("listStylePosition", "CSS::ListStylePosition::Unset"),
         "fontWeight" => ("fontWeight", "CSS::FontWeight::Normal"),
         // Garbage flex-direction takes the column path (only "row" sets isRow).
         "flexDirection" => ("flexDirection", "CSS::FlexDirection::Column"),
@@ -432,6 +445,10 @@ pub(crate) fn node_type_literal(node_type: &str) -> &'static str {
     match node_type {
         "button" => "NodeType::Button",
         "input" => "NodeType::Input",
+        "textarea" => "NodeType::Input",
+        "select" => "NodeType::Select",
+        "li" => "NodeType::ListItem",
+        "br" => "NodeType::LineBreak",
         "img" => "NodeType::Img",
         "__text__" => "NodeType::Text",
         "__expr__" => "NodeType::Expr",
@@ -1382,10 +1399,27 @@ pub fn emit_node_with_state(
                 node_type_literal("button")
             ));
         }
-        "input" => {
+        "input" | "textarea" => {
             lines.push(format!("InputNode* {} = new InputNode();", node.node_id));
+            if node.node_type == "textarea" {
+                lines.push(format!("{}{}->multiline = true;", indent, node.node_id));
+                if let Some(rows) =
+                    node.attrs.get("rows").and_then(|v| v.trim().parse::<i32>().ok())
+                {
+                    lines.push(format!("{}{}->rows = {};", indent, node.node_id, rows));
+                }
+                if let Some(cols) =
+                    node.attrs.get("cols").and_then(|v| v.trim().parse::<i32>().ok())
+                {
+                    lines.push(format!("{}{}->cols = {};", indent, node.node_id, cols));
+                }
+            }
             if let Some(v) = node.attrs.get("value") {
-                let esc = v.replace('\\', "\\\\").replace('"', "\\\"");
+                let esc = v
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
+                    .replace('\t', "\\t");
                 lines.push(format!("{}{}->setValue(\"{}\");", indent, node.node_id, esc));
             }
             if let Some(ph) = node.attrs.get("placeholder") {
@@ -1414,6 +1448,69 @@ pub fn emit_node_with_state(
                 }
             }
         }
+        "select" => {
+            lines.push(format!("SelectNode* {} = new SelectNode();", node.node_id));
+            let wants = node.attrs.get("value").cloned().unwrap_or_default();
+            let mut chosen = false;
+            for child in &node.children {
+                if child.node_type != "option" {
+                    continue;
+                }
+                let value =
+                    child.attrs.get("value").cloned().unwrap_or_else(|| child.text_content.clone());
+                let label = if child.text_content.is_empty() {
+                    value.clone()
+                } else {
+                    child.text_content.clone()
+                };
+                let selected = child.attrs.get("selected").is_some_and(|s| s == "true")
+                    || (!wants.is_empty() && value == wants)
+                    || (wants.is_empty()
+                        && !chosen
+                        && !child.attrs.get("disabled").is_some_and(|s| s == "true"));
+                if selected {
+                    chosen = true;
+                }
+                let disabled = child.attrs.get("disabled").is_some_and(|s| s == "true");
+                let esc = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
+                lines.push(format!(
+                    "{}{}->addOption(\"{}\", \"{}\", {}, {});",
+                    indent,
+                    node.node_id,
+                    esc(&value),
+                    esc(&label),
+                    if selected { "true" } else { "false" },
+                    if disabled { "true" } else { "false" },
+                ));
+            }
+            if node.attrs.get("disabled").is_some_and(|d| d == "true") {
+                lines.push(format!("{}{}->disabled = true;", indent, node.node_id));
+            }
+        }
+        "option" => {
+            // Options are data for their parent <select>; never mounted as
+            // standalone boxes.
+            lines.push(format!(
+                "RectNode* {} = new RectNode(0.0f, 0.0f, 0.0f, 0.0f);",
+                node.node_id
+            ));
+        }
+        "li" => {
+            lines.push(format!("ListItemNode* {} = new ListItemNode();", node.node_id));
+            if let Some(v) = node.attrs.get("value").and_then(|v| v.trim().parse::<i32>().ok()) {
+                lines.push(format!("{}{}->explicitValue = {};", indent, node.node_id, v));
+            }
+        }
+        "br" => {
+            lines.push(format!("LineBreakNode* {} = new LineBreakNode();", node.node_id));
+        }
+        "label" => {
+            lines.push(format!("LabelNode* {} = new LabelNode();", node.node_id));
+            if let Some(v) = node.attrs.get("htmlFor") {
+                let esc = v.replace('\\', "\\\\").replace('"', "\\\"");
+                lines.push(format!("{}{}->htmlFor = \"{}\";", indent, node.node_id, esc));
+            }
+        }
         "img" => {
             let src = node.attrs.get("src").map_or("", String::as_str);
             let alt = node.attrs.get("alt").map_or("", String::as_str);
@@ -1435,11 +1532,21 @@ pub fn emit_node_with_state(
             ));
         }
     }
-    if node.node_type != "button" && node.node_type != "input" && node.node_type != "img" {
+    if node.node_type != "button"
+        && node.node_type != "input"
+        && node.node_type != "textarea"
+        && node.node_type != "img"
+    {
         lines.push(format!("{}{}->x = {};", indent, node.node_id, fmt(node.x)));
         lines.push(format!("{}{}->y = {};", indent, node.node_id, fmt(node.y)));
         lines.push(format!("{}{}->w = {};", indent, node.node_id, fmt(node.w)));
         lines.push(format!("{}{}->h = {};", indent, node.node_id, fmt(node.h)));
+    }
+    if node.node_type == "ol" {
+        if let Some(start) = node.attrs.get("start").and_then(|v| v.trim().parse::<i32>().ok()) {
+            lines.push(format!("{}{}->listStart = {};", indent, node.node_id, start));
+            lines.push(format!("{}{}->listStartSet = true;", indent, node.node_id));
+        }
     }
     // Element id feeds e.target.id in handler event objects.
     if let Some(id) = node.attrs.get("id") {
@@ -1521,15 +1628,17 @@ pub fn emit_node_with_state(
     if let Some(pid) = parent_id {
         lines.push(format!("{pid}->addChild({});", node.node_id));
     }
-    for child in &node.children {
-        lines.push(emit_node_with_state(
-            child,
-            Some(&node.node_id),
-            features,
-            state_map,
-            state_types,
-            Some(&node.style),
-        ));
+    if node.node_type != "select" && node.node_type != "option" {
+        for child in &node.children {
+            lines.push(emit_node_with_state(
+                child,
+                Some(&node.node_id),
+                features,
+                state_map,
+                state_types,
+                Some(&node.style),
+            ));
+        }
     }
     lines.push(emit_reactive_effects(node, indent, features, state_map, state_types));
     lines.join("\n")
@@ -2045,6 +2154,14 @@ fn set_style_at(
     if s.text_align != "left" {
         let lit = keyword_literal("textAlign", &s.text_align).unwrap();
         lines.push(format!("{ind}.textAlign = {lit};"));
+    }
+    if features.contains("listitem") && !s.list_style_type.is_empty() {
+        let lit = keyword_literal("listStyleType", &s.list_style_type).unwrap();
+        lines.push(format!("{ind}.listStyleType = {lit};"));
+    }
+    if features.contains("listitem") && !s.list_style_position.is_empty() {
+        let lit = keyword_literal("listStylePosition", &s.list_style_position).unwrap();
+        lines.push(format!("{ind}.listStylePosition = {lit};"));
     }
 
     // ── TRANSFORM ──
@@ -3152,6 +3269,8 @@ pub(crate) fn css_to_style_field(css_prop: &str) -> Option<(&'static str, &'stat
         "background-color" => ("bgColor", "color"),
         "color" => ("color", "color"),
         "border-color" => ("borderColor", "color"),
+        "list-style-type" => ("listStyleType", "string"),
+        "list-style-position" => ("listStylePosition", "string"),
         "scrollbar-track-color" => ("scrollbarTrackColor", "color"),
         "scrollbar-thumb-color" => ("scrollbarThumbColor", "color"),
         "width" => ("explicitWidth", "length"),
@@ -3707,13 +3826,25 @@ fn emit_reactive_effects(
                 lines.push(format!("{indent}        img->src = _src;"));
                 lines.push(format!("{indent}        img->loaded = false;"));
                 lines.push(format!("{indent}    }}"));
-            } else if attr_key == "value" && node.node_type == "input" {
+            } else if attr_key == "value"
+                && (node.node_type == "input" || node.node_type == "textarea")
+            {
                 lines.push(format!(
                     "{indent}    static_cast<InputNode*>({id})->setValue(morph::str({cpp}));"
                 ));
-            } else if attr_key == "disabled" && node.node_type == "input" {
+            } else if attr_key == "value" && node.node_type == "select" {
                 lines.push(format!(
-                    "{indent}    static_cast<InputNode*>({id})->disabled = (bool)({cpp});"
+                    "{indent}    static_cast<SelectNode*>({id})->setSelectedValue(morph::str({cpp}));"
+                ));
+            } else if attr_key == "disabled"
+                && (node.node_type == "input"
+                    || node.node_type == "textarea"
+                    || node.node_type == "select")
+            {
+                lines.push(format!(
+                    "{indent}    static_cast<{node_type_class}*>({id})->disabled = (bool)({cpp});",
+                    node_type_class =
+                        if node.node_type == "select" { "SelectNode" } else { "InputNode" }
                 ));
             } else {
                 lines.push(format!("{indent}    {id}->{attr_key} = morph::str({cpp});"));

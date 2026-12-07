@@ -117,6 +117,11 @@ pub struct IRStyle {
     pub align_self: String,
     pub flex_wrap: String,
     pub cursor: String,
+    /// Empty = unset/inherit (runtime resolves to `disc` / `outside`).
+    #[serde(default)]
+    pub list_style_type: String,
+    #[serde(default)]
+    pub list_style_position: String,
     pub overflow_x: String,
     pub overflow_y: String,
     pub border_width: Length,
@@ -222,6 +227,8 @@ impl IRStyle {
             border_style: "none".to_string(),
             box_sizing: "content-box".to_string(),
             cursor: "default".to_string(),
+            list_style_type: String::new(),
+            list_style_position: String::new(),
             flex_shrink: 1.0,
             font_weight: "normal".to_string(),
             text_align: "left".to_string(),
@@ -305,6 +312,8 @@ impl IRStyle {
             && self.align_self == "auto"
             && self.flex_wrap == "nowrap"
             && self.cursor == "default"
+            && self.list_style_type.is_empty()
+            && self.list_style_position.is_empty()
             && self.overflow_x == "visible"
             && self.overflow_y == "visible"
             && !self.scroll_behavior_smooth

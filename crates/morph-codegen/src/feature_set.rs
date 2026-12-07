@@ -96,6 +96,9 @@ impl FeatureSet {
         if s.cursor != "default" && !s.cursor.is_empty() {
             self.features.insert("cursor".into());
         }
+        if !s.list_style_type.is_empty() || !s.list_style_position.is_empty() {
+            self.features.insert("listitem".into());
+        }
         // Any border member access needs the mixin — including a lone
         // border-color (e.g. hover-only), which carries no width/style.
         // Per-side fields count too: a lone `border-top` must switch the
@@ -451,7 +454,7 @@ impl FeatureSet {
                     self.features.insert("button".into());
                     self.features.insert("radius".into());
                 }
-                if node.node_type == "input" {
+                if node.node_type == "input" || node.node_type == "textarea" {
                     self.features.insert("input".into());
                     self.features.insert("text".into());
                     self.features.insert("cursor".into());
@@ -459,6 +462,37 @@ impl FeatureSet {
                     self.features.insert("event".into());
                     // Fields accept arbitrary typing (emoji included).
                     self.features.insert("harfbuzz".into());
+                }
+                if node.node_type == "textarea" {
+                    self.features.insert("textarea".into());
+                }
+                if node.node_type == "select" {
+                    self.features.insert("select".into());
+                    self.features.insert("text".into());
+                    self.features.insert("radius".into());
+                    self.features.insert("border".into());
+                    self.features.insert("event".into());
+                    self.features.insert("hover".into());
+                    self.features.insert("cursor".into());
+                    self.features.insert("zindex".into());
+                    self.features.insert("position".into());
+                    self.features.insert("harfbuzz".into());
+                }
+                if node.node_type == "label" {
+                    self.features.insert("label".into());
+                }
+                if node.node_type == "br" {
+                    self.features.insert("linebreak".into());
+                    self.features.insert("text".into());
+                }
+                if node.node_type == "li"
+                    || !node.style.list_style_type.is_empty()
+                    || !node.style.list_style_position.is_empty()
+                {
+                    self.features.insert("listitem".into());
+                    if node.node_type == "li" {
+                        self.features.insert("text".into());
+                    }
                 }
                 if node.node_type == "img" {
                     self.features.insert("image".into());
@@ -692,6 +726,18 @@ impl FeatureSet {
         if self.features.contains("input") {
             h.push("ui/input.h".into());
         }
+        if self.features.contains("select") {
+            h.push("ui/select.h".into());
+        }
+        if self.features.contains("listitem") {
+            h.push("ui/list_item.h".into());
+        }
+        if self.features.contains("linebreak") {
+            h.push("ui/line_break.h".into());
+        }
+        if self.features.contains("label") {
+            h.push("ui/label.h".into());
+        }
         if self.features.contains("event") {
             h.push("core/event.h".into());
         }
@@ -783,6 +829,15 @@ impl FeatureSet {
         }
         if self.features.contains("input") {
             d.push("MORPH_FEATURE_INPUT".into());
+        }
+        if self.features.contains("select") {
+            d.push("MORPH_FEATURE_SELECT".into());
+        }
+        if self.features.contains("listitem") {
+            d.push("MORPH_FEATURE_LIST_ITEM".into());
+        }
+        if self.features.contains("label") {
+            d.push("MORPH_FEATURE_LABEL".into());
         }
         if self.features.contains("event") {
             d.push("MORPH_FEATURE_EVENT".into());

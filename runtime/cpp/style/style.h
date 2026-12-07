@@ -42,6 +42,9 @@
 #ifdef MORPH_FEATURE_TEXT_SHADOW
 #include "features/text_shadow.h"
 #endif
+#ifdef MORPH_FEATURE_LIST_ITEM
+#include "features/list.h"
+#endif
 
 struct MorphStyle : StyleBase
 #ifdef MORPH_FEATURE_FLEX
@@ -85,6 +88,9 @@ struct MorphStyle : StyleBase
 #endif
 #ifdef MORPH_FEATURE_TEXT_SHADOW
     , TextShadowStyle
+#endif
+#ifdef MORPH_FEATURE_LIST_ITEM
+    , ListStyle
 #endif
 {};
 

@@ -213,6 +213,8 @@ impl IRSerializer {
         out.insert("align_self".to_string(), Value::String(s.align_self.clone()));
         out.insert("flex_wrap".to_string(), Value::String(s.flex_wrap.clone()));
         out.insert("cursor".to_string(), Value::String(s.cursor.clone()));
+        out.insert("list_style_type".to_string(), Value::String(s.list_style_type.clone()));
+        out.insert("list_style_position".to_string(), Value::String(s.list_style_position.clone()));
         out.insert("scrollbar_width".to_string(), num(s.scrollbar_width));
         out.insert("scrollbar_track_color".to_string(), floats(&s.scrollbar_track_color));
         out.insert("scrollbar_thumb_color".to_string(), floats(&s.scrollbar_thumb_color));

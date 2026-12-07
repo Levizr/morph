@@ -145,6 +145,9 @@ struct FlatRenderNode {
     // NaN = hidden sentinel: selection/caret x can legitimately be negative
     // when the text is scrolled left, so a sign-based sentinel would collide.
     float selX0 = NAN, selX1 = NAN;       // selection highlight span (NaN = none)
+    // Multi-line selection spans (textarea): one rect per visual line.
+    struct FlatSelRect { float x0, x1, y, h; };
+    std::vector<FlatSelRect> selRects;
     float caretX = NAN;                   // caret bar x (NaN = hidden)
     float caretY = 0.0f, caretH = 0.0f;
     float selColor[4] = {0.20f, 0.56f, 1.0f, 0.35f};

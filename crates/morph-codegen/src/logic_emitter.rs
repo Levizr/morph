@@ -692,9 +692,24 @@ fn emit_attr_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps,
             lines.push(format!("{indent}        img->src = _src;"));
             lines.push(format!("{indent}        img->loaded = false;"));
             lines.push(format!("{indent}    }}"));
-        } else if attr_key == "value" && node.node_type == "input" {
+        } else if attr_key == "value" && (node.node_type == "input" || node.node_type == "textarea")
+        {
             lines.push(format!(
                 "{indent}    static_cast<InputNode*>(n)->setValue(morph::str({cpp}));"
+            ));
+        } else if attr_key == "value" && node.node_type == "select" {
+            lines.push(format!(
+                "{indent}    static_cast<SelectNode*>(n)->setSelectedValue(morph::str({cpp}));"
+            ));
+        } else if attr_key == "disabled"
+            && (node.node_type == "input"
+                || node.node_type == "textarea"
+                || node.node_type == "select")
+        {
+            lines.push(format!(
+                "{indent}    static_cast<{node_type_class}*>(n)->disabled = (bool)({cpp});",
+                node_type_class =
+                    if node.node_type == "select" { "SelectNode" } else { "InputNode" }
             ));
         } else {
             lines.push(format!("{indent}    n->{attr_key} = morph::str({cpp});"));

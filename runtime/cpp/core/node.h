@@ -707,6 +707,15 @@ public:
     virtual float contentWidth(Renderer* r);
     virtual bool isWhitespaceOnly() const { return false; }
     virtual bool isTextRun() const { return false; }
+    // `<br>`: forces the inline positioner onto a fresh line.
+    virtual bool isLineBreak() const { return false; }
+    // Extra left inset for list markers placed inside the content box.
+    virtual float contentInsetLeft(Renderer*) { return 0.0f; }
+    // Browser-style focus forwarding (labels point at their control).
+    virtual MorphNode* focusTarget() { return nullptr; }
+    // Ordinal seed for `<ol start>`; only read by list-item markers.
+    int listStart = 1;
+    bool listStartSet = false;
     // Synthetic wrappers (list reconciliation containers) generate no box of
     // their own: flex layout treats their children as direct items so CSS
     // `align-self`, `gap`, and cross-axis sizing still apply to the items.

@@ -1,0 +1,112 @@
+body {
+    background-color: #10141c;
+}
+
+.wrap {
+    width: 600px;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.h1 {
+    color: #e8ecf4;
+    font-size: 16px;
+    font-weight: bold;
+    margin-top: 4px;
+}
+
+.notes {
+    width: 420px;
+    height: 90px;
+    background-color: #1a2130;
+    border: 1px solid #3a4a63;
+    border-radius: 6px;
+    color: #eef2f9;
+    font-size: 13px;
+}
+
+.static {
+    height: 44px;
+}
+
+.status {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+}
+
+.label {
+    color: #7d8aa3;
+    font-size: 13px;
+}
+
+.val {
+    color: #5ee6a8;
+    font-size: 13px;
+}
+
+.list {
+    color: #dfe6f3;
+    font-size: 14px;
+    margin: 2px 0;
+}
+
+.nested {
+    margin: 2px 0 2px 20px;
+}
+
+.circle {
+    list-style-type: circle;
+}
+
+.square {
+    list-style-type: square;
+}
+
+.alpha {
+    list-style-type: upper-alpha;
+}
+
+.roman {
+    list-style-type: lower-roman;
+}
+
+.inside {
+    list-style-position: inside;
+}
+
+.none {
+    list-style-type: none;
+}
+
+.picker {
+    width: 220px;
+    height: 30px;
+    background-color: #1a2130;
+    border: 1px solid #3a4a63;
+    border-radius: 6px;
+    color: #eef2f9;
+    font-size: 13px;
+}
+
+.field {
+    width: 280px;
+    height: 30px;
+    background-color: #1a2130;
+    border: 1px solid #3a4a63;
+    border-radius: 6px;
+    color: #eef2f9;
+    font-size: 13px;
+}
+
+.para {
+    color: #dfe6f3;
+    font-size: 14px;
+}
+
+hr {
+    border-color: #4b5c78;
+    margin: 6px 0;
+}

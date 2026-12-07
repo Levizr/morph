@@ -12211,7 +12211,12 @@ static SUPPORTED_TAGS: &[&str] = &[
     "h6",
     "button",
     "input",
+    "textarea",
+    "select",
+    "option",
     "img",
+    "br",
+    "hr",
     "a",
     "ul",
     "ol",
@@ -12238,7 +12243,7 @@ static SUPPORTED_TAGS: &[&str] = &[
     "fragment",
 ];
 
-static STUB_TAGS: &[&str] = &["select", "textarea"];
+static STUB_TAGS: &[&str] = &[];
 
 static GLOBAL_PROPS: &[&str] = &["className", "class", "id", "style", "key"];
 
@@ -12261,6 +12266,12 @@ static TAG_PROPS: &[(&str, &[&str])] = &[
     ("img", &["src", "alt", "width", "height"]),
     ("a", &["href", "target"]),
     ("input", &["value", "maxLength", "minLength", "placeholder", "disabled", "type"]),
+    ("textarea", &["value", "maxLength", "minLength", "placeholder", "disabled", "rows", "cols"]),
+    ("select", &["value", "disabled"]),
+    ("option", &["value", "selected", "disabled"]),
+    ("label", &["for", "htmlFor"]),
+    ("li", &["value"]),
+    ("ol", &["start"]),
     (
         "morph-window",
         &["title", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight"],

@@ -3937,7 +3937,7 @@ impl IRBuilder {
                             | morph_parser::JsxPropValue::Ref(s)
                             | morph_parser::JsxPropValue::Template(s),
                         ) => {
-                            if tag == "input" {
+                            if matches!(tag.as_str(), "input" | "textarea" | "select") {
                                 node.reactive_attrs.insert("value".into(), capture_raw(s, frame));
                             }
                         }
@@ -3962,7 +3962,7 @@ impl IRBuilder {
                             | morph_parser::JsxPropValue::Ref(s)
                             | morph_parser::JsxPropValue::Template(s),
                         ) => {
-                            if tag == "input" {
+                            if matches!(tag.as_str(), "input" | "textarea" | "select") {
                                 node.reactive_attrs
                                     .insert("disabled".into(), capture_raw(s, frame));
                             }
@@ -3972,6 +3972,37 @@ impl IRBuilder {
                         }
                         ("minLength", morph_parser::JsxPropValue::String(s)) => {
                             node.attrs.insert("minLength".into(), s.clone());
+                        }
+                        (
+                            "rows" | "cols" | "start",
+                            morph_parser::JsxPropValue::String(s)
+                            | morph_parser::JsxPropValue::Expr(s)
+                            | morph_parser::JsxPropValue::Template(s)
+                            | morph_parser::JsxPropValue::Ref(s),
+                        ) => {
+                            node.attrs.insert(k.clone(), s.clone());
+                        }
+                        (
+                            "for" | "htmlFor",
+                            morph_parser::JsxPropValue::String(s)
+                            | morph_parser::JsxPropValue::Expr(s)
+                            | morph_parser::JsxPropValue::Template(s),
+                        ) => {
+                            node.attrs.insert("htmlFor".into(), s.clone());
+                        }
+                        ("selected", morph_parser::JsxPropValue::Bool)
+                        | ("selected", morph_parser::JsxPropValue::String(_)) => {
+                            let on = match v {
+                                morph_parser::JsxPropValue::Bool => true,
+                                morph_parser::JsxPropValue::String(s) => {
+                                    s.eq_ignore_ascii_case("true") || s == "1"
+                                }
+                                _ => false,
+                            };
+                            node.attrs.insert(
+                                "selected".into(),
+                                (if on { "true" } else { "false" }).into(),
+                            );
                         }
                         // Static class strings only drive build-time matching;
                         // only dynamic className={...} becomes a reactive
@@ -4034,6 +4065,18 @@ impl IRBuilder {
                     .collect();
                 if !text_parts.is_empty() {
                     node.text_content = text_parts.join("");
+                }
+                if tag == "textarea" {
+                    // Textarea children are its initial value, not child
+                    // boxes. HTML drops one leading newline after the tag.
+                    let mut raw = text_parts.join("");
+                    if let Some(rest) = raw.strip_prefix("\r\n") {
+                        raw = rest.to_string();
+                    } else if let Some(rest) = raw.strip_prefix('\n') {
+                        raw = rest.to_string();
+                    }
+                    node.attrs.entry("value".into()).or_insert(raw);
+                    return Ok(node);
                 }
                 let mut child_ancestors = ancestors.to_vec();
                 child_ancestors.insert(0, AncestorHint { tag: tag.clone(), classes, id });
@@ -6463,7 +6506,14 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "p" => &[("display", "block"), ("margin", "16px 0")],
         "pre" => &[("display", "block"), ("margin", "16px 0")],
         "blockquote" => &[("display", "block"), ("margin", "16px 40px")],
-        "hr" => &[("display", "block")],
+        "hr" => &[
+            ("display", "block"),
+            ("height", "0"),
+            ("margin", "8px 0"),
+            ("border-top-width", "1px"),
+            ("border-style", "solid"),
+            ("border-color", "#c0c0c0"),
+        ],
         "figure" => &[("display", "block"), ("margin", "16px 40px")],
         "figcaption" => &[("display", "block")],
         "main" => &[("display", "block")],
@@ -6475,8 +6525,18 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         "aside" => &[("display", "block")],
 
         // ── Lists ───────────────────────────────────────────────
-        "ul" => &[("display", "block"), ("margin", "16px 0")],
-        "ol" => &[("display", "block"), ("margin", "16px 0")],
+        "ul" => &[
+            ("display", "block"),
+            ("margin", "16px 0"),
+            ("padding-left", "40px"),
+            ("list-style-type", "disc"),
+        ],
+        "ol" => &[
+            ("display", "block"),
+            ("margin", "16px 0"),
+            ("padding-left", "40px"),
+            ("list-style-type", "decimal"),
+        ],
         "li" => &[("display", "block")],
         "dl" => &[("display", "block"), ("margin", "16px 0")],
         "dt" => &[("display", "block")],
@@ -6484,6 +6544,7 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
 
         // ── Text-level ──────────────────────────────────────────
         "span" => &[("display", "inline")],
+        "br" => &[("display", "inline")],
         "a" => &[("display", "inline"), ("color", "#0000ee"), ("cursor", "pointer")],
         "strong" => &[("font-weight", "bold")],
         "b" => &[("font-weight", "bold")],
@@ -6537,8 +6598,29 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
             ("font-size", "13.33px"),
             ("cursor", "text"),
         ],
-        "select" => &[("display", "inline-block")],
-        "textarea" => &[("display", "inline-block")],
+        "select" => &[
+            ("display", "inline-block"),
+            ("position", "relative"),
+            ("background-color", "#ffffff"),
+            ("color", "#010101"),
+            ("border-width", "1px"),
+            ("border-style", "solid"),
+            ("border-color", "#767676"),
+            ("border-radius", "4px"),
+            ("padding", "1px 22px 1px 6px"),
+            ("font-size", "13.33px"),
+        ],
+        "textarea" => &[
+            ("display", "inline-block"),
+            ("background-color", "#ffffff"),
+            ("color", "#010101"),
+            ("border-width", "1px"),
+            ("border-style", "solid"),
+            ("border-color", "#767676"),
+            ("padding", "2px"),
+            ("font-size", "13.33px"),
+            ("cursor", "text"),
+        ],
         "label" => &[("display", "inline")],
         "fieldset" => &[
             ("display", "block"),
@@ -7732,6 +7814,35 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
         "cursor" => {
             style.cursor = val.to_string();
             Some("cursor")
+        }
+        "list-style-type" => {
+            let v = val.trim().to_ascii_lowercase();
+            match v.as_str() {
+                "disc" | "circle" | "square" | "decimal" | "lower-alpha" | "upper-alpha"
+                | "lower-roman" | "upper-roman" | "none" => {
+                    style.list_style_type = v;
+                    Some("list-style-type")
+                }
+                "inherit" | "initial" => {
+                    style.list_style_type.clear();
+                    Some("list-style-type")
+                }
+                _ => None,
+            }
+        }
+        "list-style-position" => {
+            let v = val.trim().to_ascii_lowercase();
+            match v.as_str() {
+                "outside" | "inside" => {
+                    style.list_style_position = v;
+                    Some("list-style-position")
+                }
+                "inherit" | "initial" => {
+                    style.list_style_position.clear();
+                    Some("list-style-position")
+                }
+                _ => None,
+            }
         }
         "scrollbar-width" => match parse_length_no_pct(val.trim()) {
             Some(Length::Px(v)) if v >= 0.0 => {

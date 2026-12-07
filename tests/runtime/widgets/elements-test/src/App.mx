@@ -1,0 +1,100 @@
+import { morphState } from "morph"
+import "./style.css"
+
+export const windowConfig = { title: "Elements Test", width: 640, height: 820 }
+
+export default function App() {
+  const [notes, setNotes] = morphState("First line\nSecond line wraps once the textarea is narrow enough to demonstrate soft word wrap.\n\nFourth line after a blank line.")
+  const [pick, setPick] = morphState("b")
+  const [changes, setChanges] = morphState(0)
+
+  function handleNotes(e):void {
+    setNotes(e.value)
+    setChanges(changes + 1)
+  }
+
+  function handlePick(e):void {
+    setPick(e.value)
+    setChanges(changes + 1)
+  }
+
+  return (
+    <body>
+      <div className="wrap">
+        <p className="h1">Textarea</p>
+        <textarea
+          id="notes"
+          className="notes"
+          rows={4}
+          cols={30}
+          value={notes}
+          onChange={handleNotes}
+        />
+        <div className="status">
+          <span className="label">len / events: </span>
+          <span className="val">{notes.length} / {changes}</span>
+        </div>
+
+        <textarea className="notes static" placeholder="Uncontrolled textarea with placeholder"></textarea>
+
+        <p className="h1">Lists</p>
+        <ul className="list">
+          <li>Disc marker (outside)</li>
+          <li className="circle">Circle marker</li>
+          <li className="square">Square marker</li>
+          <li>
+            Nested decimal list:
+            <ol className="list nested">
+              <li>One</li>
+              <li>Two</li>
+              <li>Three</li>
+            </ol>
+          </li>
+        </ul>
+
+        <ol className="list alpha" start={5}>
+          <li>Alpha from five</li>
+          <li>Six</li>
+          <li value={12}>Explicit value twelve</li>
+          <li>Thirteen</li>
+        </ol>
+
+        <ol className="list roman">
+          <li>Roman one</li>
+          <li>Roman two</li>
+          <li>Roman three</li>
+        </ol>
+
+        <ul className="list inside">
+          <li>Inside marker one</li>
+          <li>Inside marker two with enough text to wrap onto a second line and show that inside markers stay in the text flow.</li>
+        </ul>
+
+        <ul className="list none">
+          <li>Marker suppressed</li>
+        </ul>
+
+        <p className="h1">Select</p>
+        <label htmlFor="pick">Choose a letter: </label>
+        <select id="pick" className="picker" value={pick} onChange={handlePick}>
+          <option value="a">Option A</option>
+          <option value="b">Option B</option>
+          <option value="c">Option C</option>
+          <option value="d" disabled={true}>Option D (disabled)</option>
+          <option value="e">Option E</option>
+        </select>
+        <div className="status">
+          <span className="label">picked: </span>
+          <span className="val">{pick}</span>
+        </div>
+
+        <p className="h1">Label, br, hr</p>
+        <label htmlFor="name-field">Focus the text input: </label>
+        <input id="name-field" className="field" placeholder="click the label" />
+        <p className="para">Line one<br />Line two after a line break<br />Line three</p>
+        <hr />
+        <p className="para">Paragraph after the horizontal rule.</p>
+      </div>
+    </body>
+  )
+}

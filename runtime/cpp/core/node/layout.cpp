@@ -454,6 +454,10 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     float pb = resolveUnits(style.padding[2], env);
     m_computedPadding[3] = pl; m_computedPadding[1] = pr;
     m_computedPadding[0] = pt; m_computedPadding[2] = pb;
+    // List markers positioned inside the content box consume inline space
+    // on the item's first line; the layout keeps that space out of the
+    // content width so text never runs under the marker.
+    pl += contentInsetLeft(r);
 #ifdef MORPH_FEATURE_POSITION
     // A fixed node flags itself; parents flag the ancestor chain when
     // they place their fixed children (below). Resets run top-down while
@@ -1685,6 +1689,17 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             };
 
             for (size_t i = 0; i < items.size(); i++) {
+                // `<br>` ends the current line (and an empty one still
+                // advances the flow by a line box, like browsers).
+                if (items[i].node->isLineBreak()) {
+                    if (i > lineStart)
+                        positionItems(i);
+                    lineY += (lineH > 0.0f) ? lineH : items[i].h;
+                    lineX = cx;
+                    lineH = 0.0f;
+                    lineStart = i + 1;
+                    continue;
+                }
                 // Continuation fragments (word range past the first) carry
                 // no margins of their own — the run's margins were already
                 // accounted on its first fragment.

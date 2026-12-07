@@ -119,6 +119,8 @@ pub static KNOWN_PROPERTIES: &[&str] = &[
     "scrollbar-thumb-color",
     "scrollbar-border-radius",
     "scroll-behavior",
+    "list-style-type",
+    "list-style-position",
 ];
 
 pub static CSS_TO_IR: &[(&str, &str)] = &[
@@ -205,6 +207,8 @@ pub static CSS_TO_IR: &[(&str, &str)] = &[
     ("opacity", "opacity"),
     ("transform", "transform"),
     ("transform-origin", "transform_origin"),
+    ("list-style-type", "list_style_type"),
+    ("list-style-position", "list_style_position"),
 ];
 
 pub fn is_known_property(prop: &str) -> bool {

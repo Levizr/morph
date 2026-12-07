@@ -314,15 +314,16 @@ void MorphWindow::mouseButtonCb(GLFWwindow *win, int btn, int act, int mods)
                 _applyActiveChain(MorphNode::s_activePressNode, true);
 
             // ── Keyboard focus model ────────────────────────────
-            // Clicking an enabled <input> focuses it (caret placement and
-            // drag-selection are handled by the input itself via onEvent);
-            // clicking anywhere else releases focus, browser-style.
-#ifdef MORPH_FEATURE_INPUT
-            if (MorphNode::s_activePressNode && MorphNode::s_activePressNode->type == NodeType::Input && !static_cast<InputNode *>(MorphNode::s_activePressNode)->disabled)
-                MorphNode::s_activePressNode->requestFocus();
+            // The press node (or its nearest ancestor with a focus
+            // target — labels forward to their control) takes focus.
+            // Clicking anywhere else releases focus, browser-style.
+            MorphNode* target = MorphNode::s_activePressNode;
+            while (target && !target->focusTarget())
+                target = target->parent;
+            if (target && target->focusTarget())
+                target->focusTarget()->requestFocus();
             else if (MorphNode::s_focusedNode)
                 MorphNode::s_focusedNode->blur();
-#endif
 #ifdef MORPH_FEATURE_SCROLL
             // A thumb press captured the node above: grab the pointer so
             // the drag survives past the window edge. Every press, not
@@ -1498,6 +1499,19 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
     if (inputClip)
         m_renderer.beginClip(sx + node.textClipPadX, sy,
                              sw - 2.0f * node.textClipPadX, sh);
+    if (!node.selRects.empty())
+    {
+        float sc[4] = {node.selColor[0], node.selColor[1],
+                       node.selColor[2], node.selColor[3]};
+        for (const auto &sr : node.selRects)
+        {
+            float left = std::min(sr.x0, sr.x1);
+            float right = std::max(sr.x0, sr.x1);
+            m_renderer.drawRect(left + node.animOffsetX,
+                                sr.y + node.animOffsetY,
+                                right - left, sr.h, sc);
+        }
+    }
     if (!std::isnan(node.selX0) && node.selX1 != node.selX0)
     {
         float left = std::min(node.selX0, node.selX1);

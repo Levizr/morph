@@ -103,6 +103,60 @@ enum class TextAlign : uint8_t
     Justify
 };
 
+// List markers. `Unset` inherits from the parent list (initial `disc`).
+enum class ListStyleType : uint8_t
+{
+    Unset,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+    None
+};
+
+enum class ListStylePosition : uint8_t
+{
+    Unset,
+    Outside,
+    Inside
+};
+
+inline ListStyleType parseListStyleType(std::string_view s)
+{
+    if (s == "disc")
+        return ListStyleType::Disc;
+    if (s == "circle")
+        return ListStyleType::Circle;
+    if (s == "square")
+        return ListStyleType::Square;
+    if (s == "decimal")
+        return ListStyleType::Decimal;
+    if (s == "lower-alpha")
+        return ListStyleType::LowerAlpha;
+    if (s == "upper-alpha")
+        return ListStyleType::UpperAlpha;
+    if (s == "lower-roman")
+        return ListStyleType::LowerRoman;
+    if (s == "upper-roman")
+        return ListStyleType::UpperRoman;
+    if (s == "none")
+        return ListStyleType::None;
+    return ListStyleType::Unset;
+}
+
+inline ListStylePosition parseListStylePosition(std::string_view s)
+{
+    if (s == "outside")
+        return ListStylePosition::Outside;
+    if (s == "inside")
+        return ListStylePosition::Inside;
+    return ListStylePosition::Unset;
+}
+
 enum class FontWeight : uint8_t
 {
     Normal,
@@ -623,6 +677,9 @@ enum class NodeType : uint8_t
     Conditional,
     List,
     Fragment,
+    ListItem,
+    LineBreak,
+    Select,
     Custom
 };
 
@@ -644,6 +701,12 @@ inline NodeType parseNodeType(std::string_view s)
         return NodeType::List;
     if (s == "__fragment__")
         return NodeType::Fragment;
+    if (s == "li")
+        return NodeType::ListItem;
+    if (s == "br")
+        return NodeType::LineBreak;
+    if (s == "select")
+        return NodeType::Select;
     if (s == "div" || s.empty())
         return NodeType::Div;
     return NodeType::Custom;
@@ -669,6 +732,12 @@ inline const char* toString(NodeType t)
         return "__list__";
     case NodeType::Fragment:
         return "__fragment__";
+    case NodeType::ListItem:
+        return "li";
+    case NodeType::LineBreak:
+        return "br";
+    case NodeType::Select:
+        return "select";
     case NodeType::Custom:
         return "custom";
     default:

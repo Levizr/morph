@@ -444,6 +444,13 @@ static void applyStyle(MorphStyle& s, const JsonValue& styleVal) {
         s.position = CSS::parsePosition(styleVal["position"].asString());
     if (!styleVal["cursor"].isNull())
         s.cursor = CSS::parseCursor(styleVal["cursor"].asString());
+#ifdef MORPH_FEATURE_LIST_ITEM
+    if (!styleVal["list_style_type"].isNull())
+        s.listStyleType = CSS::parseListStyleType(styleVal["list_style_type"].asString());
+    if (!styleVal["list_style_position"].isNull())
+        s.listStylePosition =
+            CSS::parseListStylePosition(styleVal["list_style_position"].asString());
+#endif
     if (!styleVal["box_sizing"].isNull())
         s.boxSizing = CSS::parseBoxSizing(styleVal["box_sizing"].asString());
 

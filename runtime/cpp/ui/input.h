@@ -24,16 +24,28 @@ public:
     int minLength = -1;          // -1 = unset; validation-only, never blocks typing
     bool disabled = false;
     std::string inputType = "text";   // "text" | "password"
+    // ── <textarea> ────────────────────────────────────────────────
+    // Multiline mode shares this editor's selection/undo/clipboard code;
+    // only layout and rendering branch. Fixed-height box with soft word
+    // wrap and internal vertical scrolling, like browsers.
+    bool multiline = false;
+    int rows = 2;                     // HTML default
+    int cols = 20;                    // HTML default (ch units)
 
     bool focusable() const override { return !disabled && MorphNode::focusable(); }
+    MorphNode* focusTarget() override { return focusable() ? this : nullptr; }
 
-    // Reserve one text line like browsers: without it an empty input is
-    // only padding + border tall (content height zero).
+    // Reserve text lines like browsers: without it an empty input is only
+    // padding + border tall (content height zero). A textarea reserves
+    // `rows` lines and keeps that as its fixed height.
     void layout(float px, float py, float parentW, float parentH,
                 Renderer* r = nullptr, bool applyMargins = true) override {
         MorphNode::layout(px, py, parentW, parentH, r, applyMargins);
         if (!style.explicitHeight.isSet()) {
-            float need = m_computedFontSize * 1.4f + m_computedPadding[0] + m_computedPadding[2];
+            float lineH = m_computedFontSize * 1.4f;
+            int lines = multiline ? (rows > 0 ? rows : 1) : 1;
+            float need = lineH * (float)lines
+                         + m_computedPadding[0] + m_computedPadding[2];
 #ifdef MORPH_FEATURE_BORDER
             UnitEnv bwEnv = unitEnv(0.0f, r);
             need += resolveUnits(style.borderWidth, bwEnv) * 2.0f;
@@ -41,6 +53,26 @@ public:
             if (h < need) h = need;
             if (contentH < need) contentH = need;
         }
+    }
+
+    // Intrinsic inline width: `cols` characters. Browsers measure the `0`
+    // advance (the `ch` unit), so a monospace default looks right and
+    // proportional fonts stay consistent with CSS `ch`.
+    float contentWidth(Renderer* r) override {
+        if (!multiline || style.explicitWidth.isSet())
+            return MorphNode::contentWidth(r);
+        float fs = resolvedFontSize(r);
+        float chW = r ? r->measureTextWidth("0", fs, resolvedFontWeight())
+                      : fs * 0.6f;
+        int n = cols > 0 ? cols : 1;
+        UnitEnv env = unitEnv(0.0f, r);
+        float pl = resolveUnits(style.padding[3], env);
+        float pr = resolveUnits(style.padding[1], env);
+        float bwH = 0.0f;
+#ifdef MORPH_FEATURE_BORDER
+        bwH = borderOuterH(style, env);
+#endif
+        return chW * (float)n + pl + pr + bwH;
     }
 
     static constexpr int BROWSER_MAX_LENGTH = 524288;
@@ -94,6 +126,43 @@ public:
         }
         return out;
     }
+    // Multiline values keep `\n` (and normalize CR/CRLF to it); tabs expand
+    // to four spaces so the renderer never has to deal with control glyphs.
+    static std::string sanitizeMultilineText(const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (size_t i = 0; i < s.size();) {
+            unsigned char b = (unsigned char)s[i];
+            if (b == '\r') {
+                out += '\n';
+                i++;
+                if (i < s.size() && s[i] == '\n') i++;
+                continue;
+            }
+            if (b == '\t') {
+                out += "    ";
+                i++;
+                continue;
+            }
+            int len = (b < 0x80) ? 1 : ((b >> 5) == 0x6) ? 2 : ((b >> 4) == 0xE) ? 3 : 4;
+            if (i + len > s.size()) break;
+            unsigned cp = 0xFFFD;
+            switch (len) {
+                case 1: cp = b; break;
+                case 2: cp = ((b & 0x1F) << 6) | (s[i+1] & 0x3F); break;
+                case 3: cp = ((b & 0x0F) << 12) | ((s[i+1] & 0x3F) << 6) | (s[i+2] & 0x3F); break;
+                default: cp = ((b & 0x07) << 18) | ((s[i+1] & 0x3F) << 12) | ((s[i+2] & 0x3F) << 6) | (s[i+3] & 0x3F); break;
+            }
+            bool ok = (cp >= 0x20 || cp == 0x0A) && cp != 0x7F &&
+                      (cp < 0xD800 || cp > 0xDFFF) && cp <= 0x10FFFF;
+            if (ok) out.append(s, i, len);
+            i += len;
+        }
+        return out;
+    }
+    std::string sanitizeValue(const std::string& s) const {
+        return multiline ? sanitizeMultilineText(s) : sanitizeInputText(s);
+    }
     static std::string truncateUTF16(const std::string& s, int maxUnits) {
         if (maxUnits <= 0) return "";
         if ((int)s.size() <= maxUnits) { // fast path for ASCII: bytes == units
@@ -130,7 +199,7 @@ public:
 
     void setValue(const std::string& v) {
         // Sanitize + cap to browser limit to prevent OOM via JS/IPC.
-        std::string nv = sanitizeInputText(v);
+        std::string nv = sanitizeValue(v);
         if (utf16Length(nv) > BROWSER_MAX_LENGTH) nv = truncateUTF16(nv, BROWSER_MAX_LENGTH);
         if (value == nv) return;
         // No exceptions in shipped builds (-fno-exceptions): allocation
@@ -197,6 +266,20 @@ public:
     size_t caret = 0;            // insertion point (byte offset into value)
     size_t selAnchor = 0;        // selection anchor; range = [min, max] of {anchor, caret}
     float scrollX = 0;           // horizontal follow-scroll
+    float m_scrollY = 0;         // textarea internal vertical scroll
+    // Multi-line visual lines (soft-wrapped inside each logical line).
+    struct VisualLine { size_t start, end; bool hard; };
+    std::vector<VisualLine> m_lines;
+    float m_lineH = 0.0f;
+    float m_textTop = 0.0f, m_textLeft = 0.0f;
+    float m_viewH = 0.0f;
+    float m_maxScrollY = 0.0f;
+    struct SelRect { float x0, x1, y, h; };
+    std::vector<SelRect> m_selRects;
+    float m_caretYPos = 0.0f, m_overlayH = 0.0f;
+    // Follow-scroll only when the caret moved (not when the user wheels
+    // the textarea away from it).
+    bool m_followCaret = true;
     // Caret blink uses an absolute deadline: the main loop may sleep for the
     // full blink interval (instead of waking every 16 ms), so a dt-based
     // accumulator would miss the toggle after a long idle sleep.
@@ -235,6 +318,7 @@ public:
         caret = s.caret;
         selAnchor = s.selAnchor;
         clampCaret();
+        m_followCaret = true;
         resetBlink();
         m_layoutValid = false;
         markDirty(PaintDirty);
@@ -356,22 +440,34 @@ public:
             return true;
         }
         // Ctrl+Left/Right jump by whole words (Shift extends the selection).
-        if (keyIs(k, "left")) {
+        if (keyIs(k, "left") || keyIs(k, "arrowleft")) {
             if (ctrl) { caret = prevWordBoundary(caret); if (!shift) selAnchor = caret; m_lastEditKind = EditKind::None; onEditVisualChange(); }
             else moveCaret(-1, shift);
             return true;
         }
-        if (keyIs(k, "right")) {
+        if (keyIs(k, "right") || keyIs(k, "arrowright")) {
             if (ctrl) { caret = nextWordBoundary(caret); if (!shift) selAnchor = caret; m_lastEditKind = EditKind::None; onEditVisualChange(); }
             else moveCaret(1, shift);
             return true;
         }
         if (keyIs(k, "home"))  { moveHomeEnd(0, shift); return true; }
         if (keyIs(k, "end"))   { moveHomeEnd(1, shift); return true; }
-        // Single-line inputs: up/down jump to start/end (browser parity).
-        if (keyIs(k, "up"))    { moveHomeEnd(0, shift); return true; }
-        if (keyIs(k, "down"))  { moveHomeEnd(1, shift); return true; }
+        if (keyIs(k, "up") || keyIs(k, "arrowup")) {
+            if (multiline) moveCaretVertical(-1, shift);
+            else moveHomeEnd(0, shift);
+            return true;
+        }
+        if (keyIs(k, "down") || keyIs(k, "arrowdown")) {
+            if (multiline) moveCaretVertical(1, shift);
+            else moveHomeEnd(1, shift);
+            return true;
+        }
         if (keyIs(k, "enter") || keyIs(k, "kp_enter") || keyIs(k, "return")) {
+            if (multiline) {
+                insertText("\n");
+                if (!isAlive(this)) return true;
+                return true;
+            }
             // Single-line inputs never insert a newline (onTextChar rejects
             // control characters), but the keydown must still reach app-level
             // onKeyDown handlers so forms can submit on Enter.
@@ -419,8 +515,22 @@ public:
                 MorphNode::s_mouseCapture = nullptr;
         }
         if (!disabled) {
+            if (e.type == EventType::Scroll && multiline) {
+                float step = m_lineH > 0.0f ? m_lineH * 3.0f : 48.0f;
+                float ny = m_scrollY - e.scroll * step;
+                if (ny < 0.0f) ny = 0.0f;
+                if (ny > m_maxScrollY) ny = m_maxScrollY;
+                if (ny != m_scrollY) {
+                    m_scrollY = ny;
+                    m_followCaret = false;
+                    m_layoutValid = false;
+                    markDirty(PaintDirty);
+                }
+                e.scroll = 0.0f;
+                return true;
+            }
             if (e.type == EventType::MouseDown) {
-                size_t p = charAtX(e.x);
+                size_t p = charAtPos(e.x, e.y);
                 selAnchor = p;
                 caret = p;
                 m_dragSelecting = true;
@@ -430,14 +540,24 @@ public:
                 MorphNode::s_mouseCapture = this;
                 onEditVisualChange();
             } else if (e.type == EventType::DoubleClick) {
-                selectWordAt(charAtX(e.x));
+                selectWordAt(charAtPos(e.x, e.y));
                 // Keep the drag alive: dragging after a double-click extends
                 // the selection by whole words (browser behavior).
                 m_dragSelecting = true;
                 m_wordDragMode = true;
                 onEditVisualChange();
             } else if (e.type == EventType::MouseMove && m_dragSelecting) {
-                size_t p = charAtX(e.x);
+                if (multiline) {
+                    float left, top, right, bottom;
+                    contentBoxMetrics(&left, &top, &right, &bottom);
+                    if (e.y < top || e.y > bottom) {
+                        float step = m_lineH > 0.0f ? m_lineH : 16.0f;
+                        m_scrollY += (e.y < top) ? -step : step;
+                        if (m_scrollY < 0.0f) m_scrollY = 0.0f;
+                        if (m_scrollY > m_maxScrollY) m_scrollY = m_maxScrollY;
+                    }
+                }
+                size_t p = charAtPos(e.x, e.y);
                 if (m_wordDragMode)
                     p = (p >= selAnchor) ? nextWordBoundary(p) : prevWordBoundary(p);
                 if (p != caret) { caret = p; onEditVisualChange(); }
@@ -513,7 +633,9 @@ public:
         auto mixB = [&](bool b) { unsigned char v = b ? 1 : 0; mix(&v, 1); };
         mixStr(value); mixStr(placeholder); mixStr(inputType);
         mixF(x); mixF(y); mixF(w); mixF(h);
-        mixF(scrollX);
+        mixF(scrollX); mixF(m_scrollY);
+        mixB(multiline);
+        { int rw = rows; mix(&rw, sizeof(rw)); int cl = cols; mix(&cl, sizeof(cl)); }
         mixF(effFontSize());
         { unsigned char v = static_cast<unsigned char>(effFontWeight()); mix(&v, 1); }
         mix(style.color, sizeof(float) * 4);
@@ -535,16 +657,23 @@ public:
         m_dispCache.clear();
         m_showPlaceholder = false;
         m_selX0 = m_selX1 = m_caretX = NAN;
-        float availW = w - 2.0f * kPadX;
-        if (availW <= 0.0f) return;
+        m_selRects.clear();
         m_fsCache = effFontSize();
         m_fwCache = effFontWeight();
         m_showPlaceholder = value.empty() && !placeholder.empty();
-        m_dispCache = displayText();
 
         const float* cc = style.color;
         m_phColor[0] = cc[0]; m_phColor[1] = cc[1];
         m_phColor[2] = cc[2]; m_phColor[3] = cc[3] * 0.45f;
+
+        if (multiline) {
+            computeMultilineLayout(r);
+            return;
+        }
+
+        float availW = w - 2.0f * kPadX;
+        if (availW <= 0.0f) return;
+        m_dispCache = displayText();
 
         float textW = r.measureTextWidth(m_dispCache, m_fsCache, m_fwCache);
         float beforeW = r.measureTextWidth(displayPrefix(caret), m_fsCache, m_fwCache);
@@ -560,6 +689,8 @@ public:
         // Line box shared by text, caret and selection highlight — the caret
         // matches the rendered font size (browser behavior).
         m_textY = y + (h - m_fsCache * 1.15f) * 0.5f;
+        m_caretYPos = m_textY;
+        m_overlayH = m_fsCache * 1.15f;
 
         if (focused && !disabled) {
             if (hasSelection() && !m_dispCache.empty()) {
@@ -571,11 +702,200 @@ public:
         }
     }
 
+    // Content-box edges of the editor (border + padding excluded).
+    void contentBoxMetrics(float* left, float* top, float* right, float* bottom) const {
+        float bwL = 0.0f, bwR = 0.0f, bwT = 0.0f, bwB = 0.0f;
+#ifdef MORPH_FEATURE_BORDER
+        UnitEnv env = const_cast<InputNode*>(this)->unitEnv(0.0f, nullptr);
+        bwL = getBorderWidth(style, 3, env);
+        bwR = getBorderWidth(style, 1, env);
+        bwT = getBorderWidth(style, 0, env);
+        bwB = getBorderWidth(style, 2, env);
+#endif
+        *left = x + bwL + m_computedPadding[3];
+        *top = y + bwT + m_computedPadding[0];
+        *right = x + w - bwR - m_computedPadding[1];
+        *bottom = y + h - bwB - m_computedPadding[2];
+    }
+
+    // Greedy word wrap over `value`. Lines are byte ranges excluding the
+    // hard newline; spaces at a soft break are dropped from both lines, so
+    // continuation lines start clean (browser behavior). Overlong words
+    // break per codepoint.
+    void buildVisualLines(Renderer& r, float availW) {
+        m_lines.clear();
+        auto measure = [&](size_t s, size_t e) {
+            return r.measureTextWidth(value.substr(s, e - s), m_fsCache, m_fwCache);
+        };
+        float spaceW = r.measureTextWidth(" ", m_fsCache, m_fwCache);
+        size_t pos = 0;
+        while (true) {
+            size_t nl = value.find('\n', pos);
+            size_t hardEnd = (nl == std::string::npos) ? value.size() : nl;
+            if (pos >= hardEnd) {
+                m_lines.push_back({pos, pos, nl != std::string::npos});
+            } else {
+                size_t s = pos;
+                while (s < hardEnd) {
+                    if (measure(s, hardEnd) <= availW + 0.01f) {
+                        m_lines.push_back({s, hardEnd, nl != std::string::npos});
+                        break;
+                    }
+                    size_t bestEnd = s, bestNext = s;
+                    float lineW = 0.0f;
+                    size_t i = s;
+                    while (i < hardEnd) {
+                        while (i < hardEnd && value[i] == ' ') i++;
+                        if (i >= hardEnd) break;
+                        size_t wordStart = i;
+                        while (i < hardEnd && value[i] != ' ') i++;
+                        size_t wordEnd = i;
+                        float wordW = measure(wordStart, wordEnd);
+                        float gap = (bestEnd > s) ? spaceW : 0.0f;
+                        if (lineW + gap + wordW <= availW + 0.01f) {
+                            lineW += gap + wordW;
+                            bestEnd = wordEnd;
+                            bestNext = wordEnd;
+                            continue;
+                        }
+                        if (bestEnd == s) {
+                            // Not even the first word fits: break inside it.
+                            float acc = 0.0f;
+                            size_t e = wordStart;
+                            for (size_t k = wordStart; k < wordEnd;) {
+                                size_t nk = nextBoundary(value, k);
+                                float cw = measure(k, nk);
+                                if (e > wordStart && acc + cw > availW + 0.01f) break;
+                                acc += cw;
+                                e = nk;
+                                k = nk;
+                            }
+                            if (e == wordStart) e = nextBoundary(value, wordStart);
+                            bestEnd = bestNext = e;
+                        }
+                        break;
+                    }
+                    if (bestEnd == s) {
+                        bestEnd = bestNext = nextBoundary(value, s);
+                    }
+                    m_lines.push_back({s, bestEnd, false});
+                    s = bestNext;
+                    while (s < hardEnd && value[s] == ' ') s++;
+                }
+            }
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        if (m_lines.empty()) m_lines.push_back({0, 0, false});
+    }
+
+    void computeMultilineLayout(Renderer& r) {
+        float left, top, right, bottom;
+        contentBoxMetrics(&left, &top, &right, &bottom);
+        m_textLeft = left;
+        m_textTop = top;
+        m_viewH = bottom - top > 0.0f ? bottom - top : 0.0f;
+        m_lineH = m_fsCache * 1.4f;
+        m_overlayH = m_lineH;
+        m_caretYPos = top;
+        m_dispCache = value;
+        m_lines.clear();
+        if (right - left <= 0.0f || m_viewH <= 0.0f) {
+            m_lines.push_back({0, 0, false});
+            m_maxScrollY = 0.0f;
+            m_scrollY = 0.0f;
+            return;
+        }
+        buildVisualLines(r, right - left);
+        float totalH = m_lineH * (float)m_lines.size();
+        m_maxScrollY = totalH > m_viewH ? totalH - m_viewH : 0.0f;
+
+        // Follow-scroll keeps the caret line inside the viewport.
+        if (focused && !disabled && m_followCaret) {
+            int idx = lineIndexFor(caret);
+            float lineTop = (float)idx * m_lineH;
+            if (lineTop - m_scrollY < 0.0f) m_scrollY = lineTop;
+            if (lineTop + m_lineH - m_scrollY > m_viewH)
+                m_scrollY = lineTop + m_lineH - m_viewH;
+        }
+        m_followCaret = false;
+        if (m_scrollY < 0.0f) m_scrollY = 0.0f;
+        if (m_scrollY > m_maxScrollY) m_scrollY = m_maxScrollY;
+
+        if (!focused || disabled) return;
+        int idx = lineIndexFor(caret);
+        const auto& L = m_lines[idx];
+        size_t local = caret < L.start ? L.start : (caret > L.end ? L.end : caret);
+        float beforeW = r.measureTextWidth(
+            value.substr(L.start, local - L.start), m_fsCache, m_fwCache);
+        m_caretYPos = m_textTop + (float)idx * m_lineH - m_scrollY;
+        if (m_caretOn) m_caretX = m_textLeft + beforeW;
+        if (hasSelection()) {
+            size_t a0 = selStart(), b0 = selEnd();
+            for (size_t i = 0; i < m_lines.size(); i++) {
+                const auto& ln = m_lines[i];
+                size_t a = a0 > ln.start ? a0 : ln.start;
+                size_t b = b0 < ln.end ? b0 : ln.end;
+                if (b <= a) continue;
+                float x0 = m_textLeft + r.measureTextWidth(
+                    value.substr(ln.start, a - ln.start), m_fsCache, m_fwCache);
+                float x1 = m_textLeft + r.measureTextWidth(
+                    value.substr(ln.start, b - ln.start), m_fsCache, m_fwCache);
+                m_selRects.push_back(
+                    {x0, x1, m_textTop + (float)i * m_lineH - m_scrollY, m_lineH});
+            }
+        }
+    }
+
+    int lineIndexFor(size_t pos) const {
+        if (m_lines.empty()) return 0;
+        int idx = 0;
+        for (size_t i = 0; i < m_lines.size(); i++) {
+            if (m_lines[i].start <= pos) idx = (int)i;
+            else break;
+        }
+        return idx;
+    }
+
     // Legacy immediate-mode path (window render() fallback): draws value/
     // placeholder text + selection highlight + caret directly, clipped to
     // the content box.
     void drawTextAndCaret(Renderer& r) {
         computeTextLayout(r);
+
+        if (multiline) {
+            float left, top, right, bottom;
+            contentBoxMetrics(&left, &top, &right, &bottom);
+            r.beginClip(left, top, right - left, bottom - top);
+            if (focused && !disabled) {
+                float hl[4] = {0.20f, 0.56f, 1.0f, 0.35f};
+                for (const auto& sr : m_selRects) {
+                    float x0 = std::min(sr.x0, sr.x1);
+                    float x1 = std::max(sr.x0, sr.x1);
+                    r.drawRect(x0, sr.y, x1 - x0, sr.h, hl);
+                }
+            }
+            if (m_showPlaceholder) {
+                r.drawText(placeholder, m_textLeft, m_textTop - m_scrollY,
+                           m_phColor, TextAlign::Left, m_fsCache, m_fwCache);
+            } else {
+                for (size_t i = 0; i < m_lines.size(); i++) {
+                    const auto& ln = m_lines[i];
+                    if (ln.end <= ln.start) continue;
+                    float y = m_textTop + (float)i * m_lineH - m_scrollY;
+                    if (y + m_lineH < top || y > bottom) continue;
+                    r.drawText(value.substr(ln.start, ln.end - ln.start),
+                               m_textLeft, y, style.color, TextAlign::Left,
+                               m_fsCache, m_fwCache);
+                }
+            }
+            if (!std::isnan(m_caretX) && m_caretYPos + m_overlayH >= top &&
+                m_caretYPos <= bottom)
+                r.drawRect(m_caretX, m_caretYPos, 2.0f, m_overlayH, style.color);
+            r.endClip();
+            return;
+        }
+
         r.beginClip(x + kPadX, y, w - 2.0f * kPadX, h);
 
         if (!std::isnan(m_selX0) && m_selX1 != m_selX0) {
@@ -606,33 +926,61 @@ public:
     // + caret ride FlatRenderNode overlay fields drawn by renderNode between
     // this node's background and its text, clipped to the content box.
     int flattenExtra(RenderFrame& frame, FlatRenderNode& fn) override {
-        const char* txt = nullptr;
-        const float* col = nullptr;
-        if (m_showPlaceholder) { txt = placeholder.c_str(); col = m_phColor; }
-        else if (!m_dispCache.empty()) { txt = m_dispCache.c_str(); col = style.color; }
         fn.clipText = true;
-        fn.textClipPadX = kPadX;
-        fn.caretY = m_textY;
-        fn.caretH = m_fsCache * 1.15f;
+        fn.caretY = m_caretYPos;
+        fn.caretH = m_overlayH;
         fn.selX0 = m_selX0;
         fn.selX1 = m_selX1;
         fn.caretX = m_caretX;
         { float sc[4] = {0.20f, 0.56f, 1.0f, 0.35f}; memcpy(fn.selColor, sc, sizeof(float) * 4); }
         memcpy(fn.caretColor, style.color, sizeof(float) * 4);
+        fn.selRects.clear();
+
+        auto pushOp = [&](const std::string& text, float px, float py, const float* col) {
+            FlatTextOp fto;
+            fto.nodeId = fn.id;
+            fto.text = text;
+            fto.x = px;
+            fto.y = py;
+            fto.color[0] = col[0]; fto.color[1] = col[1];
+            fto.color[2] = col[2]; fto.color[3] = col[3];
+            fto.color[3] *= fn.opacity;   // group opacity, like TextNode
+            fto.align = CSS::TextAlign::Left;
+            fto.centerInk = 1;            // input text is always a solo run
+            fto.fontSize = m_fsCache;
+            fto.fontWeight = m_fwCache;
+            frame.textOps.push_back(std::move(fto));
+        };
+
+        if (multiline) {
+            fn.textClipPadX = m_textLeft - x;
+            for (const auto& sr : m_selRects)
+                fn.selRects.push_back({sr.x0, sr.x1, sr.y, sr.h});
+            int count = 0;
+            if (m_showPlaceholder) {
+                pushOp(placeholder, m_textLeft, m_textTop - m_scrollY, m_phColor);
+                count++;
+            } else {
+                for (size_t i = 0; i < m_lines.size(); i++) {
+                    const auto& ln = m_lines[i];
+                    if (ln.end <= ln.start) continue;
+                    float y = m_textTop + (float)i * m_lineH - m_scrollY;
+                    if (y + m_lineH < m_textTop || y > m_textTop + m_viewH) continue;
+                    pushOp(value.substr(ln.start, ln.end - ln.start),
+                           m_textLeft, y, style.color);
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        fn.textClipPadX = kPadX;
+        const char* txt = nullptr;
+        const float* col = nullptr;
+        if (m_showPlaceholder) { txt = placeholder.c_str(); col = m_phColor; }
+        else if (!m_dispCache.empty()) { txt = m_dispCache.c_str(); col = style.color; }
         if (!txt || !*txt) return 0;
-        FlatTextOp fto;
-        fto.nodeId = fn.id;
-        fto.text = txt;
-        fto.x = m_textX;
-        fto.y = m_textY;
-        fto.color[0] = col[0]; fto.color[1] = col[1];
-        fto.color[2] = col[2]; fto.color[3] = col[3];
-        fto.color[3] *= fn.opacity;   // group opacity, like TextNode
-        fto.align = CSS::TextAlign::Left;
-        fto.centerInk = 1;            // input text is always a solo run
-        fto.fontSize = m_fsCache;
-        fto.fontWeight = m_fwCache;
-        frame.textOps.push_back(fto);
+        pushOp(txt, m_textX, m_textY, col);
         return 1;
     }
 #endif // MORPH_FEATURE_INPUT
@@ -1008,12 +1356,14 @@ private:
 
     bool valueChanged() {
         clampCaret();
+        m_followCaret = true;
         resetBlink();
         markDirty(PaintDirty);
         return fireValueEvents("change");
     }
 
     void onEditVisualChange() {
+        m_followCaret = true;
         resetBlink();
         markDirty(PaintDirty);
     }
@@ -1025,7 +1375,7 @@ private:
 
     void insertText(const std::string& text) {
         // Sanitize first (paste and script paths share the same policy).
-        std::string clean = sanitizeInputText(text);
+        std::string clean = sanitizeValue(text);
         if (clean.empty()) return;
         // Undo grouping decided BEFORE any mutation: single word-char
         // keystrokes coalesce (until 1s idle or a different edit kind);
@@ -1105,7 +1455,32 @@ private:
     }
 
     void moveHomeEnd(bool end, bool extend) {
-        caret = end ? value.size() : 0;
+        if (multiline && !m_lines.empty()) {
+            int idx = lineIndexFor(caret);
+            const auto& L = m_lines[idx];
+            caret = end ? L.end : L.start;
+        } else {
+            caret = end ? value.size() : 0;
+        }
+        if (!extend) selAnchor = caret;
+        onEditVisualChange();
+    }
+
+    // Browser-style Up/Down: preserve the horizontal caret position while
+    // moving one visual (soft-wrapped) line.
+    void moveCaretVertical(int dir, bool extend) {
+        if (m_lines.empty() || m_lineH <= 0.0f) return;
+        int idx = lineIndexFor(caret);
+        const auto& L = m_lines[idx];
+        size_t local = caret < L.start ? L.start : (caret > L.end ? L.end : caret);
+        float x = m_textLeft;
+        if (Renderer* r = m_lastRenderer)
+            x += r->measureTextWidth(value.substr(L.start, local - L.start),
+                                     m_fsCache, m_fwCache);
+        int target = idx + dir;
+        if (target < 0) target = 0;
+        if (target >= (int)m_lines.size()) target = (int)m_lines.size() - 1;
+        caret = charAtLineX(target, x);
         if (!extend) selAnchor = caret;
         onEditVisualChange();
     }
@@ -1119,6 +1494,36 @@ private:
         while (epos < value.size() && isWord(value[epos])) epos++;
         selAnchor = s;
         caret = epos;
+    }
+
+    // Maps a click position to the nearest caret byte offset.
+    size_t charAtPos(float px, float py) {
+        if (!multiline) return charAtX(px);
+        if (m_lines.empty() || m_lineH <= 0.0f || !m_lastRenderer) return 0;
+        int idx = (int)std::floor((py - m_textTop + m_scrollY) / m_lineH);
+        if (idx < 0) idx = 0;
+        if (idx >= (int)m_lines.size()) idx = (int)m_lines.size() - 1;
+        return charAtLineX(idx, px);
+    }
+
+    // Nearest caret offset on one visual line (O(n) in line length).
+    size_t charAtLineX(int idx, float clickX) {
+        Renderer* r = m_lastRenderer;
+        if (!r || idx < 0 || idx >= (int)m_lines.size()) return 0;
+        const auto& L = m_lines[idx];
+        float relX = clickX - m_textLeft;
+        float acc = 0.0f;
+        size_t best = L.start;
+        float bestDist = relX < 0 ? -relX : relX;
+        for (size_t k = L.start; k < L.end;) {
+            size_t nk = nextBoundary(value, k);
+            acc += r->measureTextWidth(value.substr(k, nk - k), m_fsCache, m_fwCache);
+            float d = acc - relX;
+            if (d < 0) d = -d;
+            if (d < bestDist) { bestDist = d; best = nk; }
+            k = nk;
+        }
+        return best;
     }
 
     // Maps a click x-coordinate to the nearest caret byte offset.
