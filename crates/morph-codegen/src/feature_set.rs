@@ -342,6 +342,12 @@ impl FeatureSet {
             if win.renderer == "forge" {
                 self.features.insert("forge".into());
             }
+            if !win.ref_vars.is_empty() {
+                self.features.insert("ref".into());
+                // Handles exist to drive scrolling: link the scroll surface
+                // (flags, scrollbar style fields) with them.
+                self.features.insert("scroll".into());
+            }
             // Reactive runtime: any state/shared/event/effect/channel/mid
             // decl means signals + effect machinery must link. (Static
             // apps with none of these get a loop without the pump calls
@@ -443,6 +449,9 @@ impl FeatureSet {
                 }
             }
             for node in Self::walk(&win.nodes) {
+                if node.node_ref.is_some() {
+                    self.features.insert("ref".into());
+                }
                 if node.node_type == "__text__" || node.node_type == "__expr__" {
                     self.features.insert("text".into());
                     // Inline text flow is core behavior, not an optional
@@ -465,6 +474,9 @@ impl FeatureSet {
                 }
                 if node.node_type == "textarea" {
                     self.features.insert("textarea".into());
+                    // Multiline fields scroll their own text; the scrollbar
+                    // style fields and scroll plumbing live behind SCROLL.
+                    self.features.insert("scroll".into());
                 }
                 if node.node_type == "select" {
                     self.features.insert("select".into());
@@ -738,6 +750,9 @@ impl FeatureSet {
         if self.features.contains("label") {
             h.push("ui/label.h".into());
         }
+        if self.features.contains("ref") {
+            h.push("core/node_handle.h".into());
+        }
         if self.features.contains("event") {
             h.push("core/event.h".into());
         }
@@ -829,6 +844,15 @@ impl FeatureSet {
         }
         if self.features.contains("input") {
             d.push("MORPH_FEATURE_INPUT".into());
+        }
+        if self.features.contains("textarea") {
+            d.push("MORPH_FEATURE_TEXTAREA".into());
+        }
+        if self.features.contains("linebreak") {
+            d.push("MORPH_FEATURE_LINE_BREAK".into());
+        }
+        if self.features.contains("ref") {
+            d.push("MORPH_FEATURE_REF".into());
         }
         if self.features.contains("select") {
             d.push("MORPH_FEATURE_SELECT".into());
@@ -953,6 +977,7 @@ mod tests {
             module_init_calls: Vec::new(),
             extra_headers: Vec::new(),
             state_vars: Vec::new(),
+            ref_vars: Vec::new(),
             reactive_consts: Vec::new(),
             reactive_const_types: Default::default(),
             fn_return_types: Default::default(),
@@ -1002,6 +1027,7 @@ mod tests {
             module_init_calls: Vec::new(),
             extra_headers: Vec::new(),
             state_vars: Vec::new(),
+            ref_vars: Vec::new(),
             reactive_consts: Vec::new(),
             reactive_const_types: Default::default(),
             fn_return_types: Default::default(),

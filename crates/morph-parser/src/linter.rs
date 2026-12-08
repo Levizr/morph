@@ -78,8 +78,16 @@ const NATIVE_GLOBALS: &[&str] = &[
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
 /// This is also the complete set of value exports from the runtime module.
-const MORPH_BUILTINS: &[&str] =
-    &["morphState", "morphEffect", "morphShared", "morphEvent", "useWindow", "Window", "CSS"];
+const MORPH_BUILTINS: &[&str] = &[
+    "morphState",
+    "morphEffect",
+    "morphShared",
+    "morphEvent",
+    "morphRef",
+    "useWindow",
+    "Window",
+    "CSS",
+];
 
 /// Keys codegen reads from `export const windowConfig = {...}`.
 const WINDOW_CONFIG_KEYS: &[&str] = &[
@@ -13237,7 +13245,473 @@ fn lint_state_event_scope(source: &MxSource, content: &str, file_path: &str) -> 
         };
         scope_stmt(stmt, &components, false, listed, 0, false, &offsets, file_path, &mut out);
     }
+    lint_ref_usage(&ret.program, &components, source, &offsets, file_path, &mut out);
     out
+}
+
+/// `morphRef()` surface checks. The handle is deliberately small: only the
+/// scroll metrics/methods are part of the language, `scrollIntoView` takes a
+/// `block` option (no smooth scrolling, no direction arguments), and a
+/// handle must be declared at component-body top level so codegen can emit
+/// one stable storage location per declaration.
+const REF_READ_MEMBERS: &[&str] =
+    &["scrollTop", "scrollLeft", "scrollWidth", "scrollHeight", "clientWidth", "clientHeight"];
+const REF_METHODS: &[&str] = &["scrollTo", "scrollBy", "scrollIntoView"];
+
+struct RefUsage<'a> {
+    components: &'a HashSet<&'a str>,
+    offsets: &'a [usize],
+    file_path: &'a str,
+    out: &'a mut Vec<LintError>,
+    /// Span starts of component function/arrow expressions, so the visitor
+    /// can tell component bodies from ordinary helpers.
+    component_fn_starts: HashSet<u32>,
+    /// `morphRef()` call spans already diagnosed (avoids duplicate reports
+    /// from the declaration and the generic call walk).
+    seen_calls: HashSet<u32>,
+    /// Member spans that were validated as method calls.
+    allowed_member_calls: HashSet<u32>,
+    /// Ref names declared anywhere (member checks are name-based; component
+    /// scoping is already enforced for the declarations themselves).
+    handles: HashSet<String>,
+    component_depth: usize,
+}
+
+impl<'a> RefUsage<'a> {
+    fn collect_component_expr(&mut self, expr: &Expression<'a>) {
+        match expr {
+            Expression::ArrowFunctionExpression(a) => {
+                self.component_fn_starts.insert(a.span.start);
+            }
+            Expression::FunctionExpression(f) => {
+                self.component_fn_starts.insert(f.span.start);
+            }
+            Expression::ParenthesizedExpression(p) => self.collect_component_expr(&p.expression),
+            _ => {}
+        }
+    }
+
+    fn collect_component_declarations(&mut self, vd: &VariableDeclaration<'a>) {
+        for d in &vd.declarations {
+            let Some(name) = binding_ident_name(&d.id) else { continue };
+            if !self.components.contains(name.as_str()) {
+                continue;
+            }
+            if let Some(init) = &d.init {
+                self.collect_component_expr(init);
+            }
+        }
+    }
+
+    fn collect_component_fns(&mut self, program: &Program<'a>) {
+        for stmt in &program.body {
+            match stmt {
+                Statement::FunctionDeclaration(f) => {
+                    if f.id.as_ref().is_some_and(|id| self.components.contains(id.name.as_str())) {
+                        self.component_fn_starts.insert(f.span.start);
+                    }
+                }
+                Statement::VariableDeclaration(vd) => self.collect_component_declarations(vd),
+                Statement::ExportDeclaration(e) => match &e.declaration {
+                    Declaration::FunctionDeclaration(f) => {
+                        if f.id
+                            .as_ref()
+                            .is_some_and(|id| self.components.contains(id.name.as_str()))
+                        {
+                            self.component_fn_starts.insert(f.span.start);
+                        }
+                    }
+                    Declaration::VariableDeclaration(vd) => {
+                        self.collect_component_declarations(vd);
+                    }
+                    _ => {}
+                },
+                Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                        self.component_fn_starts.insert(f.span.start);
+                    }
+                    other => {
+                        // Default-exported arrows/functions arrive as the
+                        // inherited expression variants.
+                        if let Some(expr) = other.as_expression() {
+                            self.collect_component_expr(expr);
+                        }
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn report(&mut self, code: &str, message: String, suggestion: String, start: u32) {
+        scope_error(code, message, suggestion, self.file_path, self.offsets, start, self.out);
+    }
+
+    /// Validate declarations that sit directly in a component body. Only
+    /// this shape feeds the ref collector in the JS walker.
+    fn scan_component_body(&mut self, component: &str, statements: &[Statement<'a>]) {
+        let mut seen: HashSet<String> = HashSet::new();
+        for stmt in statements {
+            let Statement::VariableDeclaration(vd) = stmt else { continue };
+            for decl in &vd.declarations {
+                let Some(Expression::CallExpression(call)) = &decl.init else { continue };
+                if !is_morph_ref_call(call) {
+                    continue;
+                }
+                self.seen_calls.insert(call.span.start);
+                if !call.arguments.is_empty() {
+                    self.report(
+                        "mx-ref-args",
+                        "`morphRef()` takes no arguments".into(),
+                        "Use `const handle = morphRef()` and attach it with `ref={handle}`".into(),
+                        call.span.start,
+                    );
+                }
+                let Some(name) = binding_ident_name(&decl.id) else {
+                    self.report(
+                        "mx-ref-binding",
+                        "`morphRef()` must be assigned to a plain identifier".into(),
+                        "Destructuring and member targets are not supported".into(),
+                        decl.span.start,
+                    );
+                    continue;
+                };
+                if !seen.insert(name.clone()) {
+                    self.report(
+                        "mx-ref-duplicate",
+                        format!("Duplicate ref handle `{name}` in component `{component}`"),
+                        "Declare each `morphRef()` handle only once".into(),
+                        decl.span.start,
+                    );
+                }
+                self.handles.insert(name);
+            }
+        }
+    }
+
+    fn check_member(&mut self, member: &StaticMemberExpression<'a>) {
+        let Expression::Identifier(id) = &member.object else { return };
+        if !self.handles.contains(id.name.as_str()) {
+            return;
+        }
+        let prop = member.property.name.as_str();
+        if REF_READ_MEMBERS.contains(&prop) {
+            return;
+        }
+        if REF_METHODS.contains(&prop) {
+            if !self.allowed_member_calls.contains(&member.span.start) {
+                self.report(
+                    "mx-ref-call",
+                    format!("`{}.{prop}` is a method, not a value", id.name),
+                    format!("Call it as `{}.{prop}(...)`", id.name),
+                    member.span.start,
+                );
+            }
+            return;
+        }
+        self.report(
+            "mx-ref-member",
+            format!("`{}` has no member `{prop}`", id.name),
+            format!(
+                "Supported reads: {}; methods: {}",
+                REF_READ_MEMBERS.join(", "),
+                REF_METHODS.join(", ")
+            ),
+            member.span.start,
+        );
+    }
+
+    fn check_method_call(&mut self, call: &CallExpression<'a>) -> bool {
+        let Some(member) = call.callee.as_member_expression() else { return false };
+        let MemberExpression::StaticMemberExpression(member) = member else { return false };
+        let Expression::Identifier(id) = &member.object else { return false };
+        if !self.handles.contains(id.name.as_str()) {
+            return false;
+        }
+        let prop = member.property.name.as_str();
+        if !REF_METHODS.contains(&prop) && !REF_READ_MEMBERS.contains(&prop) {
+            return false;
+        }
+        if REF_READ_MEMBERS.contains(&prop) {
+            self.allowed_member_calls.insert(member.span.start);
+            self.report(
+                "mx-ref-member",
+                format!("`{}.{prop}` is a property, not a method", id.name),
+                format!("Read it as `{}.{prop}`", id.name),
+                call.span.start,
+            );
+            self.visit_expression(&member.object);
+            for arg in &call.arguments {
+                self.visit_argument(arg);
+            }
+            return true;
+        }
+        self.allowed_member_calls.insert(member.span.start);
+        match prop {
+            "scrollTo" | "scrollBy" => {
+                if call.arguments.len() != 2 {
+                    self.report(
+                        "mx-ref-args",
+                        format!("`{prop}` expects 2 arguments (x, y)"),
+                        format!("Use `{}.{prop}(x, y)`", id.name),
+                        call.span.start,
+                    );
+                }
+            }
+            "scrollIntoView" => self.check_scroll_into_view(call, id.name.as_str()),
+            _ => {}
+        }
+        // Walk the object (and arguments through the default walker) once.
+        self.visit_expression(&member.object);
+        for arg in &call.arguments {
+            self.visit_argument(arg);
+        }
+        true
+    }
+
+    fn check_scroll_into_view(&mut self, call: &CallExpression<'a>, receiver: &str) {
+        if call.arguments.len() > 1 {
+            self.report(
+                "mx-ref-args",
+                "`scrollIntoView` takes at most one options object".into(),
+                "Direction arguments are not supported; use `{ block: \"start\" | \"center\" | \"end\" | \"nearest\" }`"
+                    .into(),
+                call.span.start,
+            );
+            return;
+        }
+        let Some(arg) = call.arguments.first() else { return };
+        let Some(Expression::ObjectExpression(obj)) = arg.as_expression() else {
+            self.report(
+                "mx-ref-args",
+                "`scrollIntoView` options must be an object literal".into(),
+                "Use `scrollIntoView()` or `scrollIntoView({ block: \"center\" })`".into(),
+                call.span.start,
+            );
+            return;
+        };
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = prop else {
+                self.report(
+                    "mx-ref-args",
+                    "`scrollIntoView` does not accept spread options".into(),
+                    "Pass an explicit `block` property".into(),
+                    call.span.start,
+                );
+                continue;
+            };
+            let Some((key, key_start)) = property_key_text(&p.key) else { continue };
+            if key != "block" {
+                let hint = match key.as_str() {
+                    "behavior" => "Smooth scrolling is not supported; use the default instant jump",
+                    "inline" => {
+                        "Horizontal alignment is not configurable; only `block` is supported"
+                    }
+                    _ => "Only `block` is supported",
+                };
+                self.report(
+                    "mx-ref-option",
+                    format!("Unsupported `scrollIntoView` option `{key}`"),
+                    hint.into(),
+                    key_start,
+                );
+                continue;
+            }
+            match &p.value {
+                Expression::StringLiteral(s)
+                    if matches!(s.value.as_str(), "start" | "center" | "end" | "nearest") => {}
+                _ => self.report(
+                    "mx-ref-option",
+                    "`scrollIntoView` `block` must be \"start\", \"center\", \"end\", or \"nearest\""
+                        .into(),
+                    format!("Use `{receiver}.scrollIntoView({{ block: \"nearest\" }})`"),
+                    p.value.span().start,
+                ),
+            }
+        }
+    }
+
+    fn check_jsx(&mut self, node: &JsxNode, in_list: bool) {
+        match node {
+            JsxNode::Element { tag, props, children, line, col, .. } => {
+                if let Some(value) = props.get("ref") {
+                    let is_component = tag.chars().next().is_some_and(char::is_uppercase);
+                    if is_component {
+                        self.jsx_error(
+                            "mx-ref-component",
+                            format!("`ref` on component <{tag}> is not supported"),
+                            "Attach the handle to a native element inside the component".into(),
+                            *line,
+                            *col,
+                        );
+                    } else if in_list {
+                        self.jsx_error(
+                            "mx-ref-list",
+                            format!("`ref` on <{tag}> inside a keyed list item is not supported"),
+                            "One handle cannot track many rows; move the ref outside the list"
+                                .into(),
+                            *line,
+                            *col,
+                        );
+                    } else {
+                        match value {
+                            JsxPropValue::Ref(name) if self.handles.contains(name) => {}
+                            JsxPropValue::Ref(name) => self.jsx_error(
+                                "mx-ref-prop",
+                                format!(
+                                    "`ref={{ {name} }}` on <{tag}> does not name a `const {name} = morphRef()` in this component"
+                                ),
+                                "Declare the handle in the same component body".into(),
+                                *line,
+                                *col,
+                            ),
+                            _ => self.jsx_error(
+                                "mx-ref-prop",
+                                format!("`ref` on <{tag}> must be a bare ref handle"),
+                                "Use `ref={handle}` with a `morphRef()` handle".into(),
+                                *line,
+                                *col,
+                            ),
+                        }
+                    }
+                }
+                for child in children {
+                    self.check_jsx(child, in_list);
+                }
+            }
+            JsxNode::Fragment { children, .. } => {
+                for child in children {
+                    self.check_jsx(child, in_list);
+                }
+            }
+            JsxNode::Conditional { then_branch, else_branch, .. } => {
+                for child in then_branch.iter().chain(else_branch) {
+                    self.check_jsx(child, in_list);
+                }
+            }
+            JsxNode::List { item_template, .. } => self.check_jsx(item_template, true),
+            _ => {}
+        }
+    }
+
+    fn jsx_error(
+        &mut self,
+        code: &str,
+        message: String,
+        suggestion: String,
+        line: usize,
+        col: usize,
+    ) {
+        self.out.push(LintError {
+            severity: "error".into(),
+            code: code.into(),
+            message,
+            suggestion: Some(suggestion),
+            file_path: self.file_path.into(),
+            line,
+            col,
+        });
+    }
+}
+
+fn is_morph_ref_call(call: &CallExpression<'_>) -> bool {
+    matches!(&call.callee, Expression::Identifier(id) if id.name.as_str() == "morphRef")
+}
+
+impl<'a> Visit<'a> for RefUsage<'a> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        let is_component = self.component_fn_starts.contains(&function.span.start);
+        if is_component {
+            if let (Some(id), Some(body)) = (&function.id, &function.body) {
+                let component = id.name.to_string();
+                self.scan_component_body(&component, &body.statements);
+            }
+        }
+        self.component_depth += usize::from(is_component);
+        oxc_ast_visit::walk::walk_function(self, function, flags);
+        self.component_depth -= usize::from(is_component);
+    }
+
+    fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+        let is_component = self.component_fn_starts.contains(&function.span.start);
+        if is_component {
+            if let Some(body) = function.body.as_function_body() {
+                self.scan_component_body("default", &body.statements);
+            }
+        }
+        self.component_depth += usize::from(is_component);
+        oxc_ast_visit::walk::walk_arrow_function_expression(self, function);
+        self.component_depth -= usize::from(is_component);
+    }
+
+    fn visit_variable_declaration(&mut self, decl: &VariableDeclaration<'a>) {
+        for d in &decl.declarations {
+            let Some(Expression::CallExpression(call)) = &d.init else { continue };
+            if !is_morph_ref_call(call) || self.seen_calls.contains(&call.span.start) {
+                continue;
+            }
+            self.seen_calls.insert(call.span.start);
+            self.report(
+                "mx-ref-scope",
+                "`morphRef()` must be declared as `const name = morphRef()` at the top level of a component"
+                    .into(),
+                "Move the declaration into the component body (not inside a callback, branch, or loop)"
+                    .into(),
+                call.span.start,
+            );
+        }
+        oxc_ast_visit::walk::walk_variable_declaration(self, decl);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if is_morph_ref_call(call) && !self.seen_calls.contains(&call.span.start) {
+            self.seen_calls.insert(call.span.start);
+            self.report(
+                "mx-ref-scope",
+                "`morphRef()` must be assigned to a `const` at the top level of a component".into(),
+                "Use `const handle = morphRef()`".into(),
+                call.span.start,
+            );
+        }
+        if self.check_method_call(call) {
+            return;
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.check_member(member);
+        oxc_ast_visit::walk::walk_static_member_expression(self, member);
+    }
+}
+
+fn lint_ref_usage<'a>(
+    program: &Program<'a>,
+    components: &HashSet<&'a str>,
+    source: &MxSource,
+    offsets: &[usize],
+    file_path: &str,
+    out: &mut Vec<LintError>,
+) {
+    let mut usage = RefUsage {
+        components,
+        offsets,
+        file_path,
+        out,
+        component_fn_starts: HashSet::new(),
+        seen_calls: HashSet::new(),
+        allowed_member_calls: HashSet::new(),
+        handles: HashSet::new(),
+        component_depth: 0,
+    };
+    usage.collect_component_fns(program);
+    usage.visit_program(program);
+    // JSX props need the walker's normalized prop values; visit each
+    // component's tree with the declared handle names.
+    let trees: Vec<&JsxNode> = source.components.iter().map(|c| &c.jsx).collect();
+    for tree in trees {
+        usage.check_jsx(tree, false);
+    }
 }
 
 fn property_key_text(key: &PropertyKey<'_>) -> Option<(String, u32)> {

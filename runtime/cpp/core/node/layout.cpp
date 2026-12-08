@@ -86,6 +86,9 @@ static void shiftChildrenSubtree(MorphNode* n, float dx, float dy)
 static bool isTransparentInline(MorphNode* n)
 {
     if (n->style.display != CSS::Display::Inline) return false;
+    // `<br>` is zero-sized and undecorated but is a flow item, not a
+    // transparent wrapper: splicing it away would erase the hard break.
+    if (n->isLineBreak()) return false;
     if (n->style.bgColor[3] != 0.0f) return false;
 #ifdef MORPH_FEATURE_BORDER
     if (!n->style.borderWidth.isZero()) return false;

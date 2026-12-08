@@ -311,7 +311,7 @@
         "file": "elements/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Which HTML-like elements Morph supports — div, span, button, input, headings, and more — and how they compile to native OpenGL nodes instead of a browser DOM.",
+        "description": "Which HTML-like elements Morph supports — div, span, button, input, textarea, select, headings, and more — and how they compile to native OpenGL nodes instead of a browser DOM.",
         "keywords": [
           "morph html elements",
           "morph div span button",
@@ -319,8 +319,30 @@
           "morph native ui nodes",
           "morph jsx elements"
         ],
-        "lastUpdated": "2026-10-25",
+        "lastUpdated": "2026-12-08",
         "publishedAt": "2026-08-18",
+        "priority": 0.8,
+        "changefreq": "weekly"
+      },
+      {
+        "title": "How to Scroll Elements with morphRef",
+        "sidebarTitle": "Scrolling with Refs",
+        "slug": "elements/refs",
+        "file": "elements/refs",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "How to attach a morphRef() scroll handle to a native Morph element: read scrollTop/scrollHeight/clientHeight, move a div or textarea with scrollTo and scrollBy, and reveal nested rows with scrollIntoView.",
+        "keywords": [
+          "morph ref",
+          "morphRef",
+          "morph scrollTo",
+          "morph scrollBy",
+          "morph scrollIntoView",
+          "scroll element morph",
+          "textarea scroll morph"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
         "priority": 0.8,
         "changefreq": "weekly"
       },
@@ -1882,19 +1904,19 @@
         "changefreq": "monthly"
       },
       {
-        "title": "mx-tag-stub — Unimplemented Element",
+        "title": "mx-tag-stub — Unimplemented Element (Retired)",
         "sidebarTitle": "mx-tag-stub",
         "slug": "errors/mx-tag-stub",
         "file": "errors/mx-tag-stub",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Understand mx-tag-stub: registered input select textarea elements without full native behavior, and workarounds.",
+        "description": "Retired mx-tag-stub: no Morph element is a stub anymore. input, textarea, and select ship with native behavior; unknown tags still raise mx-tag.",
         "keywords": [
           "mx-tag-stub",
           "morph select textarea",
           "morph input element"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-08",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -1986,6 +2008,187 @@
         ],
         "lastUpdated": "2026-10-23",
         "publishedAt": "2026-09-21",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-args — Invalid Ref or Scroll Arguments",
+        "sidebarTitle": "mx-ref-args",
+        "slug": "errors/mx-ref-args",
+        "file": "errors/mx-ref-args",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-args: morphRef takes no arguments, scrollTo and scrollBy take two numbers, and scrollIntoView takes one options object.",
+        "keywords": [
+          "mx-ref-args",
+          "morphRef arguments",
+          "morph scrollTo arguments",
+          "morph scrollIntoView options"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-binding — Invalid morphRef Assignment Target",
+        "sidebarTitle": "mx-ref-binding",
+        "slug": "errors/mx-ref-binding",
+        "file": "errors/mx-ref-binding",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-binding: morphRef must be assigned to a plain const identifier, not destructured or stored on an object.",
+        "keywords": [
+          "mx-ref-binding",
+          "morphRef destructuring",
+          "morphRef assignment"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-duplicate — Duplicate Ref Handle",
+        "sidebarTitle": "mx-ref-duplicate",
+        "slug": "errors/mx-ref-duplicate",
+        "file": "errors/mx-ref-duplicate",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-duplicate: two morphRef declarations in one component cannot share a name; declare one handle per scrolling element.",
+        "keywords": [
+          "mx-ref-duplicate",
+          "duplicate morphRef",
+          "morph ref handle name"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-scope — morphRef Outside the Component Body",
+        "sidebarTitle": "mx-ref-scope",
+        "slug": "errors/mx-ref-scope",
+        "file": "errors/mx-ref-scope",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-scope: morphRef must be declared as const name = morphRef() at the top level of a component body, not in callbacks, branches, loops, or module scope.",
+        "keywords": [
+          "mx-ref-scope",
+          "morphRef scope",
+          "morph ref callback declaration"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-member — Unknown Ref Member or Metric Called as a Method",
+        "sidebarTitle": "mx-ref-member",
+        "slug": "errors/mx-ref-member",
+        "file": "errors/mx-ref-member",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-member: morphRef handles expose only scroll metrics and methods; read scrollTop as a property and avoid DOM members such as getBoundingClientRect.",
+        "keywords": [
+          "mx-ref-member",
+          "morphRef scrollTop",
+          "morph ref metric method"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-call — Ref Method Used as a Value",
+        "sidebarTitle": "mx-ref-call",
+        "slug": "errors/mx-ref-call",
+        "file": "errors/mx-ref-call",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-call: scrollTo, scrollBy, and scrollIntoView must be called on the handle, not extracted or passed around as values.",
+        "keywords": [
+          "mx-ref-call",
+          "morphRef scrollTo method",
+          "morph ref method value"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-option — Unsupported scrollIntoView Option",
+        "sidebarTitle": "mx-ref-option",
+        "slug": "errors/mx-ref-option",
+        "file": "errors/mx-ref-option",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-option: scrollIntoView accepts only block with start, center, end, or nearest; behavior smooth and inline are rejected.",
+        "keywords": [
+          "mx-ref-option",
+          "morph scrollIntoView behavior smooth",
+          "morph scrollIntoView block"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-prop — ref Value Is Not a Local Handle",
+        "sidebarTitle": "mx-ref-prop",
+        "slug": "errors/mx-ref-prop",
+        "file": "errors/mx-ref-prop",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-prop: ref must be a bare morphRef handle declared in the same component body; expressions and foreign handles are rejected.",
+        "keywords": [
+          "mx-ref-prop",
+          "morph ref prop",
+          "morphRef forwardRef"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-component — ref on a Component",
+        "sidebarTitle": "mx-ref-component",
+        "slug": "errors/mx-ref-component",
+        "file": "errors/mx-ref-component",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-component: ref attaches to native elements only; put the morphRef handle on the scrolling element inside the component.",
+        "keywords": [
+          "mx-ref-component",
+          "morph ref component",
+          "morphRef component tag"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
+        "priority": 0.7,
+        "changefreq": "monthly"
+      },
+      {
+        "title": "mx-ref-list — ref Inside a Keyed List",
+        "sidebarTitle": "mx-ref-list",
+        "slug": "errors/mx-ref-list",
+        "file": "errors/mx-ref-list",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Fix mx-ref-list: one morphRef handle cannot track every row; attach the handle to the scroll container around the keyed list instead.",
+        "keywords": [
+          "mx-ref-list",
+          "morphRef keyed list",
+          "morph ref list row"
+        ],
+        "lastUpdated": "2026-12-08",
+        "publishedAt": "2026-12-08",
         "priority": 0.7,
         "changefreq": "monthly"
       },
@@ -3300,7 +3503,7 @@
         "file": "future/elements/text-input",
         "status": "future",
         "author": "PIYUSH",
-        "description": "Text input in Morph: caret, focus, selection, undo/redo, and clipboard are shipped in InputNode with user docs; select/textarea and the :focus pseudo-class remain future.",
+        "description": "Text input in Morph: caret, focus, selection, undo/redo, clipboard, textarea wrapping/scrolling, and the select dropdown are shipped in InputNode/SelectNode; the :focus pseudo-class remains future.",
         "keywords": [
           "morph text input",
           "morph caret focus",
@@ -3308,7 +3511,7 @@
           "morph keyboard input",
           "morph input field"
         ],
-        "lastUpdated": "2026-10-25",
+        "lastUpdated": "2026-12-08",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"

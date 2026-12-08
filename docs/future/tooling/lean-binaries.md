@@ -40,7 +40,18 @@ Derived in `morph-build` from the defines list it already receives
 | `MORPH_FEATURE_OWNERSHIP` | `parent`/`modal`/`role` in opts, route `windowConfig`, `[window]` defaults | Follow chain (gated pos-callback registration lets GC drop it); close/create plain paths when off (zero popup bytes) |
 | `MORPH_FEATURE_PAGECACHE` | `navigation.cache != 0` (config, no scan) | `navigate` plain destroy path when `0` |
 | `MORPH_FEATURE_EVENT` (new) | node `events` non-empty | `events.cpp` TU skip; mouse-button callback registration |
+| `MORPH_FEATURE_REF` | `morphRef()` handle declarations | `node_handle.h` include + define; scroll metrics/methods (implies `SCROLL`) |
+| `MORPH_FEATURE_TEXTAREA` | `<textarea>` node | Textarea scroll surface/scrollbar helpers (multiline editing shares the `INPUT` text stack) |
+| `MORPH_FEATURE_SELECT` | `<select>` node | `ui/select.h` whole-file guard |
+| `MORPH_FEATURE_LIST_ITEM` | `<li>` node | `ui/list_item.h` whole-file guard |
+| `MORPH_FEATURE_LABEL` | `<label>` node | `ui/label.h` whole-file guard |
+| `MORPH_FEATURE_LINE_BREAK` | `<br>` node | `ui/line_break.h` whole-file guard |
 | existing CSS flags | unchanged | unchanged |
+
+`MORPH_FEATURE_INPUT` still owns the shared text-field stack: caret,
+selection, undo/redo, clipboard, and the multiline editing mode bit.
+`MORPH_FEATURE_TEXTAREA` only adds the textarea scroll bridge and scrollbar on
+top, so an `<input>`-only app links neither that flag nor the scroll surface.
 
 Deliberately **not** gated: window system (every app opens a window),
 `JsValue`/types (props flow through them), header-only code (zero bytes

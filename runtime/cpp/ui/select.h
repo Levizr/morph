@@ -1,4 +1,7 @@
 #pragma once
+
+#ifdef MORPH_FEATURE_SELECT
+
 #include "../core/node.h"
 #include "rect.h"
 #include <algorithm>
@@ -533,3 +536,5 @@ inline void SelectNode::closePopup()
     markDirty(LayoutDirty);
     invalidatePaintOrder();
 }
+
+#endif // MORPH_FEATURE_SELECT

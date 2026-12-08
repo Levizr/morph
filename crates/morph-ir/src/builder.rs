@@ -375,6 +375,7 @@ impl IRBuilder {
             module_init_calls: Vec::new(),
             extra_headers,
             state_vars: all_state,
+            ref_vars: Vec::new(),
             reactive_consts,
             reactive_const_types: const_types,
             fn_return_types: fn_types,
@@ -671,6 +672,7 @@ impl IRBuilder {
                 );
             }
         }
+        Self::seed_ref_vars(&root_comp.refs, &mut frame, &mut ctx, None, false);
         Self::preseed_sibling_names(root_comp, &mut frame, None);
         Self::seed_mutable_locals(
             root_comp,
@@ -783,6 +785,7 @@ impl IRBuilder {
             module_init_calls: ctx.module_init_calls.clone(),
             extra_headers,
             state_vars: ctx.states.clone(),
+            ref_vars: ctx.ref_vars.clone(),
             reactive_consts: ctx.const_names.clone(),
             reactive_const_types: ctx.const_types.clone(),
             fn_return_types: ctx.fn_types.clone(),
@@ -902,6 +905,7 @@ impl IRBuilder {
                 );
             }
         }
+        Self::seed_ref_vars(&root_comp.refs, &mut frame, &mut ctx, None, true);
         Self::preseed_sibling_names(root_comp, &mut frame, None);
         Self::seed_mutable_locals(
             root_comp,
@@ -1004,6 +1008,7 @@ impl IRBuilder {
             module_init_calls: ctx.module_init_calls.clone(),
             extra_headers,
             state_vars: ctx.states.clone(),
+            ref_vars: ctx.ref_vars.clone(),
             reactive_consts: ctx.const_names.clone(),
             reactive_const_types: ctx.const_types.clone(),
             fn_return_types: ctx.fn_types.clone(),
@@ -1259,6 +1264,35 @@ impl IRBuilder {
         }
         if !setter.is_empty() && setter != emitted_setter {
             frame.renames.insert(setter.to_string(), emitted_setter.to_string());
+        }
+    }
+
+    /// Seed `const name = morphRef()` declarations. Each declaration gets a
+    /// unique C++ handle identifier: app-global statics for entry windows,
+    /// `ctx->…` members for route mounts, instance-mangled names otherwise.
+    fn seed_ref_vars(
+        refs: &[String],
+        frame: &mut InstanceFrame,
+        ctx: &mut BuilderCtx,
+        mangle_prefix: Option<&str>,
+        route: bool,
+    ) {
+        for r in refs {
+            let id = ctx.next_ref;
+            ctx.next_ref += 1;
+            let name = mangle_prefix.map_or_else(
+                || format!("__ref_{id}_{r}"),
+                |prefix| format!("{prefix}_ref_{id}_{r}"),
+            );
+            let expr = if route { format!("ctx->{name}") } else { name.clone() };
+            let mut m = HashMap::new();
+            m.insert("source".into(), r.clone());
+            m.insert("name".into(), name);
+            m.insert("scope".into(), if route { "ctx" } else { "window" }.to_string());
+            m.insert("expr".into(), expr.clone());
+            ctx.ref_vars.push(m);
+            frame.vars.insert(r.clone(), expr);
+            frame.types.insert(r.clone(), "NodeHandle".into());
         }
     }
 
@@ -1540,6 +1574,11 @@ impl IRBuilder {
             }
             if !sv.setter.is_empty() {
                 reserved.entry(sv.setter.as_str()).or_insert("state setter");
+            }
+        }
+        for r in &comp.refs {
+            if !r.is_empty() {
+                reserved.entry(r.as_str()).or_insert("ref handle");
             }
         }
         for f in &comp.inner_functions {
@@ -2881,6 +2920,11 @@ impl IRBuilder {
                 "component <{tag}> does not accept children in v1 ({line}:{col}); pass content via props instead"
             );
         }
+        if call_props.contains_key("ref") {
+            anyhow::bail!(
+                "`ref` on component <{tag}> ({line}:{col}) is not supported; attach `ref={{handle}}` to a native element inside the component instead"
+            );
+        }
         let (target_module, comp) = resolve_binding(graph, &parent_frame.module, tag)
             .map_err(|e| anyhow::anyhow!("{e} (used at {line}:{col})"))?;
         if ctx.stack.iter().any(|(m, c)| m == &target_module && c == &comp.name) {
@@ -2981,6 +3025,13 @@ impl IRBuilder {
                 ));
             }
         }
+        Self::seed_ref_vars(
+            &comp.refs,
+            &mut frame,
+            ctx,
+            Some(&prefix),
+            ctx.signal_prefix == "ctx->",
+        );
         Self::preseed_sibling_names(&comp, &mut frame, Some(&prefix));
         Self::seed_mutable_locals(
             &comp,
@@ -3863,6 +3914,10 @@ impl IRBuilder {
                     });
                 }
                 for (k, v) in props {
+                    if k == "ref" {
+                        apply_ref_prop(&mut node, v, tag, *line, *col, frame, ctx.list_depth)?;
+                        continue;
+                    }
                     if tag == "a"
                         && (k == "href"
                             || k == "target"
@@ -4395,6 +4450,11 @@ struct BuilderCtx<'a> {
     stack: Vec<(PathBuf, String)>,
     channels: Vec<HashMap<String, String>>,
     states: Vec<HashMap<String, String>>,
+    /// `morphRef()` declarations: source/name/scope/expr (see IRWindow).
+    ref_vars: Vec<HashMap<String, String>>,
+    /// Monotonic id for ref handle identifiers (unique per declaration
+    /// site and per component instance).
+    next_ref: usize,
     const_names: Vec<String>,
     const_types: HashMap<String, String>,
     fn_types: HashMap<String, String>,
@@ -4445,6 +4505,8 @@ impl<'a> BuilderCtx<'a> {
             stack: Vec::new(),
             channels: Vec::new(),
             states: Vec::new(),
+            ref_vars: Vec::new(),
+            next_ref: 0,
             const_names: Vec::new(),
             const_types: HashMap::new(),
             fn_types: HashMap::new(),
@@ -4518,6 +4580,47 @@ fn split_quoted_rows(s: &str) -> Vec<String> {
         }
     }
     rows
+}
+
+/// Attach a `ref={handle}` to a native node, validating that the value is a
+/// `morphRef()` handle declared in this component.
+///
+/// Kept out of `build_node_in` (which recurses once per nested element) so the
+/// diagnostics and temporaries here do not enlarge that already large frame.
+#[inline(never)]
+fn apply_ref_prop(
+    node: &mut IRNode,
+    value: &morph_parser::JsxPropValue,
+    tag: &str,
+    line: usize,
+    col: usize,
+    frame: &InstanceFrame,
+    list_depth: usize,
+) -> anyhow::Result<()> {
+    let source = match value {
+        morph_parser::JsxPropValue::Ref(name) => name.as_str(),
+        _ => anyhow::bail!(
+            "`ref` on <{tag}> ({line}:{col}) must be a bare `morphRef()` handle (`ref={{handle}}`); expressions and callbacks are not supported"
+        ),
+    };
+    let is_handle = frame.types.get(source).is_some_and(|ty| ty == "NodeHandle");
+    let Some(expr) = frame.vars.get(source).filter(|_| is_handle) else {
+        anyhow::bail!(
+            "`ref={{ {source} }}` on <{tag}> ({line}:{col}) does not name a `const {source} = morphRef()` in this component"
+        );
+    };
+    if list_depth > 0 {
+        anyhow::bail!(
+            "`ref={{ {source} }}` on <{tag}> ({line}:{col}): refs are not supported inside keyed list items (one handle cannot track many rows)"
+        );
+    }
+    if node.node_ref.is_some() {
+        anyhow::bail!(
+            "duplicate `ref` on <{tag}> ({line}:{col}); one node can only attach to one handle"
+        );
+    }
+    node.node_ref = Some(expr.clone().into_boxed_str());
+    Ok(())
 }
 
 /// Resolve `<Tag />` used in `module` to (owning module, component).
@@ -9385,6 +9488,7 @@ mod tests {
                     init: "0".to_string(),
                     type_arg: None,
                 }],
+                refs: Vec::new(),
                 effects: vec![
                     MxEffect {
                         callback: "() => { console.log(count); }".to_string(),
@@ -9775,6 +9879,7 @@ mod tests {
                     init: "\"light\"".to_string(),
                     type_arg: None,
                 }],
+                refs: Vec::new(),
                 effects: Vec::new(),
                 inner_functions: Vec::new(),
                 consts: Vec::new(),

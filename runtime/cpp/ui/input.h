@@ -274,6 +274,40 @@ public:
     float m_textTop = 0.0f, m_textLeft = 0.0f;
     float m_viewH = 0.0f;
     float m_maxScrollY = 0.0f;
+
+#ifdef MORPH_FEATURE_TEXTAREA
+    // ── morphRef scroll surface ──────────────────────────────────
+    // A textarea scrolls its own text, not child nodes: report and move
+    // m_scrollY instead of the generic scrollY/contentH pair.
+    float scrollTopValue() const override { return multiline ? m_scrollY : 0.0f; }
+    float scrollHeightValue() const override {
+        if (!multiline) return 0.0f;
+        return m_viewH + m_maxScrollY
+               + m_computedPadding[0] + m_computedPadding[2];
+    }
+    float scrollViewportHeight() const override {
+        if (!multiline) return 0.0f;
+        return m_viewH + m_computedPadding[0] + m_computedPadding[2];
+    }
+    float scrollWidthValue() const override {
+        return multiline ? scrollViewportWidth() : 0.0f;
+    }
+    float scrollViewportWidth() const override {
+        return multiline ? w : 0.0f;
+    }
+    bool scrollableY() const override { return multiline && m_maxScrollY > 0.0f; }
+    bool scrollableX() const override { return false; }
+    void setScrollOffset(float x, float y) override {
+        (void)x;
+        if (!multiline) return;
+        float ny = std::clamp(y, 0.0f, m_maxScrollY);
+        if (ny == m_scrollY) return;
+        m_scrollY = ny;
+        m_followCaret = false;
+        m_layoutValid = false;
+        markDirty(PaintDirty);
+    }
+#endif // MORPH_FEATURE_TEXTAREA
     struct SelRect { float x0, x1, y, h; };
     std::vector<SelRect> m_selRects;
     float m_caretYPos = 0.0f, m_overlayH = 0.0f;
@@ -287,6 +321,12 @@ public:
     std::chrono::steady_clock::time_point m_lastUpdate{};
     bool m_caretOn = true;
     bool m_dragSelecting = false;
+#ifdef MORPH_FEATURE_TEXTAREA
+    // Vertical scrollbar drag (multiline): offset from thumb top to grab
+    // point, so the thumb never jumps when the drag starts.
+    bool m_sbDragging = false;
+    float m_sbGrabDY = 0.0f;
+#endif
 
     bool hasSelection() const { return selAnchor != caret; }
     size_t selStart() const { return selAnchor < caret ? selAnchor : caret; }
@@ -511,6 +551,9 @@ public:
         if (e.type == EventType::MouseUp) {
             m_dragSelecting = false;
             m_wordDragMode = false;
+#ifdef MORPH_FEATURE_TEXTAREA
+            m_sbDragging = false;
+#endif
             if (MorphNode::s_mouseCapture == this)
                 MorphNode::s_mouseCapture = nullptr;
         }
@@ -530,6 +573,23 @@ public:
                 return true;
             }
             if (e.type == EventType::MouseDown) {
+#ifdef MORPH_FEATURE_TEXTAREA
+                // Trailing scrollbar: thumb drag / track jump, never a
+                // caret placement.
+                TextScrollbar sb;
+                if (textScrollbarGeometry(&sb) &&
+                    e.x >= sb.trackX && e.x <= sb.trackX + sb.trackW &&
+                    e.y >= sb.trackY && e.y <= sb.trackY + sb.trackH) {
+                    if (e.y >= sb.thumbY && e.y <= sb.thumbY + sb.thumbH)
+                        m_sbGrabDY = e.y - sb.thumbY;
+                    else
+                        m_sbGrabDY = sb.thumbH * 0.5f;
+                    m_sbDragging = true;
+                    MorphNode::s_mouseCapture = this;
+                    scrollbarDragTo(e.y);
+                    return true;
+                }
+#endif
                 size_t p = charAtPos(e.x, e.y);
                 selAnchor = p;
                 caret = p;
@@ -546,7 +606,14 @@ public:
                 m_dragSelecting = true;
                 m_wordDragMode = true;
                 onEditVisualChange();
-            } else if (e.type == EventType::MouseMove && m_dragSelecting) {
+            }
+#ifdef MORPH_FEATURE_TEXTAREA
+            else if (e.type == EventType::MouseMove && m_sbDragging) {
+                scrollbarDragTo(e.y);
+                return true;
+            }
+#endif
+            else if (e.type == EventType::MouseMove && m_dragSelecting) {
                 if (multiline) {
                     float left, top, right, bottom;
                     contentBoxMetrics(&left, &top, &right, &bottom);
@@ -806,8 +873,18 @@ public:
             m_scrollY = 0.0f;
             return;
         }
-        buildVisualLines(r, right - left);
+        const float availW = right - left;
+        buildVisualLines(r, availW);
         float totalH = m_lineH * (float)m_lines.size();
+#ifdef MORPH_FEATURE_SCROLL
+        // Classic-scrollbar gutter: once the text overflows, wrap to the
+        // narrower content width so lines never run under the thumb.
+        if (totalH > m_viewH + 0.01f && style.scrollbarWidth > 0.0f &&
+            availW > style.scrollbarWidth * 2.0f) {
+            buildVisualLines(r, availW - style.scrollbarWidth);
+            totalH = m_lineH * (float)m_lines.size();
+        }
+#endif
         m_maxScrollY = totalH > m_viewH ? totalH - m_viewH : 0.0f;
 
         // Follow-scroll keeps the caret line inside the viewport.
@@ -856,6 +933,96 @@ public:
         }
         return idx;
     }
+
+#ifdef MORPH_FEATURE_TEXTAREA
+    // ── Textarea scrollbar ───────────────────────────────────────
+    // Browser-style overlay thumb on the trailing edge. The wrap width in
+    // computeMultilineLayout reserves `scrollbarWidth` when the text
+    // overflows, so lines never run underneath the thumb.
+    struct TextScrollbar
+    {
+        float trackX = 0, trackY = 0, trackW = 0, trackH = 0;
+        float thumbY = 0, thumbH = 0, radius = 0;
+    };
+
+    bool textScrollbarGeometry(TextScrollbar* sb) const {
+        if (!multiline || m_maxScrollY <= 0.0f || m_viewH <= 0.0f) return false;
+        float sbw = style.scrollbarWidth;
+        if (sbw <= 0.0f) return false;
+        float bwR = 0.0f, bwT = 0.0f, bwB = 0.0f;
+#ifdef MORPH_FEATURE_BORDER
+        UnitEnv env = const_cast<InputNode*>(this)->unitEnv(0.0f, nullptr);
+        bwR = getBorderWidth(style, 1, env);
+        bwT = getBorderWidth(style, 0, env);
+        bwB = getBorderWidth(style, 2, env);
+#endif
+        float trackH = h - bwT - bwB;
+        if (trackH <= 0.0f) return false;
+        float totalH = m_viewH + m_maxScrollY;
+        float thumbH = trackH * (m_viewH / totalH);
+        // Keep the thumb grabbable on very long documents.
+        if (thumbH < 18.0f) thumbH = 18.0f;
+        if (thumbH > trackH) thumbH = trackH;
+        float travel = trackH - thumbH;
+        float p = travel > 0.0f ? (m_scrollY / m_maxScrollY) * travel : 0.0f;
+        if (p < 0.0f) p = 0.0f;
+        if (p > travel) p = travel;
+        float r = style.scrollbarBorderRadius;
+        if (r > thumbH * 0.5f) r = thumbH * 0.5f;
+        if (r > sbw * 0.5f) r = sbw * 0.5f;
+        if (r < 0.5f) r = 0.5f;
+        sb->trackX = x + w - bwR - sbw;
+        sb->trackY = y + bwT;
+        sb->trackW = sbw;
+        sb->trackH = trackH;
+        sb->thumbY = sb->trackY + p;
+        sb->thumbH = thumbH;
+        sb->radius = r;
+        return true;
+    }
+
+    void scrollbarDragTo(float ey) {
+        TextScrollbar sb;
+        if (!textScrollbarGeometry(&sb)) return;
+        float travel = sb.trackH - sb.thumbH;
+        if (travel <= 0.0f) return;
+        float rel = ey - m_sbGrabDY - sb.trackY;
+        rel = std::clamp(rel, 0.0f, travel);
+        float ny = (rel / travel) * m_maxScrollY;
+        if (ny == m_scrollY) return;
+        m_scrollY = ny;
+        m_followCaret = false;
+        m_layoutValid = false;
+        markDirty(PaintDirty);
+    }
+
+    void appendTextScrollbarOps() {
+        TextScrollbar sb;
+        if (!textScrollbarGeometry(&sb)) return;
+        if (style.scrollbarTrackColor[3] > 0.01f) {
+            DrawOp track;
+            track.setRect(sb.trackX, sb.trackY, sb.trackW, sb.trackH,
+                          style.scrollbarTrackColor);
+            m_displayList.push_back(track);
+        }
+        DrawOp thumb;
+        float rr[4] = {sb.radius, sb.radius, sb.radius, sb.radius};
+        thumb.setRounded(sb.trackX, sb.thumbY, sb.trackW, sb.thumbH, rr,
+                         style.scrollbarThumbColor);
+        m_displayList.push_back(thumb);
+    }
+
+    void drawTextScrollbar(Renderer& r) {
+        TextScrollbar sb;
+        if (!textScrollbarGeometry(&sb)) return;
+        if (style.scrollbarTrackColor[3] > 0.01f)
+            r.drawRect(sb.trackX, sb.trackY, sb.trackW, sb.trackH,
+                       style.scrollbarTrackColor);
+        float rr[4] = {sb.radius, sb.radius, sb.radius, sb.radius};
+        r.drawRoundedRect(sb.trackX, sb.thumbY, sb.trackW, sb.thumbH, rr,
+                          style.scrollbarThumbColor);
+    }
+#endif // MORPH_FEATURE_TEXTAREA
 
     // Legacy immediate-mode path (window render() fallback): draws value/
     // placeholder text + selection highlight + caret directly, clipped to
@@ -1007,6 +1174,9 @@ public:
         // Text layout cache for flattenExtra; selection/caret ride the
         // FlatRenderNode overlay fields (see flattenExtra).
         computeTextLayout(r);
+#ifdef MORPH_FEATURE_TEXTAREA
+        appendTextScrollbarOps();
+#endif
 #endif
     }
 
@@ -1254,6 +1424,9 @@ public:
         {
 #ifdef MORPH_FEATURE_INPUT
             drawTextAndCaret(r);
+#ifdef MORPH_FEATURE_TEXTAREA
+            drawTextScrollbar(r);
+#endif
 #endif
             for (auto* child : children)
                 child->draw(r);

@@ -11966,6 +11966,27 @@ impl<'a> CppTranslator<'a> {
             return resolved;
         }
         let obj = self.emit_expression(&m.object);
+        // `morphRef()` handles: metrics are getters, navigation members are
+        // methods. Unsupported members are rejected by `morph check`; the
+        // fallback keeps a hand-built snippet a loud compile error.
+        if let Expression::Identifier(id) = Self::unwrap_expr(&m.object)
+            && self
+                .ctx
+                .var_types
+                .get(id.name.as_str())
+                .is_some_and(|ty| ty == "NodeHandle" || ty.ends_with("::NodeHandle"))
+        {
+            match prop.as_str() {
+                "scrollTop" | "scrollLeft" | "scrollWidth" | "scrollHeight" | "clientWidth"
+                | "clientHeight" => return format!("{obj}.{prop}()"),
+                "scrollTo" | "scrollBy" | "scrollIntoView" => {
+                    return format!("{obj}.{prop}");
+                }
+                other => {
+                    return format!("{obj}.__morph_ref_member_not_supported_{other}");
+                }
+            }
+        }
         if let Expression::Identifier(id) = &m.object {
             if let Some(info) = self.ctx.enums.get(id.name.as_str()) {
                 if let Some(member) = info.member(&prop) {

@@ -12,6 +12,18 @@
 #include "../ui/image.h"
 #include "../ui/input.h"
 #include "../ui/morph_list.h"
+#ifdef MORPH_FEATURE_SELECT
+#include "../ui/select.h"
+#endif
+#ifdef MORPH_FEATURE_LIST_ITEM
+#include "../ui/list_item.h"
+#endif
+#ifdef MORPH_FEATURE_LABEL
+#include "../ui/label.h"
+#endif
+#ifdef MORPH_FEATURE_LINE_BREAK
+#include "../ui/line_break.h"
+#endif
 
 // Defined below; style-array decoders near the top use it.
 static void setLengthOpt(CssLength& dst, const JsonValue& val);
@@ -703,7 +715,7 @@ static MorphNode* deserializeNode(const JsonValue& val,
         node = new TextNode(text);
     } else if (type == "button") {
         node = new RectNode(0, 0, 0, 0);
-    } else if (type == "input") {
+    } else if (type == "input" || type == "textarea") {
         auto* input = new InputNode();
         if (val.has("attrs") && val["attrs"].type() == JsonType::Object) {
             auto& a = val["attrs"];
@@ -721,8 +733,82 @@ static MorphNode* deserializeNode(const JsonValue& val,
             }
             if (a.has("type") && !a["type"].isNull())
                 input->inputType = a["type"].asString();
+            if (type == "textarea") {
+                input->multiline = true;
+                if (a.has("rows") && !a["rows"].isNull())
+                    input->rows = atoi(a["rows"].asString().c_str());
+            }
         }
         node = input;
+#ifdef MORPH_FEATURE_SELECT
+    } else if (type == "select") {
+        auto* select = new SelectNode();
+        std::string wants;
+        if (val.has("attrs") && val["attrs"].type() == JsonType::Object) {
+            auto& a = val["attrs"];
+            if (a.has("value") && !a["value"].isNull())
+                wants = a["value"].asString();
+            if (a.has("disabled") && !a["disabled"].isNull()) {
+                std::string d = a["disabled"].asString();
+                select->disabled = (d == "true" || d == "1");
+            }
+        }
+        // Options are data for the select, never mounted as child boxes.
+        bool chosen = false;
+        if (val.has("children") && val["children"].type() == JsonType::Array) {
+            for (size_t i = 0; i < val["children"].size(); i++) {
+                const JsonValue& child = val["children"][i];
+                if (child["type"].asString() != "option") continue;
+                std::string text = child.has("text") ? child["text"].asString() : "";
+                std::string value = text;
+                bool disabled = false;
+                bool selected = false;
+                if (child.has("attrs") && child["attrs"].type() == JsonType::Object) {
+                    auto& ca = child["attrs"];
+                    if (ca.has("value") && !ca["value"].isNull())
+                        value = ca["value"].asString();
+                    if (ca.has("disabled") && !ca["disabled"].isNull()) {
+                        std::string d = ca["disabled"].asString();
+                        disabled = (d == "true" || d == "1");
+                    }
+                    if (ca.has("selected") && !ca["selected"].isNull()) {
+                        std::string s = ca["selected"].asString();
+                        selected = (s == "true" || s == "1");
+                    }
+                }
+                const std::string& label = text.empty() ? value : text;
+                selected = selected || (!wants.empty() && value == wants)
+                           || (wants.empty() && !chosen && !disabled);
+                if (selected) chosen = true;
+                select->addOption(value, label, selected, disabled);
+            }
+        }
+        node = select;
+#endif
+#ifdef MORPH_FEATURE_LIST_ITEM
+    } else if (type == "li") {
+        auto* item = new ListItemNode();
+        if (val.has("attrs") && val["attrs"].type() == JsonType::Object) {
+            auto& a = val["attrs"];
+            if (a.has("value") && !a["value"].isNull())
+                item->explicitValue = atoi(a["value"].asString().c_str());
+        }
+        node = item;
+#endif
+#ifdef MORPH_FEATURE_LINE_BREAK
+    } else if (type == "br") {
+        node = new LineBreakNode();
+#endif
+#ifdef MORPH_FEATURE_LABEL
+    } else if (type == "label") {
+        auto* label = new LabelNode();
+        if (val.has("attrs") && val["attrs"].type() == JsonType::Object) {
+            auto& a = val["attrs"];
+            if (a.has("htmlFor") && !a["htmlFor"].isNull())
+                label->htmlFor = a["htmlFor"].asString();
+        }
+        node = label;
+#endif
     } else if (type == "img") {
         std::string src, alt;
         if (val.has("attrs") && val["attrs"].type() == JsonType::Object) {
@@ -872,8 +958,10 @@ static MorphNode* deserializeNode(const JsonValue& val,
     if (val.has("w") && !val["w"].isNull()) node->w = val["w"].asFloat();
     if (val.has("h") && !val["h"].isNull()) node->h = val["h"].asFloat();
 
-    // Recurse children with resolved parent style
-    if (val.has("children") && val["children"].type() == JsonType::Array) {
+    // Recurse children with resolved parent style. Select options were
+    // consumed above as option data, not mounted boxes.
+    if (type != "select" && val.has("children") &&
+        val["children"].type() == JsonType::Array) {
         for (size_t i = 0; i < val["children"].size(); i++) {
             MorphNode* child = deserializeNode(val["children"][i], registry, resolved);
             if (child) node->addChild(child);

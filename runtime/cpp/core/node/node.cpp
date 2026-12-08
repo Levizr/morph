@@ -1,8 +1,18 @@
 #include "../node.h"
 #include "../renderer.h"
+#ifdef MORPH_FEATURE_REF
+#include "../node_handle.h"
+#endif
 #include <cmath>
 #include <cstring>
 #include <chrono>
+
+#ifdef MORPH_FEATURE_REF
+namespace morph
+{
+void releaseNodeHandle(MorphNode* node) { NodeHandle::releaseNode(node); }
+} // namespace morph
+#endif
 
 MorphNode* MorphNode::s_lastHoveredNode = nullptr;
 MorphNode* MorphNode::s_focusedNode = nullptr;

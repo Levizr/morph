@@ -207,6 +207,8 @@ pub struct MxComponent {
     pub params: Vec<String>,
     pub jsx: JsxNode,
     pub state_vars: Vec<StateVar>,
+    /// `const name = morphRef()` declarations in the component body.
+    pub refs: Vec<String>,
     pub effects: Vec<MxEffect>,
     pub inner_functions: Vec<InnerFunction>,
     pub consts: Vec<ComponentConst>,

@@ -1,11 +1,16 @@
-# mx-tag-stub — Unimplemented Element
+# mx-tag-stub — Unimplemented Element (Retired)
 
 **Severity:** warning | **Blocks `morph build`:** no
 
-## What this error means
+> **Status:** retired. No registered element is a stub anymore, so `morph check`
+> no longer emits this code. It stays documented so old warnings and links make
+> sense.
 
-The tag is registered but not fully implemented in the native runtime yet —
-currently `<input>`, `<select>`, and `<textarea>`:
+## What this error used to mean
+
+The tag was registered so JSX parsed, but its native control behavior was still
+under construction. The build rendered the element as a plain container and
+warned:
 
 ```
 warning : mx-tag-stub : Tag <select> is registered but not fully implemented
@@ -13,84 +18,22 @@ warning : mx-tag-stub : Tag <select> is registered but not fully implemented
   Learn more: https://morph.levizr.com/docs/errors/mx-tag-stub
 ```
 
-This is a **warning**: the build proceeds, rendering the element as a basic
-container without full native behavior.
+## Current behavior
 
-## Why Morph raises it
+The former stub tags are implemented:
 
-Morph would rather warn than surprise you. These elements exist in the tag
-registry so existing JSX parses, but their native control behavior (caret,
-focus, selection, dropdown popups) is still under construction (see
-[future text input](../future/elements/text-input.md)). Without the warning you would
-stare at a dropdown that never opens and blame your code.
+| Element | Shipped behavior |
+|---|---|
+| `<input>` | Caret, selection, undo/redo, clipboard, validation attributes |
+| `<textarea>` | Soft wrapping, multi-line editing, wheel/scrollbar scrolling, `morphRef()` metrics |
+| `<select>` | Native option popup with keyboard navigation |
 
-## Example that triggers it
-
-```tsx
-// ⚠️ Renders as a plain container, no dropdown behavior — mx-tag-stub
-export default function App() {
-  return (
-    <div>
-      <select>
-        <option value="a">A</option>
-      </select>
-    </div>
-  );
-}
-```
-
-## How to fix
-
-For now, build the interaction from supported primitives:
-
-```tsx
-// ✅ Custom dropdown from div + state + events
-import { morphState } from 'morph';
-
-export default function App() {
-  const [open, setOpen] = morphState(false);
-  const [choice, setChoice] = morphState("a");
-
-  return (
-    <div>
-      <button onClick={() => setOpen((o) => !o)}>{choice}</button>
-      {open && (
-        <div>
-          <button onClick={() => { setChoice("a"); setOpen(false); }}>A</button>
-          <button onClick={() => { setChoice("b"); setOpen(false); }}>B</button>
-        </div>
-      )}
-    </div>
-  );
-}
-```
-
-For text entry, see the [login example](../examples/login.md), which shows
-controlled inputs with validation using currently supported behavior.
-
-Steps:
-
-1. Decide whether you need the native behavior now — if yes, reimplement with
-   `div`/`button` + `morphState` as above.
-2. If the stub rendering is acceptable (static placeholder), leave it and
-   move on; the warning reminds you it is provisional.
-3. Track [text input plans](../future/elements/text-input.md) for full support.
-
-## Tuning this rule
-
-Escalate it while stub behavior is unacceptable in your app:
-
-```json
-{
-  "lint": {
-    "severities": { "mx-tag-stub": "error" }
-  }
-}
-```
+See [Which HTML Elements Morph Supports](../elements/overview.md) for the full
+list and attribute tables. `mx-tag-stub` is no longer reported for any tag; an
+unknown tag is still [`mx-tag`](mx-tag.md).
 
 ## See also
 
 - [mx-tag](mx-tag.md) — tag does not exist at all
+- [Scrolling with refs](../elements/refs.md) — `morphRef()` scroll handles
 - [Which HTML Elements Morph Supports](../elements/overview.md)
-- [Text input plans](../future/elements/text-input.md)
-

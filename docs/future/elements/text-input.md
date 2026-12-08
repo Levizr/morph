@@ -2,18 +2,15 @@
 
 **Status:** shipped (core) · **Priority:** high
 
-> **Note:** The core below is shipped, not a proposal — `InputNode` is a real text field. `select` / `textarea` and the `:focus` pseudo-class remain future.
+> **Note:** The core below is shipped, not a proposal — `InputNode` is a real text field, and `select` / `textarea` shipped on top of it. The `:focus` pseudo-class remains future.
 
-> **Shipped → main docs.** `<input>` behavior (caret, selection, undo/redo, clipboard, attributes) is documented for users in [Elements Overview](../../elements/overview.md#input-attributes). This page keeps what remains.
+> **Shipped → main docs.** `<input>`/`<textarea>` behavior (caret, selection, undo/redo, clipboard, attributes) is documented for users in [Elements Overview](../../elements/overview.md#input-attributes). Scroll handles are in [Scrolling with refs](../../elements/refs.md). This page keeps what remains.
 
-Making `<input>` a real text field. Shipped: `InputNode` (`runtime/cpp/ui/input.h`, ~1000 lines) renders text via the FreeType pipeline with caret, selection, undo/redo, clipboard, and full keyboard editing — key events route to the focused node (`MorphNode::s_focusedNode`, `runtime/cpp/core/window.cpp`).
+Making `<input>` a real text field. Shipped: `InputNode` (`runtime/cpp/ui/input.h`) renders text via the FreeType pipeline with caret, selection, undo/redo, clipboard, and full keyboard editing — key events route to the focused node (`MorphNode::s_focusedNode`, `runtime/cpp/core/window.cpp`). `<textarea>` reuses the same node with soft-wrapped visual lines, an internal vertical scroller, and a trailing scrollbar; `<select>` is a `SelectNode` with a native option popup.
 
 ## Why it matters
 
-The `<input>` element is registered and fully implemented, so users can type into it. `morph check` still flags `select` / `textarea`:
-
-- `morph check` flags them: `registered but not fully implemented in the runtime yet` (`mx-tag-stub`)
-- Keyboard events dispatch to the **focused** node (`s_focusedNode`), falling back to the node under the cursor when nothing has focus
+The text controls are registered and implemented, so users can type into them. Keyboard events dispatch to the **focused** node (`s_focusedNode`), falling back to the node under the cursor when nothing has focus.
 
 ## Current state
 
@@ -26,7 +23,8 @@ The `<input>` element is registered and fully implemented, so users can type int
 | Editing — typing, backspace/delete, arrows, Home/End, Ctrl+A/X/C/V, undo/redo, clipboard, `maxLength`/`password` | ✅ Shipped |
 | `EventType::Focus` / `Blur` + `onFocus`/`onBlur` | ✅ Dispatched through `requestFocus()` (`event.h`, `node.h`) |
 | `:focus` CSS pseudo-class | ❌ Not built |
-| `select` / `textarea` elements | ❌ Same stub status (`STUB_TAGS` in `morph-parser`) |
+| `select` element + option popup | ✅ Shipped (`SelectNode`, `runtime/cpp/ui/select.h`) |
+| `textarea` element + wrapping/scroll/scrollbar | ✅ Shipped (`InputNode::multiline`, `morphRef()` scroll surface) |
 
 ## Planned behavior (remaining)
 
@@ -35,7 +33,7 @@ The `<input>` element is registered and fully implemented, so users can type int
 3. ~~**Caret** — blinking cursor at the insertion point, positioned via the same text-measurement used for layout~~ ✅ Shipped
 4. ~~**Selection** — click-drag + Shift+arrow selection with a highlight rect~~ ✅ Shipped
 5. ~~**Editing** — typing (ASCII + modifiers), backspace/delete, arrows, Home/End, Enter (form semantics), Ctrl+A/X/C/V~~ ✅ Shipped (undo/redo + clipboard included)
-6. **`select` / `textarea`** — once the focus + text plumbing exists, these become small variations (single-line vs multi-line wrap)
+6. ~~**`select` / `textarea`** — once the focus + text plumbing exists, these become small variations (single-line vs multi-line wrap)~~ ✅ Shipped
 
 ## Open questions
 
@@ -54,5 +52,5 @@ Plain fields cover forms; docs, notes, and chat need *rich* text — bold/italic
 2. ~~Text + caret rendering in `InputNode`~~ ✅
 3. ~~Selection + editing shortcuts~~ ✅
 4. `:focus` CSS pseudo-class (Focus/Blur event dispatch is already shipped)
-5. `textarea` (multi-line) + `select` (dropdown)
+5. ~~`textarea` (multi-line) + `select` (dropdown)~~ ✅
 6. `<richtext>` document model + structured clipboard (full support, later)

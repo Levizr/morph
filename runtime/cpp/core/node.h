@@ -13,6 +13,14 @@
 #include "../reactivity/signal.h"
 
 class Renderer;
+class MorphNode;
+
+#ifdef MORPH_FEATURE_REF
+namespace morph
+{
+void releaseNodeHandle(MorphNode* node);
+}
+#endif
 
 enum DirtyFlag : uint8_t {
     Clean        = 0,
@@ -385,6 +393,37 @@ public:
         if (p + t > trackLen) p = trackLen - t;
         *pos = p;
         *size = t;
+    }
+
+    // ── Programmatic scroll surface (morphRef handles) ────────────
+    // Boxes scroll their children through scrollX/scrollY. Text controls
+    // keep their own offsets instead, so handles resolve the same API
+    // through these virtuals rather than poking at generic fields.
+    virtual float scrollTopValue() const { return scrollY; }
+    virtual float scrollLeftValue() const { return scrollX; }
+    virtual float scrollWidthValue() const { return contentW; }
+    virtual float scrollHeightValue() const { return contentH; }
+    virtual float scrollViewportWidth() const { return w; }
+    virtual float scrollViewportHeight() const { return h; }
+    virtual bool scrollableY() const { return scrollYEnabled; }
+    virtual bool scrollableX() const { return scrollXEnabled; }
+    virtual void setScrollOffset(float nx, float ny) {
+        const float maxX =
+            scrollableX() ? std::max(0.0f, scrollWidthValue() - scrollViewportWidth()) : 0.0f;
+        const float maxY =
+            scrollableY() ? std::max(0.0f, scrollHeightValue() - scrollViewportHeight()) : 0.0f;
+        nx = std::clamp(nx, 0.0f, maxX);
+        ny = std::clamp(ny, 0.0f, maxY);
+        if (nx == scrollX && ny == scrollY) return;
+        scrollX = nx;
+        scrollY = ny;
+        scrollTargetX = nx;
+        scrollTargetY = ny;
+        markDirty(PaintDirty);
+        for (auto* c : children) c->markDirty(PaintDirty);
+#ifdef MORPH_FEATURE_POSITION
+        updateStickySubtree();
+#endif
     }
 
     // True while this node has an active hover/programmatic transition (no propagation)
@@ -845,6 +884,9 @@ public:
     bool subtreeMayMove() const;
 
     virtual ~MorphNode() {
+#ifdef MORPH_FEATURE_REF
+        morph::releaseNodeHandle(this);
+#endif
         if (this == s_lastHoveredNode) s_lastHoveredNode = nullptr;
         if (this == s_activePressNode) s_activePressNode = nullptr;
         if (this == s_mouseCapture) s_mouseCapture = nullptr;

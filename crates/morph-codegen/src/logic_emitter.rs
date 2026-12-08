@@ -244,6 +244,14 @@ fn ambient_maps(windows: &[IRWindow], env: &HashMap<String, String>, app_id: &st
         for name in &w.reactive_consts {
             vars.insert(name.clone(), format!("{name}()"));
         }
+        for rv in &w.ref_vars {
+            if let (Some(source), Some(expr)) = (rv.get("source"), rv.get("expr")) {
+                if !source.is_empty() && !expr.is_empty() {
+                    vars.insert(source.clone(), expr.clone());
+                    types.insert(source.clone(), "NodeHandle".to_string());
+                }
+            }
+        }
         types.extend(w.reactive_const_types.iter().map(|(k, v)| (k.clone(), v.clone())));
         types.extend(w.fn_return_types.iter().map(|(k, v)| (k.clone(), v.clone())));
         for ml in &w.mutable_locals {

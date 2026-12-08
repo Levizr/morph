@@ -18,14 +18,14 @@ error : mx-tag : Unknown tag <vidio>
    compiles `.mx` files to native C++, so browser-only patterns cannot pass
    through), shows the broken code, the fixed code, and how to tune the rule.
 3. Errors block `morph build` and dev-mode reloads until fixed. Warnings are
-   reported and never block — but they describe real bugs (missing `key`,
-   stub elements), so fix them too.
+   reported and never block — but they describe real bugs (missing `key`), so
+   fix them too.
 
 Pages marked **(rule)** document a real constraint that `morph check` does not
 report yet — violations surface as build failures or silently ignored code
 instead of a labeled diagnostic. The cause and fix on those pages still apply
 when you hit the underlying problem. Only implemented, triggerable checks are
-listed here: there is no page for a feature that does not exist.
+listed here, plus retired codes kept so old terminal links still resolve.
 
 ## Rule severity
 
@@ -37,7 +37,7 @@ rule off or change its severity in `morph.config.json`:
 {
   "lint": {
     "disable": ["mx-list-key"],
-    "severities": { "mx-tag-stub": "error" }
+    "severities": { "mx-ref-list": "error" }
   }
 }
 ```
@@ -62,12 +62,25 @@ rule off or change its severity in `morph.config.json`:
 ### Elements and props
 
 - [mx-tag](mx-tag.md) — unknown element tag
-- [mx-tag-stub](mx-tag-stub.md) — registered but unimplemented element
+- [mx-tag-stub](mx-tag-stub.md) — retired: no element is a stub anymore
 - [mx-prop](mx-prop.md) — invalid or misspelled prop
 - [mx-img-src](mx-img-src.md) — `<img>` without `src`
 - [mx-event-value](mx-event-value.md) — event handler is not a function
 - [mx-key-misuse](mx-key-misuse.md) — `key` used outside a list
 - [mx-dup-class](mx-dup-class.md) — `class` and `className` used together
+
+### Refs and scrolling
+
+- [mx-ref-args](mx-ref-args.md) — invalid `morphRef()` or scroll arguments
+- [mx-ref-binding](mx-ref-binding.md) — `morphRef()` not assigned to a plain identifier
+- [mx-ref-duplicate](mx-ref-duplicate.md) — two handles share a name
+- [mx-ref-scope](mx-ref-scope.md) — declaration outside the component body
+- [mx-ref-member](mx-ref-member.md) — unknown member or metric called as a method
+- [mx-ref-call](mx-ref-call.md) — method read without calling it
+- [mx-ref-option](mx-ref-option.md) — unsupported `scrollIntoView` option or `block` value
+- [mx-ref-prop](mx-ref-prop.md) — `ref={...}` is not a local handle
+- [mx-ref-component](mx-ref-component.md) — `ref` attached to a component
+- [mx-ref-list](mx-ref-list.md) — `ref` inside a keyed list item
 
 ### Styles
 

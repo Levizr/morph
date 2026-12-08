@@ -1,4 +1,7 @@
 #pragma once
+
+#ifdef MORPH_FEATURE_LABEL
+
 #include "../core/node.h"
 #include "rect.h"
 #include <string>
@@ -57,3 +60,5 @@ private:
         return nullptr;
     }
 };
+
+#endif // MORPH_FEATURE_LABEL

@@ -1319,6 +1319,7 @@ impl<'src> MxWalker<'src> {
         let params: Vec<String> = props.iter().map(|p| p.name.clone()).collect();
 
         let state_vars = self.state_vars_from_body(body);
+        let refs = self.refs_from_body(body);
         let effects = self.effects_from_body(body);
         let inner_functions = self.inner_funcs_from_body(body);
         let mut consts = self.consts_from_body(body);
@@ -1352,6 +1353,7 @@ impl<'src> MxWalker<'src> {
             params,
             jsx,
             state_vars,
+            refs,
             effects,
             inner_functions,
             consts,
@@ -1447,6 +1449,7 @@ impl<'src> MxWalker<'src> {
 
         let (
             state_vars,
+            refs,
             event_subs,
             effects,
             inner_functions,
@@ -1465,6 +1468,7 @@ impl<'src> MxWalker<'src> {
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
+                    Vec::new(),
                 )
             },
             |body| {
@@ -1472,6 +1476,7 @@ impl<'src> MxWalker<'src> {
                 let (body_stmts, mutable_locals) = self.split_body_flow(body, &mut consts);
                 (
                     self.state_vars_from_body(body),
+                    self.refs_from_body(body),
                     self.event_subs_from_body(body),
                     self.effects_from_body(body),
                     self.inner_funcs_from_body(body),
@@ -1493,6 +1498,7 @@ impl<'src> MxWalker<'src> {
             params,
             jsx,
             state_vars,
+            refs,
             effects,
             inner_functions,
             consts,
@@ -1638,6 +1644,27 @@ impl<'src> MxWalker<'src> {
             }
         }
         vars
+    }
+
+    /// `const name = morphRef()` declarations inside a component body.
+    /// Only a bare identifier binding is supported; the linter reports
+    /// destructured or argument-bearing forms.
+    fn refs_from_body(&self, body: &FunctionBody) -> Vec<String> {
+        let mut refs = Vec::new();
+        for stmt in &body.statements {
+            let Statement::VariableDeclaration(vd) = stmt else { continue };
+            for decl in &vd.declarations {
+                let Some(Expression::CallExpression(call)) = &decl.init else { continue };
+                if !matches!(&call.callee, Expression::Identifier(id) if id.name.as_str() == "morphRef")
+                {
+                    continue;
+                }
+                if let Some(name) = binding_ident_name(&decl.id) {
+                    refs.push(name);
+                }
+            }
+        }
+        refs
     }
 
     fn effects_from_body(&self, body: &FunctionBody) -> Vec<MxEffect> {
@@ -1818,6 +1845,7 @@ impl<'src> MxWalker<'src> {
                                 || n == "morphEvent"
                                 || n == "morphOn"
                                 || n == "morphEmit"
+                                || n == "morphRef"
                         })
                     }
                     Some(
@@ -2022,6 +2050,7 @@ impl<'src> MxWalker<'src> {
             let is_morph = matches!(&call.callee, Expression::Identifier(id) if matches!(
                 id.name.as_str(),
                 "morphState" | "morphShared" | "morphEvent" | "morphOn" | "morphEmit"
+                    | "morphRef"
             )) || is_member_expr_callee(&call.callee, "morphState", "");
             if is_morph {
                 return true;
@@ -2047,6 +2076,7 @@ impl<'src> MxWalker<'src> {
                 !(matches!(&call.callee, Expression::Identifier(id) if matches!(
                     id.name.as_str(),
                     "morphState" | "morphShared" | "morphEvent" | "morphOn" | "morphEmit"
+                    | "morphRef"
                 )) || is_member_expr_callee(&call.callee, "morphState", ""))
             }
             Some(_) => true,
@@ -2983,6 +3013,7 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                                         || n == "morphEvent"
                                         || n == "morphOn"
                                         || n == "morphEmit"
+                                        || n == "morphRef"
                                 })
                             } else {
                                 false
@@ -3240,6 +3271,7 @@ impl<'a> Visit<'a> for MxWalker<'_> {
                                 || n == "morphEvent"
                                 || n == "morphOn"
                                 || n == "morphEmit"
+                                || n == "morphRef"
                         })
                     } else {
                         false

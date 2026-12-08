@@ -35,7 +35,8 @@ Morph renders native elements using OpenGL. Not all HTML elements are supported 
 | `<ins>`, `<u>` | Inline text. Underline is not implemented yet. |
 | `<del>`, `<s>` | Inline text. Strikethrough is not implemented yet. |
 | `<q>` | Inline quotation (styled as inline text). |
-| `<label>` | Inline label text. |
+| `<br>` | Hard line break. The break survives inline text flow and starts a new line. |
+| `<label>` | Label text. Put an `id` on a control and use `htmlFor` (or `for`) so clicking the label focuses it; a wrapping label focuses its first focusable control. |
 | `<a>` | Link. `href="/route"` navigates the current window, `target="_blank"` opens a new window, external URLs open in the OS browser. Links are colored but not underlined yet. |
 
 The missing italic, monospace, underline, strikethrough, and baseline effects depend on `font-style`, `font-family`, `text-decoration`, and vertical-align support. Track them in [CSS Finalization for Basic Apps](../future/css/finalization.md#2-typography-and-text-layout).
@@ -45,9 +46,10 @@ The missing italic, monospace, underline, strikethrough, and baseline effects de
 | Element | Notes |
 |---|---|
 | `<button>` | Clickable button. Has default hover/active styles; any author `background-color` or `border-color` overrides those built-in state styles. |
-| `<input>` | Text input field with caret, selection, undo/redo, and clipboard support. |
+| `<input>` | Single-line text field with caret, selection, undo/redo, and clipboard support. |
+| `<textarea>` | Multi-line text field with soft wrapping, caret/selection/undo/clipboard, wheel and scrollbar scrolling, and `morphRef()` scroll metrics. |
+| `<select>` | Dropdown list. Add `<option>` children; the selection opens a native popup with keyboard navigation. |
 | `<img>` | Image display (PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC). |
-| `<select>`, `<textarea>` | Registered but not fully implemented yet (render as inline-block containers; the linter flags them with `mx-tag-stub`). |
 
 ### `<input>` Attributes
 
@@ -59,6 +61,32 @@ The missing italic, monospace, underline, strikethrough, and baseline effects de
 | `disabled` | boolean | Disables editing and focus. |
 | `maxLength` | number | Max characters (browser-parity cap of 524288 when unset). |
 | `minLength` | number | Min characters for validation. |
+
+### `<textarea>` Attributes
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `value` | string | Text content. Newlines (`\n`) create hard line breaks. |
+| `rows` | number | Visible line count (default 2). Sets the initial height; omitted `height` in CSS lets it size to the rows. |
+| `placeholder` | string | Hint text shown when empty. |
+| `disabled` | boolean | Disables editing, focusing, and scrollbar interaction. |
+| `maxLength` | number | Max characters (browser-parity cap of 524288 when unset). |
+| `minLength` | number | Min characters for validation. |
+
+Text that overflows wraps and scrolls vertically. When the scrollbar is
+visible it reserves a gutter on the trailing edge so long lines never run
+underneath the thumb. Use [`morphRef()`](refs.md) to read the scroll offset or
+move the field from code.
+
+### `<select>` Attributes
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `value` | string | Selected option value. The first enabled option is selected when omitted. |
+| `disabled` | boolean | Disables opening the dropdown. |
+
+Each `<option>` takes `value`, `selected`, and `disabled`; its text content is
+the visible label.
 
 ## Special Elements
 
@@ -94,6 +122,7 @@ Declares a native window (alternative to the `windowConfig` export — use one, 
 | `id` | all | Element identifier. |
 | `style` | all | Inline CSS object: `style={{ color: "red" }}`. |
 | `key` | `.map()` lists | List identity for re-renders. |
+| `ref` | native elements | Attaches a `morphRef()` scroll handle. See [Scrolling with refs](refs.md). |
 | `src` | `<img>` | Image path (relative to the project). |
 | `alt` | `<img>` | Alt text (not rendered, but stored). |
 | `href` | `<a>` | Link target. |
@@ -145,6 +174,9 @@ Supported formats: PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC. Images ar
 ## Implementation Notes
 
 - All elements are implemented as C++ classes in `runtime/cpp/ui/` and `runtime/cpp/widgets/`
-- `<button>` → `ButtonNode`, `<input>` → `InputNode`, `<img>` → `ImageNode`, `<div>`/`<span>`/`<body>` → `RectNode` + `TextNode`
+- `<button>` → `ButtonNode`, `<input>`/`<textarea>` → `InputNode`, `<select>` → `SelectNode`,
+  `<label>` → `LabelNode`, `<li>` → `ListItemNode`, `<br>` → `LineBreakNode`,
+  `<img>` → `ImageNode`, `<div>`/`<span>`/`<body>` → `RectNode` + `TextNode`
 - Unsupported tags are caught by the linter (`mx-tag` error) with suggestions via string similarity
-- `<select>` and `<textarea>` render as containers but lack full editing behavior — tracked in [future/text-input](../future/elements/text-input.md)
+- Scroll handles are lazy: `MORPH_FEATURE_REF` and the textarea/select/list/label/line-break flags
+  are only linked when the app uses them

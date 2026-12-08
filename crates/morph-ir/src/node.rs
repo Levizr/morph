@@ -23,6 +23,12 @@ pub struct IRNode {
     pub reactive_text: String,
     pub reactive_class: String,
     pub reactive_style: HashMap<String, String>,
+    /// `ref={handle}` target. Holds the emitted `morph::NodeHandle`
+    /// expression (entry statics are bare names, route mounts use
+    /// `ctx->…`). Empty when the node has no ref. Boxed so a rarely used
+    /// field does not inflate every `IRNode` stack slot in the builder.
+    #[serde(default, rename = "ref")]
+    pub node_ref: Option<Box<str>>,
     pub class_conditional_effects: Vec<IRConditionalClassEffect>,
     pub condition_expr: String,
     pub then_nodes: Vec<Self>,
@@ -88,6 +94,7 @@ impl Default for IRNode {
             reactive_text: String::new(),
             reactive_class: String::new(),
             reactive_style: HashMap::new(),
+            node_ref: None,
             class_conditional_effects: vec![],
             condition_expr: String::new(),
             then_nodes: vec![],
@@ -138,6 +145,12 @@ pub struct IRWindow {
     pub module_init_calls: Vec<String>,
     pub extra_headers: Vec<String>,
     pub state_vars: Vec<HashMap<String, String>>,
+    /// `morphRef()` declarations: `source` (JS name), `name` (C++
+    /// identifier), `scope` (`window` or `ctx`), `expr` (emitted handle
+    /// expression). Window handles are emitted as app-global statics;
+    /// route handles live in the mount context.
+    #[serde(default)]
+    pub ref_vars: Vec<HashMap<String, String>>,
     pub reactive_consts: Vec<String>,
     /// C++ types of reactive const wrappers, keyed by original and mangled
     /// name. Codegen seeds these as ambient types so member access picks

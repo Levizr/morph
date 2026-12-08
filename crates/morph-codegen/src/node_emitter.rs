@@ -1625,6 +1625,9 @@ pub fn emit_node_with_state(
         };
         lines.push(format!("{}{}->{} = {};", indent, node.node_id, member, rhs));
     }
+    if let Some(handle) = &node.node_ref {
+        lines.push(format!("{}{}.attach({});", indent, handle, node.node_id));
+    }
     if let Some(pid) = parent_id {
         lines.push(format!("{pid}->addChild({});", node.node_id));
     }

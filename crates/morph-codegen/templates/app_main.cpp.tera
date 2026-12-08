@@ -54,6 +54,12 @@ static void glfw_error_cb(int code, const char* msg) {
 {% endif %}{% endfor %}
 
 {% endif %}
+{% if ref_decls %}
+// ── morphRef handles (app-global; slots attach/detach with node lifetime) ──
+{% for name in ref_decls %}static morph::NodeHandle {{ name }};
+{% endfor %}
+
+{% endif %}
 {% if premain_code %}
 {{ premain_code }}
 

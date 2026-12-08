@@ -265,6 +265,13 @@ impl<'a> CppEmitter<'a> {
                     state_map.insert(name.to_string(), format!("__st_{name}.get()"));
                 }
             }
+            for rv in &win.ref_vars {
+                if let (Some(source), Some(expr)) = (rv.get("source"), rv.get("expr")) {
+                    if !source.is_empty() && !expr.is_empty() {
+                        state_map.insert(source.clone(), expr.clone());
+                    }
+                }
+            }
             for sv in &win.shared_vars {
                 if let (Some(getter), Some(accessor)) = (sv.get("getter"), sv.get("accessor")) {
                     let ns = sv.get("ns").map_or("", String::as_str);
@@ -464,6 +471,13 @@ impl<'a> CppEmitter<'a> {
                     format!("{name}()")
                 };
                 state_map.insert(name.clone(), read);
+            }
+            for rv in &w.ref_vars {
+                if let (Some(source), Some(expr)) = (rv.get("source"), rv.get("expr")) {
+                    if !source.is_empty() && !expr.is_empty() {
+                        state_map.insert(source.clone(), expr.clone());
+                    }
+                }
             }
             let state_types = ambient_state_types(w);
             for n in logic_emitter::collect_list_nodes(&w.nodes) {
@@ -740,6 +754,23 @@ impl<'a> CppEmitter<'a> {
         ctx.insert("module_init_code", &module_init_code);
         ctx.insert("keyframe_code", &keyframe_code);
         ctx.insert("list_factory_code", &list_factory_code);
+        // Entry-window `morphRef()` handles are app-global statics: node
+        // handlers and keyed-list factories can name them without captures,
+        // and node attachment/detachment manages the slot lifetime.
+        let mut ref_decls: Vec<String> = Vec::new();
+        for w in self.windows {
+            for rv in &w.ref_vars {
+                if rv.get("scope").map(String::as_str) != Some("window") {
+                    continue;
+                }
+                if let Some(name) = rv.get("name").filter(|name| !name.is_empty()) {
+                    if !ref_decls.contains(name) {
+                        ref_decls.push(name.clone());
+                    }
+                }
+            }
+        }
+        ctx.insert("ref_decls", &ref_decls);
         ctx.insert("headers", &headers);
         ctx.insert("extra_headers", &extra_headers);
         ctx.insert("defines", &defines);
@@ -1793,6 +1824,13 @@ fn ambient_state_types(win: &IRWindow) -> std::collections::HashMap<String, Stri
             }
         }
     }
+    for rv in &win.ref_vars {
+        if let Some(source) = rv.get("source") {
+            if !source.is_empty() {
+                types.insert(source.clone(), "NodeHandle".to_string());
+            }
+        }
+    }
     types
 }
 
@@ -1855,6 +1893,13 @@ fn route_state_map(
             format!("{name}()")
         };
         state_map.insert(name.clone(), read);
+    }
+    for rv in &win.ref_vars {
+        if let (Some(source), Some(expr)) = (rv.get("source"), rv.get("expr")) {
+            if !source.is_empty() && !expr.is_empty() {
+                state_map.insert(source.clone(), expr.clone());
+            }
+        }
     }
     state_map
 }
@@ -1937,6 +1982,14 @@ pub fn generate_route_mounts(
                 ty = "JsValue".to_string();
             }
             code.push(format!("    morph::Signal<{ty}> {getter}{{{}}};", route_zero_value(&ty)));
+        }
+        for rv in &win.ref_vars {
+            if rv.get("scope").map(String::as_str) != Some("ctx") {
+                continue;
+            }
+            if let Some(name) = rv.get("name").filter(|name| !name.is_empty()) {
+                code.push(format!("    morph::NodeHandle {name};"));
+            }
         }
         // Mutable body locals: signals seeded by the body effect on every
         // mount (the effect writes through the setter lowering).
@@ -3798,6 +3851,7 @@ mod tests {
             module_init_calls: Vec::new(),
             extra_headers: Vec::new(),
             state_vars: Vec::new(),
+            ref_vars: Vec::new(),
             reactive_consts: Vec::new(),
             reactive_const_types: Default::default(),
             fn_return_types: Default::default(),

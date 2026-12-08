@@ -1,4 +1,7 @@
 #pragma once
+
+#ifdef MORPH_FEATURE_LINE_BREAK
+
 #include "../core/node.h"
 
 // `<br>`: a zero-width inline item the line positioner treats as a hard
@@ -30,3 +33,5 @@ public:
     void executeDisplayList(Renderer&) override {}
     void draw(Renderer&) override {}
 };
+
+#endif // MORPH_FEATURE_LINE_BREAK

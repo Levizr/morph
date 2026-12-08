@@ -1,4 +1,7 @@
 #pragma once
+
+#ifdef MORPH_FEATURE_LIST_ITEM
+
 #include "../core/node.h"
 #include "rect.h"
 #include <cctype>
@@ -231,3 +234,5 @@ private:
                    m.fontSize, m.fontWeight);
     }
 };
+
+#endif // MORPH_FEATURE_LIST_ITEM
