@@ -175,8 +175,8 @@ morph run
 
 | | |
 |---|---|
-| ![llama-chat screenshot 1](examples/llama-chat/screenshots/screenshot-1.png) | ![llama-chat screenshot 2](examples/llama-chat/screenshots/screenshot-2.png) |
-| ![llama-chat screenshot 3](examples/llama-chat/screenshots/screenshot-3.png) | ![llama-chat screenshot 4](examples/llama-chat/screenshots/screenshot-4.png) |
+| ![llama-chat screenshot 1](examples/apps/llama-chat/screenshots/screenshot-1.png) | ![llama-chat screenshot 2](examples/apps/llama-chat/screenshots/screenshot-2.png) |
+| ![llama-chat screenshot 3](examples/apps/llama-chat/screenshots/screenshot-3.png) | ![llama-chat screenshot 4](examples/apps/llama-chat/screenshots/screenshot-4.png) |
 
 ---
 
