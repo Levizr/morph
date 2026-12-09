@@ -8,7 +8,7 @@ Where everything lives, which direction the dependencies point, and which door t
 
 | Path | What it is | Knock when |
 |---|---|---|
-| `crates/` | Rust workspace: the CLI and all translation machinery | Your bug involves anything between source text and `app.cpp` |
+| `crates/` | Rust workspace: the CLI and all translation machinery | Your bug involves anything between source text and `.morph/gen/src/app.cpp` |
 | `runtime/cpp/` | C++ runtime linked into every app (types, UI, renderers, net) | Your bug involves pixels, signals, or anything at app runtime |
 | `tests/` | Translator fixtures (`tests/translate/`) + full-app smoke projects (`tests/runtime/`) | You changed the translator or the runtime and need proof |
 | `docs/` | User docs (`docs/`) and these dev docs (`docs/dev/`, one dir per category) | Behavior changed and users or contributors must hear about it |

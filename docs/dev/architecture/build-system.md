@@ -21,7 +21,7 @@
 ## The journey of `morph build`
 
 ```
-app.cpp + _morph_state.h (+ runtime headers)
+entry.cpp + src/app.cpp + include/morph/{api,routes,state}.h (+ runtime headers)
     │
     ▼
 Compiler (g++/clang++, C++23) — only MORPH_FEATURE_* you actually use
@@ -30,7 +30,7 @@ Compiler (g++/clang++, C++23) — only MORPH_FEATURE_* you actually use
 fingerprint check — skip what hasn't changed (delete stale binaries when the compiler itself changed)
     │
     ▼
-link → .morph/output/<app>
+link → .morph/bin/release/<app>
     │
     ├─ --static? → static_deps: bundle everything into one file
     └─ UPX? → upx: compress the binary (skipped with --no-upx)
@@ -45,7 +45,7 @@ link → .morph/output/<app>
 Rebuilds skip work whose inputs haven't changed. This is a genuine kindness 99% of the time and a genuine trap the other 1%: when the *compiler itself* changes, old fingerprints can go stale and skip a rebuild you needed. The contributor's reflex for any "but I changed the code and nothing happened" mystery:
 
 ```bash
-rm -f .morph/output/<name>*
+rm -f .morph/bin/release/<name>*
 ```
 
 Delete the stale binary first, then rebuild. Fingerprinting skips recompiles when only the compiler changed — the docs at the repo root say so, the clerk insists, and now you know the override.
@@ -78,7 +78,7 @@ Morph pushes every decidable thing to build time: style resolution, Tailwind low
 
 ```bash
 cargo test --workspace
-rm -f .morph/output/<name>* && <repo>/target/debug/morph build --no-upx
+rm -f .morph/bin/release/<name>* && <repo>/target/debug/morph build --no-upx
 <binary> --morph-self-test     # must report 0 failures
 ./tests/runtime/run-selftests.sh
 ```

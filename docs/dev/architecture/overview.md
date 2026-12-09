@@ -21,7 +21,7 @@ Two pages tell this story at different altitudes: [GUI Pipeline](gui-pipeline.md
 |---|---|---|
 | `morph-parser` | Reads text, produces facts (`MxSource`, `ModuleGraph`, lints) | [crate-parser](../crates/crate-parser.md) |
 | `morph-ir` | Thinks: facts → plan (`IRWindow`/`IRNode`, styles, Tailwind, transforms) | [crate-ir](../crates/crate-ir.md) |
-| `morph-codegen` | Writes C++: plan → `app.cpp` + headers, feature-gated | [crate-codegen](../crates/crate-codegen.md) |
+| `morph-codegen` | Writes C++: plan → `.morph/gen/entry.cpp` + `src/app.cpp` + headers, feature-gated | [crate-codegen](../crates/crate-codegen.md) |
 | `morpher` | Translates standalone `.ts` → C++ (escape analysis + intent emit) | [Morpher Internals](../morpher/morpher-internals.md) |
 | `morph-build` | Compiles, fingerprints, links, compresses, serves dev mode | [Build Machine](build-system.md) |
 | `morph-cache` | Global runtime pantry (`~/.morph`), downloads, linkage | [Config, Cache & Versions](../build-cli/config-cache-versions.md) |

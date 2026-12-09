@@ -14,12 +14,12 @@ From the repository root:
 ```sh
 cd tests/runtime/useless/drag-box
 ../../../../target/debug/morph build --no-upx
-./.morph/output/drag-box
+./.morph/bin/release/drag-box
 ```
 
 To build the app with runtime self-test checks enabled, add `--self-test` to
 the build command and then run:
 
 ```sh
-./.morph/output/drag-box --morph-self-test
+./.morph/bin/release/drag-box --morph-self-test
 ```

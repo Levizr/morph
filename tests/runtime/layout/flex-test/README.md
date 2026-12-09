@@ -28,7 +28,7 @@ google-chrome --headless --disable-gpu --no-sandbox \
 
 # 2. Morph (needs an X server, usually on :0):
 /path/to/morph build --no-upx   # deletes stale binary first if rebuilding
-./.morph/output/flex-test &     # 400x930 window titled "Flex Test"
+./.morph/bin/release/flex-test &     # 400x930 window titled "Flex Test"
 import -window <id> morph.png   # find <id> via: xwininfo -root -tree | grep "Flex Test"
 
 # 3. Compare chrome.png vs morph.png: order, packing side and line

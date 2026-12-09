@@ -14,7 +14,7 @@
 // Window instance id. Every window-id literal in user code is interned at
 // build time to a WID (the MID pattern: useWindow("login-a") emits
 // useWindow_WID(3)) — switch-dispatched, zero hash lookups on the hot path.
-// RID (route ids, app::routes::) live in the generated morph_routes.h.
+// RID (route ids, app::routes::) live in the generated `morph/routes.h`.
 using WID = int;
 inline constexpr WID kInvalidWid = -1;
 

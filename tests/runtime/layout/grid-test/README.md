@@ -24,7 +24,7 @@ google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
 
 # Morph (X server usually on :0):
 /path/to/morph build --no-upx
-MORPH_GLFW_X11=1 DISPLAY=:0 ./.morph/output/grid-test &  # window: "Grid Test" 600x560
+MORPH_GLFW_X11=1 DISPLAY=:0 ./.morph/bin/release/grid-test &  # window: "Grid Test" 600x560
 import -window <id> screenshot-morph.png                # xwininfo -root -tree | grep "Grid Test"
 
 # Compare the solid-color cell bounds; all track edges line up within the

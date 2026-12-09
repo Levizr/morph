@@ -56,7 +56,7 @@ def test_rest_and_spread_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-rest-spread"
+    binary = project / ".morph" / "bin" / "release" / "pass-rest-spread"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -84,7 +84,7 @@ def test_rest_and_spread_subset(tmp_path: Path) -> None:
     ]:
         assert expected in lines, f"missing {expected!r} in:\n{run.stdout}"
 
-    generated = (project / ".morph" / "output" / "app.cpp").read_text()
+    generated = (project / ".morph" / "gen" / "src" / "app.cpp").read_text()
     # Every rest call packs a trailing JsArray in source order.
     assert (
         "sum(morph::js_array_pack({morph::js_value_from(1), "

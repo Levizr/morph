@@ -100,10 +100,10 @@ So `app::navbar::loadData()` works **iff** `Navbar.mx` re-exports it; a plain (n
 
 ## 6. C++ Calling Convention
 
-`morph_api.h` declares **all** module bindings (functions, vars, classes — `.mx` and `.ts` alike) with mapping comments; definitions live once at their namespace. Native code includes one header and calls the defining namespace:
+`morph/api.h` declares **all** module bindings (functions, vars, classes — `.mx` and `.ts` alike) with mapping comments; definitions live once at their namespace. Native code includes one header and calls the defining namespace:
 
 ```cpp
-#include "morph_api.h"
+#include "morph/api.h"
 
 void refreshAll() {
     app::utility::loadData();          // defined in utility.ts
@@ -112,14 +112,14 @@ void refreshAll() {
 }
 ```
 
-Decision tree addition (extends the `native-cpp.md` table): *call a TS/TSX function* → `app::<defining_module>::name()`; *find the defining module* → the `// name (path/file:line)` comment in `morph_api.h`.
+Decision tree addition (extends the `native-cpp.md` table): *call a TS/TSX function* → `app::<defining_module>::name()`; *find the defining module* → the `// name (path/file:line)` comment in `morph/api.h`.
 
 ---
 
 ## 7. `.ts` Strategy (DX + performance)
 
 - **One namespace scheme everywhere**: fragments wrap in `app::<ns>` (not `<stem>_logic`).
-- **Keep separate fragment TUs** (one `.ts.cpp` per source, as today) instead of inlining everything into `app.cpp`: parallel compilation, incremental rebuilds (unchanged files skip), and the existing `-ffunction-sections` + `--gc-sections` already dead-strip unused helpers. DX is unaffected — names are predictable and the header is the only surface that matters.
+- **Keep separate fragment TUs** (one `.ts.cpp` per source, as today) instead of inlining everything into `src/app.cpp`: parallel compilation, incremental rebuilds (unchanged files skip), and the existing `-ffunction-sections` + `--gc-sections` already dead-strip unused helpers. DX is unaffected — names are predictable and the header is the only surface that matters.
 - `.ts` → `.mx` calls work today (same binary); `.mx` → `.ts` calls route through the new import resolution (previously bare names that only linked by luck).
 
 ---
@@ -131,8 +131,8 @@ Decision tree addition (extends the `native-cpp.md` table): *call a TS/TSX funct
 | `morph-parser` (`js_walker`) | Inventory classes + exported module vars + default-export mapping; `mx-naming` enforced for `.ts` |
 | `morph-parser` (`linter`) | Unknown/ambiguous specifier lints cover all binding kinds; type-only guidance |
 | `morph-ir` (`builder`) | One binding registry (`{key, kind, ns, name, sig/init, module}`); specifier resolution against full target inventory; re-export alias entries |
-| `morph-codegen` (`cpp`) | Per-namespace definitions for functions/vars/classes; `morph_api.h` declares everything with mapping comments; retire `<stem>_logic` wrapper |
-| `morph-codegen` (`logic_emitter`) | Dev TU + `_morph_state.h`: same qualification, no bare re-declarations |
+| `morph-codegen` (`cpp`) | Per-namespace definitions for functions/vars/classes; `morph/api.h` declares everything with mapping comments; retire `<stem>_logic` wrapper |
+| `morph-codegen` (`logic_emitter`) | Dev TU + `morph/state.h`: same qualification, no bare re-declarations |
 | `morpher` | No changes (already emits all three binding kinds) |
 
 ---
@@ -144,7 +144,7 @@ Decision tree addition (extends the `native-cpp.md` table): *call a TS/TSX funct
 | Design record (this page) | ✅ Shipped | Decided with reviewer 2026-09-17 |
 | Parser inventory (classes, exported vars, default mapping) | ✅ Shipped | `emit_class` existed; inventory was the gap |
 | Builder registry + import resolution + re-export aliases | ✅ Shipped | Generalizes `register_binding`/`register_event`; unknown/ambiguous/cycle = hard errors |
-| Codegen namespaced defs + full `morph_api.h` | ✅ Shipped | Func decls, var externs, moved classes, `using`-aliases; single-pass substitution (no double-qualify) |
+| Codegen namespaced defs + full `morph/api.h` | ✅ Shipped | Func decls, var externs, moved classes, `using`-aliases; single-pass substitution (no double-qualify) |
 | Fragments of graph-member `.ts` skipped | ✅ Shipped | Builder owns graph modules; unimported files keep fragments |
 | `native-cpp.md` binding-call examples | ✅ Shipped | Decision tree + defining-namespace rules |
 | Unified `app::<ns>` fragments (retire `<stem>_logic`) | 📋 Planned | Standalone (unimported) files still use it; unify when touched |

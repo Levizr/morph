@@ -1,6 +1,6 @@
 export const windowConfig = { title: "pass-date", width: 800, height: 600 }
 
-// A Date-typed class field exercises the generated `morph_api.h`, which
+// A Date-typed class field exercises the generated `morph/api.h`, which
 // owns module class definitions (the header must include js_date.h).
 class DateHolder {
   when: Date = new Date(0)

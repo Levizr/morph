@@ -248,7 +248,7 @@ fn default_entry() -> String {
     "src/App.mx".to_string()
 }
 fn default_output() -> String {
-    ".morph/output".to_string()
+    ".morph/bin/release".to_string()
 }
 fn default_type_mode() -> String {
     "infer".to_string()

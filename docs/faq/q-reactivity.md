@@ -32,7 +32,7 @@ Reactivity in Morph is a chain of four native pieces. Each one is a real file yo
 
 ### 1. Signals — `morphState` is a `Signal<T>`
 
-`morphState` compiles down to a `morph::Signal<T>` ([`reactivity/signal.h`](https://github.com/Levizir/morph/blob/main/runtime/cpp/reactivity/signal.h)). A signal holds a value and a list of subscriber effects. In production builds the signals are declared directly in the generated main ([`codegen/templates/app_main.cpp.tera`](https://github.com/Levizir/morph/blob/main/crates/morph-codegen/templates/app_main.cpp.tera)); in dev mode they live in a name-keyed `SignalStore` so they survive hot-reload ([`dev/signal_store.h`](https://github.com/Levizir/morph/blob/main/runtime/cpp/dev/signal_store.h)).
+`morphState` compiles down to a `morph::Signal<T>` ([`reactivity/signal.h`](https://github.com/Levizir/morph/blob/main/runtime/cpp/reactivity/signal.h)). A signal holds a value and a list of subscriber effects. In production builds the signals are declared directly in the generated application TU ([`codegen/templates/app_impl.cpp.tera`](https://github.com/Levizir/morph/blob/main/crates/morph-codegen/templates/app_impl.cpp.tera)); in dev mode they live in a name-keyed `SignalStore` so they survive hot-reload ([`dev/signal_store.h`](https://github.com/Levizir/morph/blob/main/runtime/cpp/dev/signal_store.h)).
 
 ### 2. Effects — `morphEffect` is a `create_effect`
 

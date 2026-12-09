@@ -237,8 +237,10 @@ my-app/
 ├── cpp/                  ← optional custom C++ nodes
 ├── assets/               ← fonts, textures, etc.
 ├── morph.config.json     ← project config
-└── .morph/output/
-    └── app               ← compiled binary
+└── .morph/
+    ├── gen/              ← generated C++ (entry.cpp, src/app.cpp + headers)
+    └── bin/release/
+        └── app           ← compiled binary
 ```
 
 See [Project Structure](docs/getting-started/project-structure.md) and [Configuration](docs/getting-started/configuration.md) for details.

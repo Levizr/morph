@@ -3389,14 +3389,14 @@
         "file": "future/javascript/native-interop",
         "status": "development",
         "author": "PIYUSH",
-        "description": "Complete architecture for Morph's reactive system (state, events, effects) and native C++ interop: module-path identity, namespaced C++ emission, morph_api.h contract, mid addressing, decision tree for native.cpp.",
+        "description": "Complete architecture for Morph's reactive system (state, events, effects) and native C++ interop: module-path identity, namespaced C++ emission, morph/api.h contract, mid addressing, decision tree for native.cpp.",
         "keywords": [
           "morph state events native",
           "app namespace",
-          "morph_api header",
+          "morph api header",
           "mid instance descriptor"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-09",
         "publishedAt": "2026-09-16",
         "priority": "0.9",
         "changefreq": "monthly"
@@ -4392,22 +4392,22 @@
         "changefreq": "monthly"
       },
       {
-        "title": "Why Two Generated Headers? (_morph_state.h vs morph_api.h)",
+        "title": "Why Two Generated Headers? (morph/state.h vs morph/api.h)",
         "sidebarTitle": "Two Generated Headers",
         "slug": "faq/q-headers",
         "file": "faq/q-headers",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Why Morph generates _morph_state.h and morph_api.h instead of one header, which one user C++ includes, why entry state lives at app::app, and why the entry component's own state never uses mid.",
+        "description": "Why Morph generates morph/state.h and morph/api.h instead of one header, which one user C++ includes, why entry state lives at app::app, and why the entry component's own state never uses mid.",
         "keywords": [
           "morph headers",
-          "morph_api.h",
-          "_morph_state.h",
+          "morph/api.h",
+          "morph/state.h",
           "morph app::app",
           "morph mid entry component",
           "morph native header"
         ],
-        "lastUpdated": "2026-09-18",
+        "lastUpdated": "2026-12-09",
         "publishedAt": "2026-09-18",
         "priority": 0.7,
         "changefreq": "monthly"

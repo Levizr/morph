@@ -2,18 +2,18 @@
 
 **Part of:** [Dev Docs](../architecture/overview.md)
 
-`morph-codegen` (`crates/morph-codegen/src/`) is the last Rust your code meets. It takes `IRWindow` trees from `morph-ir` ([crate-ir](crate-ir.md)) and writes the actual deliverables: `app.cpp`, `_morph_state.h`, and `morph_api.h` — plus the `MORPH_FEATURE_*` selection that decides how much runtime your binary ships. Two emitters do the writing, one scanner decides the budget, and a template holds the skeleton. This page maps all four, function by function.
+`morph-codegen` (`crates/morph-codegen/src/`) is the last Rust your code meets. It takes `IRWindow` trees from `morph-ir` ([crate-ir](crate-ir.md)) and writes the actual deliverables: `.morph/gen/entry.cpp` (event-loop skeleton), `.morph/gen/src/app.cpp` (application logic), and the canonical headers under `.morph/gen/include/morph/` (`api.h`, `routes.h`, `state.h`) — plus the `MORPH_FEATURE_*` selection that decides how much runtime your binary ships. Two emitters do the writing, one scanner decides the budget, and two templates hold the source split. This page maps all four, function by function.
 
 ## The assembly line (`cpp/mod.rs`): `CppEmitter::emit`
 
-`CppEmitter::new(windows).emit(output_dir)` runs the whole backend in order:
+`CppEmitter::new(windows).emit(gen_dir)` runs the whole backend in order:
 
 1. **Scan features.** `FeatureSet::scan(windows)` → `required_headers()` + `required_defines()`. Only used runtime features get compiled in — the guest-list model from [The Build Machine](../architecture/build-system.md).
 2. **Collect state decls.** Every `state_vars` entry becomes `{signal_name: __st_<name>, type, init}` (via `infer_cpp_type`; array-literal `JsArray` inits normalize to `JsArray{}`). Body-flow mutable locals (`mutable_locals`) get a signal too, zero-initialized for their inferred type and flagged `body_local` — the component's setup effect seeds the real value before any node reads it. Shared vars resolve through `shared_expr(ns, accessor)`; module bindings (functions/vars/classes) rewrite to their defining namespaces (aliases contribute nothing — they were never local).
-3. **Dedupe events.** `event_decls` deduped by identity key; then the **channel lowering**: every `morph::channel("<id>")` placeholder (shared with the dev TU) is string-replaced with its static accessor expression (`event_expr(ns, accessor)`), so *no string lookup survives in `app.cpp`*. The build TU speaks in statics; only the dev TU keeps the string registry.
+3. **Dedupe events.** `event_decls` deduped by identity key; then the **channel lowering**: every `morph::channel("<id>")` placeholder (shared with the dev TU) is string-replaced with its static accessor expression (`event_expr(ns, accessor)`), so *no string lookup survives in `entry.cpp`*. The build TU speaks in statics; only the dev TU keeps the string registry.
 4. **Build the `state_map`.** Getters → `__st_<name>.get()` (or `{shared}.get()`), setters → `__st_<name>.set` (or `{shared}.set`); mutable body locals map like state for JSX reads, and `route_state_map` maps them onto `ctx-><name>` for route mounts. This map is the *only* place user-visible names become C++ — every downstream emitter just substitutes through it.
-5. **Render the template.** `app_main.cpp.tera` (baked in via `include_str!("../../templates/app_main.cpp.tera")`) filled with window code from `node_emitter`, logic from `logic_emitter`, `shared_decls`, keyframes, and the self-test (`generate_self_test` — the `--morph-self-test` body).
-6. **Write the headers.** `generate_morph_api_header` (plus `generate_morph_api_header_dev` for the dev TU): shared-store accessors, `emit_`/`notify_` channel wrappers, `MID_*` constants with `mid_header_entries`, `using`-aliases for re-exports (`alias_wrapper`), `extern` var decls, with class entries relocated correctly (`move_class_entry`, `premain_names`).
+5. **Render the templates.** `app_impl.cpp.tera` (baked in via `include_str!`) filled with window code from `node_emitter`, logic from `logic_emitter`, `shared_decls`, keyframes, and the self-test (`generate_self_test` — the `--morph-self-test` body); `entry_main.cpp.tera` renders the bare event loop around it.
+6. **Write the source split and headers.** The application template renders to `src/app.cpp`; the event-loop template renders to `entry.cpp`, calling `__morph_run_module_inits()`, `__morph_setup_windows()`, and `morph_self_test()`. `generate_morph_api_header` (plus `generate_morph_api_header_dev` for the dev TU): shared-store accessors, `emit_`/`notify_` channel wrappers, `MID_*` constants with `mid_header_entries`, `using`-aliases for re-exports (`alias_wrapper`), `extern` var decls, with class entries relocated correctly (`move_class_entry`, `premain_names`).
 
 ## The scene painter (`node_emitter.rs`): `emit_node`
 
@@ -45,7 +45,7 @@ State substitution deserves emphasis: reactive expressions rewrite names through
 | `emit_init` | Startup wiring |
 | `emit_includes` (+ `dev_features`) | Include set: dev TU gets everything, build TU gets the feature subset |
 | `collect_premain`, `emit_native_block`, `strip_static_function` | User functions/classes hoisted before `main`, native blocks spliced in, dev TUs get `MID` dispatch defs |
-| `generate_state_header` | `_morph_state.h`: signal declarations + per-module wrappers (skipping shared wrappers owned by `morph_api.h`, instance signals, and lambdas/`main` during function extraction) |
+| `generate_state_header` | `morph/state.h`: signal declarations + per-module wrappers (skipping shared wrappers owned by `morph/api.h`, instance signals, and lambdas/`main` during function extraction) |
 
 Ambient context flows through `AmbientMaps` (`ambient_maps`): the aggregated state/event/module maps every `translate_*` reads. `has_input` detects input nodes for special handling; `split_top_level` / `has_word` are the textual scalpels.
 
@@ -59,9 +59,14 @@ The design bet: **style-gated compilation**. Your app pays for what it styles, t
 
 Twenty lines. It exists, it is not production, and this paragraph is its entire documentation until someone adopts it. (The `versions/runtime/rust.json` placeholder tells the same story from the release side.)
 
-## The skeleton (`templates/app_main.cpp.tera`)
+## The skeletons (`templates/app_impl.cpp.tera` + `entry_main.cpp.tera`)
 
-The Tera template every app hangs on: window setup, node construction slots, logic slots, shared declarations wrapped in their conditional namespace blocks, keyframe registration, self-test hook. Emitters fill slots; nobody hand-edits generated output. If generated `app.cpp` looks structurally wrong (right nodes, wrong scaffolding), the template — not an emitter — is the suspect.
+Two Tera templates split the generated program:
+
+- **`app_impl.cpp.tera` → `src/app.cpp`** — the application translation unit: state signals, premain code, `mid` accessors, list factories, self-test, route mounts, module initializers, user C++ includes, and `__morph_setup_windows()`, which builds every window.
+- **`entry_main.cpp.tera` → `entry.cpp`** — a small, stable event-loop skeleton: GLFW bootstrap, argument handling, the idle/wake loop, and teardown. It owns no app logic, so the hot path changes only when the runtime loop changes.
+
+Emitters fill slots; nobody hand-edits generated output. If generated source looks structurally wrong (right nodes, wrong scaffolding), the template — not an emitter — is the suspect. App logic stays in one application TU because user-imported `.cpp` definitions must remain visible to the route and window handler code in the same unit.
 
 ## The dev/build TU split, once more with feeling
 
@@ -74,7 +79,7 @@ Both TUs emit the same function-local statics so hot-reload and AOT agree on ide
 | Change node construction output | `node_emitter.rs` `emit_node` + `set_style` |
 | Change reactive behavior wiring | `logic_emitter.rs` `emit_node_effects` family |
 | Change state/signal declarations | `generate_state_header` / `emit_signal_statics` (+ `cpp/mod.rs` `state_decls`) |
-| Change the native contract | `generate_morph_api_header` (+ `_dev` variant) — this header is sacred, see the interop guides |
+| Change the native contract | `generate_morph_api_header` (+ `_dev` variant) — `morph/api.h` is sacred, see the interop guides |
 | Add a compilable feature | Runtime code + `feature_set.rs` rule + `scan_reactive` entry + fixture exercising it statically *and* reactively |
 | Fix dev/build disagreement | TU-split functions first, shared emitters second |
 
@@ -83,7 +88,7 @@ Both TUs emit the same function-local statics so hot-reload and AOT agree on ide
 ```bash
 cargo test -p morph-codegen
 cargo test --workspace
-rm -f .morph/output/<name>* && <repo>/target/debug/morph build --no-upx
+rm -f .morph/bin/release/<name>* && <repo>/target/debug/morph build --no-upx
 <binary> --morph-self-test && ./tests/runtime/run-selftests.sh
 ```
 

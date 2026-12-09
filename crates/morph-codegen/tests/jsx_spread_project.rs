@@ -34,7 +34,8 @@ fn jsx_spread_project_builds_ir_and_emits_member_reads() {
     let out_dir = std::env::temp_dir().join(format!("morph_jsx_spread_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out_dir);
     morph_codegen::CppEmitter::new(&windows).emit(&out_dir).expect("emit jsx-spread C++");
-    let app_cpp = std::fs::read_to_string(out_dir.join("app.cpp")).expect("read app.cpp");
+    let app_cpp = std::fs::read_to_string(out_dir.join(morph_codegen::cpp::paths::APP_CPP))
+        .expect("read src/app.cpp");
 
     // Module const spreads read through namespace-qualified members.
     assert!(
@@ -43,7 +44,7 @@ fn jsx_spread_project_builds_ir_and_emits_member_reads() {
     );
     // The binding must be qualified exactly once (the prop text is
     // translated again when the component body is emitted).
-    assert!(!app_cpp.contains("::::"), "double-qualified prop binding in app.cpp");
+    assert!(!app_cpp.contains("::::"), "double-qualified prop binding in src/app.cpp");
     // Component-local const spreads stay local and state-backed reads keep
     // their signal getter.
     assert!(app_cpp.contains(r#"local()["title"]"#), "missing local spread read: {app_cpp}");

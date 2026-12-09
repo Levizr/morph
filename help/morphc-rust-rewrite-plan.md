@@ -67,7 +67,8 @@ morph/                              # Single repo, everything here
 │   │   ├── src/logic_emitter.rs
 │   │   ├── src/feature_set.rs
 │   │   └── templates/
-│   │       ├── app_main.cpp.tera
+│   │       ├── app_impl.cpp.tera
+│   │       ├── entry_main.cpp.tera
 │   │       ├── window.cpp.tera
 │   │       ├── node_rect.cpp.tera
 │   │       ├── node_text.cpp.tera

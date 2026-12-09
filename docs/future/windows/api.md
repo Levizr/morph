@@ -67,10 +67,10 @@ Route/id strings above are what you write — at build time they lower to intege
 
 ### Controlling windows from C++ (`app::windows::*`)
 
-Native code (`native.cpp`) gets the same power with no JS round-trip — tray icons, global hotkeys, and C++-initiated flows. Shipped in the per-project `morph_api.h` next to the state wrappers, documented in `native-cpp.md`:
+Native code (`native.cpp`) gets the same power with no JS round-trip — tray icons, global hotkeys, and C++-initiated flows. Shipped in the per-project `morph/api.h` next to the state wrappers, documented in `native-cpp.md`:
 
 ```cpp
-#include "morph_api.h"
+#include "morph/api.h"
 
 // RID in, WID out — same integers the JSX lowers to
 int wid = app::windows::open(app::routes::kSettings, {.width = 500});
@@ -169,7 +169,7 @@ Lowering detail: string literals never reach the runtime. The manifest pass owns
 | `WindowManager` (register/close/allClosed) | ✅ Shipped |
 | `new Window` / `useWindow` / `navigate` / `close` / `show` / `hide` / `closed` / `title` / `on('close')` | ✅ Shipped ([main docs](../../api/windows.md)) |
 | `Window` / `App` classes (full surface: `ready`, `load`, `id`, `width`/`height` props, `resize`/`focus` events) | ❌ Not built |
-| C++ `app::windows::*` + `app::routes::` in `morph_api.h` | ✅ Shipped (`open`/`navigate` generated per-project; `close`/`show`/`hide`/`title`/`closed`/`on_close` in `core/window_api.h`; proven via `native.cpp` in `route-test`) |
+| C++ `app::windows::*` + `app::routes::` in `morph/api.h` | ✅ Shipped (`open`/`navigate` generated per-project; `close`/`show`/`hide`/`title`/`closed`/`on_close` in `core/window_api.h`; proven via `native.cpp` in `route-test`) |
 | `.d.ts` for imperative API | ❌ Not built |
 
 ## Open questions

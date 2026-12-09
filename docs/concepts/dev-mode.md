@@ -48,7 +48,7 @@ The window never closes. Only the content inside it changes.
 - Handles events, layout, and OpenGL rendering
 - Supports DevTools (F12)
 
-The binary is auto-built via CMake when first needed. It rebuilds automatically when shared runtime sources change (tracked via a source hash in `.morph/hash/dev.fingerprint`).
+The binary is auto-built via CMake when first needed, into `.morph/bin/debug/morph_devrt` (its CMake tree lives in `.morph/build/debug/devrt/`). It rebuilds automatically when shared runtime sources change; the source hash is stored next to that build tree, so a symlinked `.morph/runtime` stays read-only.
 
 ## Source Hash Tracking
 

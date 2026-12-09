@@ -8,7 +8,7 @@ This guide covers distributing Morph apps as standalone executables and platform
 
 ```bash
 morph build --static
-# Output: .morph/output/my-app  (or dist/my-app)
+# Output: .morph/bin/release/my-app
 ```
 
 The binary includes:
@@ -34,7 +34,7 @@ chmod +x appimagetool-x86_64.AppImage
 
 # Create AppDir structure
 mkdir -p MyApp.AppDir/usr/bin
-cp .morph/output/my-app MyApp.AppDir/usr/bin/
+cp .morph/bin/release/my-app MyApp.AppDir/usr/bin/
 cat > MyApp.AppDir/my-app.desktop <<EOF
 [Desktop Entry]
 Name=My App
@@ -71,7 +71,7 @@ modules:
       - install -D my-app /app/bin/my-app
     sources:
       - type: file
-        path: .morph/output/my-app
+        path: .morph/bin/release/my-app
 ```
 
 **Snap**
@@ -94,7 +94,7 @@ apps:
 parts:
   my-app:
     plugin: dump
-    source: .morph/output/
+    source: .morph/bin/release/
     organize:
       my-app: usr/bin/my-app
 ```
@@ -105,7 +105,7 @@ parts:
 
 ```bash
 mkdir -p MyApp.app/Contents/{MacOS,Resources}
-cp .morph/output/my-app MyApp.app/Contents/MacOS/
+cp .morph/bin/release/my-app MyApp.app/Contents/MacOS/
 cat > MyApp.app/Contents/Info.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -188,7 +188,7 @@ light installer.wixobj -o MyApp.msi
 
 ```bash
 # Just zip the .exe + any assets
-zip -r MyApp-win64.zip dist/my-app.exe assets/
+zip -r MyApp-win64.zip .morph/bin/release/my-app.exe assets/
 ```
 
 ## Code Signing
@@ -216,7 +216,7 @@ spctl --assess --type execute MyApp.app
 
 ```bash
 # Sign with signtool (requires cert)
-signtool sign /tr http://timestamp.digicert.com /td sha256 /fd sha256 /a dist/my-app.exe
+signtool sign /tr http://timestamp.digicert.com /td sha256 /fd sha256 /a .morph/bin/release/my-app.exe
 ```
 
 ## Updater Integration
@@ -257,7 +257,7 @@ morphEffect(() => {
 |---|---|---|
 | Static link | ~2-5 MB | `morph build --static` |
 | UPX compression | 50-70% | `morph build` (default) |
-| Strip symbols | ~20-30% | `strip .morph/output/my-app` |
+| Strip symbols | ~20-30% | `strip .morph/bin/release/my-app` |
 | LTO | ~10-15% | Add `-flto` to `build.cflags` |
 | Minimal renderer | ~100 KB | Use `flash` not `forge` |
 

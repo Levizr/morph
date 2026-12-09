@@ -6,7 +6,7 @@
 
 ```bash
 morph build --static
-# Output: .morph/output/my-app
+# Output: .morph/bin/release/my-app
 ./my-app   # runs anywhere on the same OS/arch
 ```
 

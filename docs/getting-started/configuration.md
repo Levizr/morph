@@ -8,7 +8,7 @@ All project settings live in `morph.config.json` at the project root.
 {
   "name": "my-app",
   "entry": "src/App.mx",
-  "output": ".morph/output",
+  "output": ".morph/bin/release",
   "window": {
     "width": 800,
     "height": 600,
@@ -52,7 +52,7 @@ All project settings live in `morph.config.json` at the project root.
 |---|---|---|---|
 | `name` | string | `"my-app"` | Project name. Used in window title and build output. |
 | `entry` | string | `"src/App.mx"` | Root `.mx` / `.tsx` / `.ts` file to compile. |
-| `output` | string | `".morph/output"` | Directory for build artifacts. |
+| `output` | string | `".morph/bin/release"` | Directory for the compiled binary. The legacy default `".morph/output"` maps to `.morph/bin/release`. |
 | `window` | object | (see below) | Native window settings. |
 | `renderer` | string | `"flash"` | Renderer backend: `"flash"` (default, lightweight) or `"forge"` (retained surfaces, opt-in). |
 | `types` | string | `"infer"` | Type mode for translated logic, same as `morph --types`: `"infer"` (default, analyze code) or `"strict"` (respect annotations). CLI `--types` overrides it. |

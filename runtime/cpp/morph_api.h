@@ -2,13 +2,14 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Morph public C++ API — the single header user .cpp files import.
 //
-//   #include "morph_api.h"
+//   #include "morph_api.h"        // runtime base API
+//   #include "morph/api.h"        // generated project API (canonical)
 //
 // Everything a native extension needs is exposed here: JS value types,
 // reactive signals, node/event access, and async task primitives.
 // Because morph compiles .mx (JSX/TS) straight to C++, "calling JSX" from
 // C++ is just calling the generated functions — see the generated
-// `_morph_state.h` header in your output dir for state setters/getters and
+// `morph/state.h` header in your output dir for state setters/getters and
 // JSX function declarations.
 // ─────────────────────────────────────────────────────────────────────────────
 

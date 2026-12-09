@@ -66,7 +66,7 @@ cargo install --path crates/morphc
 **New fields:**
 - `runtime.type` / `runtime.version` — replaces implicit runtime download
 - `build.cxx` / `build.dev_cxx` — separate production vs dev compilers
-- `output` default changed from `dist/` to `.morph/output/`
+- `output` default changed from `dist/` to `.morph/output/` (now `.morph/bin/release`)
 
 **Removed fields:**
 - `dependencies` — package manager not yet implemented
@@ -168,7 +168,7 @@ Run `morph check` for lint-only pass.
 ## Dev Runtime (`morph_devrt`)
 
 - Still auto-built via CMake on first `morph dev`
-- Source hash tracking in `.morph/hash/dev.fingerprint`
+- Source hash tracking next to the dev build tree (`.morph/build/debug/devrt/`)
 - Rebuilds when runtime source changes
 - IPC: loopback TCP `127.0.0.1:39573` (ephemeral fallback on collision)
 
@@ -192,11 +192,10 @@ my-app/
 ├── tsconfig.json
 ├── .morph/
 │   ├── runtime/        # symlink to global cache
-│   ├── build/          # artifacts, logic.so
-│   └── cache/
-│       ├── css/        # fetched CSS
-│       └── *.fingerprint
-└── .morph/output/app   # or dist/ if configured
+│   ├── cache/          # fingerprints + fetched CSS
+│   ├── gen/            # generated C++ (entry.cpp, src/app.cpp, include/morph/*)
+│   ├── build/          # per-profile intermediates (debug/devrt, release/)
+│   └── bin/            # per-profile binaries (release/app)
 ```
 
 ## CI/CD Updates

@@ -25,7 +25,7 @@ src/App.mx  ──►  Oxc Parser  ──►  lightningcss  ──►  IRBuilder
 From here, the pipeline splits:
 
 - **Dev mode** — Sends the IR JSON over loopback TCP to the pre-compiled `morph_devrt` renderer. Your JS logic is compiled to a `logic.so` shared library loaded via `dlopen`.
-- **Build mode** — Feeds the IR into Tera C++ code generation, producing `app.cpp` which is compiled with g++/clang++ into a standalone binary.
+- **Build mode** — Feeds the IR into Tera C++ code generation, producing `.morph/gen/entry.cpp` (event-loop skeleton) and `.morph/gen/src/app.cpp` (application logic), which are compiled with g++/clang++ into a standalone binary.
 
 ## What Gets Compiled
 
@@ -128,7 +128,7 @@ See [Intent-Based Codegen](../guides/intent-based-codegen.md) for the full memor
                │
                ▼
 ┌──────────────────────────────────────┐
-│  Tera Templates (app_main.cpp.tera)  │
+│  Tera Templates (app_impl + entry)  │
 │  - window_code + keyframe_code       │
 │  - list_factory_code                 │
 │  - headers + defines                 │
@@ -165,10 +165,10 @@ See [Intent-Based Codegen](../guides/intent-based-codegen.md) for the full memor
 Project:
 .morph/
 ├── runtime/        → ~/.morph/cache/runtimes/cpp/v0.2.0/ (symlink or copy)
-├── build/          # Object files, fingerprints, logic.so
-└── cache/
-    ├── css/        # Remote CSS + @font-face files (MD5 keyed)
-    └── *.fingerprint  # Content hashes for incremental builds
+├── cache/          # fingerprints + fetched CSS (@font-face files)
+├── gen/            # generated C++ (entry.cpp, src/app.cpp, include/morph/*)
+├── build/          # per-profile build intermediates
+└── bin/            # per-profile binaries (release/<app>)
 ```
 
 - **Never re-download** same runtime version

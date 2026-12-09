@@ -8,9 +8,9 @@
 
 // Native window contract (`native.cpp`): same WID/RID integers JSX
 // lowers to. Manifest-dependent calls (`open`, `navigate`) are defined
-// per-project in app.cpp (they need the route table + mount switch);
-// everything here delegates straight to the registry. Include via
-// `morph_api.h` — never directly.
+// per-project in the generated application translation unit (they need the
+// route table + mount switch); everything here delegates straight to the
+// registry. Include via `morph/api.h` — never directly.
 namespace app::windows {
 
 // Creation overrides: any subset (the rest falls back exactly like
@@ -63,7 +63,7 @@ inline void on_close(WID wid, std::function<void()> fn)
     WindowManager::get().onClose(wid, std::move(fn));
 }
 
-// Manifest-dependent calls: defined per-project in app.cpp (they need
+// Manifest-dependent calls: defined per-project in src/app.cpp (they need
 // the route table + mount switch), declared here so user C++
 // (`native.cpp`, included mid-TU) can call them before their
 // definitions.

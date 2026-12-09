@@ -405,8 +405,8 @@ pub fn full_sections() -> ComparisonSections {
 /// returned unchanged.
 ///
 /// The union header is wrapped in an include guard: project builds put
-/// moved classes in `morph_api.h` and the same prelude may also be
-/// hoisted into `app.cpp`, so the first definition in a translation
+/// moved classes in `morph/api.h` and the same prelude may also be
+/// hoisted into `src/app.cpp`, so the first definition in a translation
 /// unit must win.
 pub fn hoist_js_cmp_preludes(source: &str) -> String {
     let spans = js_cmp_block_spans(source);

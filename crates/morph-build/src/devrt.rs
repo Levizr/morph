@@ -49,9 +49,9 @@ pub fn compute_source_hash(dev_dir: &Path, runtime_dir: &Path) -> Result<String>
     Ok(hex_digest(hasher))
 }
 
-/// Stored-hash sidecar next to the dev sources (mirrors `devrt.py`).
-pub fn stored_hash_path(dev_dir: &Path) -> PathBuf {
-    dev_dir.join(".devrt_source_hash")
+/// Stored-hash sidecar next to the dev build artifacts.
+pub fn stored_hash_path(build_dir: &Path) -> PathBuf {
+    build_dir.join(".devrt_source_hash")
 }
 
 fn collect_hashed_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -63,6 +63,12 @@ fn collect_hashed_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in entries {
         let path = entry.path();
         if path.is_dir() {
+            // CMake output trees are not runtime sources. The dev driver may
+            // share a symlinked runtime cache with a stale `dev/build` from
+            // older layouts; hashing it would make rebuilds churn.
+            if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "build") {
+                continue;
+            }
             collect_hashed_files(&path, out)?;
         } else if path.file_name().and_then(|n| n.to_str()).is_some_and(is_hashed_file) {
             out.push(path);
@@ -91,45 +97,53 @@ pub fn resolve_cmake(configured: &str) -> String {
         .unwrap_or_else(|| "cmake".to_string())
 }
 
-/// Dev runtime binary path: `<runtime>/bin/morph_devrt[.exe]`, matching
-/// `MORPH_BIN_DIR` in `runtime/cpp/dev/CMakeLists.txt`.
-pub fn binary_path(dev_dir: &Path) -> PathBuf {
-    dev_dir.join("../../bin").join(format!("morph_devrt{}", crate::platform::exe_suffix()))
+/// Dev runtime binary path: `<bin_dir>/morph_devrt[.exe]`.
+pub fn binary_path(bin_dir: &Path) -> PathBuf {
+    bin_dir.join(format!("morph_devrt{}", crate::platform::exe_suffix()))
 }
 
 /// Build the dev runtime when missing or stale (source hash changed).
-/// Returns the binary path.
+///
+/// The CMake tree lives under the project's `build/<profile>` directory and
+/// the binary under `bin/<profile>`: `.morph/runtime` is a symlink into the
+/// shared runtime cache, which must stay read-only and reusable across
+/// projects.
 pub fn ensure_built(
     cmake_bin: &str,
     dev_dir: &Path,
     runtime_dir: &Path,
+    build_dir: &Path,
     binary: &Path,
 ) -> Result<PathBuf> {
     let current = compute_source_hash(dev_dir, runtime_dir)?;
     let stored =
-        std::fs::read_to_string(stored_hash_path(dev_dir)).ok().map(|s| s.trim().to_string());
+        std::fs::read_to_string(stored_hash_path(build_dir)).ok().map(|s| s.trim().to_string());
     if binary.exists() && stored.as_deref() == Some(current.as_str()) {
         return Ok(binary.to_path_buf());
     }
-    let build_dir = dev_dir.join("build");
-    std::fs::create_dir_all(&build_dir)
+    std::fs::create_dir_all(build_dir)
         .with_context(|| format!("creating {build_dir}", build_dir = build_dir.display()))?;
+    let bin_dir = binary.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(bin_dir).with_context(|| format!("creating {}", bin_dir.display()))?;
+    let dev_dir_arg = dev_dir.display().to_string();
+    let build_dir_arg = build_dir.display().to_string();
+    let bin_dir_arg = format!("-DMORPH_BIN_DIR={}", bin_dir.display());
     let configure = Command::new(cmake_bin)
-        .args(["-S", &dev_dir.display().to_string(), "-B", &build_dir.display().to_string()])
+        .args(["-S", &dev_dir_arg, "-B", &build_dir_arg, &bin_dir_arg])
         .status()
         .with_context(|| format!("running cmake binary '{cmake_bin}'"))?;
     if !configure.success() {
         anyhow::bail!("cmake configure failed: {configure}");
     }
     let build = Command::new(cmake_bin)
-        .args(["--build", &build_dir.display().to_string(), "--parallel"])
+        .args(["--build", &build_dir_arg, "--parallel"])
         .status()
         .with_context(|| format!("running cmake binary '{cmake_bin}'"))?;
     if !build.success() {
         anyhow::bail!("dev runtime build failed: {build}");
     }
-    std::fs::write(stored_hash_path(dev_dir), &current)
-        .with_context(|| format!("writing {}", stored_hash_path(dev_dir).display()))?;
+    std::fs::write(stored_hash_path(build_dir), &current)
+        .with_context(|| format!("writing {}", stored_hash_path(build_dir).display()))?;
     if !binary.exists() {
         anyhow::bail!("dev runtime build succeeded but {} is missing", binary.display());
     }
@@ -169,6 +183,20 @@ mod tests {
         std::env::set_var("MORPH_CMAKE", "/env/cmake");
         assert_eq!(resolve_cmake(""), "/env/cmake");
         std::env::remove_var("MORPH_CMAKE");
+    }
+
+    #[test]
+    fn source_hash_ignores_build_trees() {
+        let root = std::env::temp_dir().join("morph_devrt_hash_build_test");
+        let _ = std::fs::remove_dir_all(&root);
+        let dev = root.join("dev");
+        std::fs::create_dir_all(dev.join("build")).unwrap();
+        std::fs::write(dev.join("main.cpp"), "int x;").unwrap();
+        let before = compute_source_hash(&dev, &root).unwrap();
+        std::fs::write(dev.join("build").join("generated.cpp"), "int y;").unwrap();
+        let after = compute_source_hash(&dev, &root).unwrap();
+        assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

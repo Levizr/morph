@@ -90,7 +90,7 @@ export default function App() {
 }
 ```
 
-**JSX functions from Rust** — the codegen emits a generated bridge module (the Rust sibling of `_morph_state.h`):
+**JSX functions from Rust** — the codegen emits a generated bridge module (the Rust sibling of `morph/state.h`):
 
 ```rust
 // generated: _morph_state.rs (exposes signals + JSX functions to Rust)
@@ -139,7 +139,7 @@ The `TSToCppTranslator` gets a sibling translator. Type mapping:
 
 | Building block | State |
 |---|---|
-| C++ runtime + interop pattern (`import from './file.cpp'`, `_morph_state.h`) | ✅ Shipped — the blueprint to mirror |
+| C++ runtime + interop pattern (`import from './file.cpp'`, `morph/state.h`) | ✅ Shipped — the blueprint to mirror |
 | IR pipeline shared by both backends | ✅ Shipped |
 | `dlopen` hot-reload machinery (language-agnostic) | ✅ Shipped |
 | Jinja2 codegen templates (C++ flavor) | ✅ Shipped |

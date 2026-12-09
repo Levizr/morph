@@ -56,7 +56,7 @@ def test_enums_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-enums"
+    binary = project / ".morph" / "bin" / "release" / "pass-enums"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -79,7 +79,7 @@ def test_enums_subset(tmp_path: Path) -> None:
     ]:
         assert expected in lines, f"missing {expected!r} in:\n{run.stdout}"
 
-    generated = (project / ".morph" / "output" / "app.cpp").read_text()
+    generated = (project / ".morph" / "gen" / "src" / "app.cpp").read_text()
     # Enum declarations emit no C++ type or runtime object; every use is
     # the member's JavaScript value.
     assert "enum class Local" not in generated

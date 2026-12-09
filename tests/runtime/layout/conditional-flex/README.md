@@ -21,5 +21,5 @@ third of the width through the `flex-grow` / `flex-basis` passthrough.
 cd tests/runtime/layout/conditional-flex
 morph run
 # headless build check:
-morph build --no-upx --self-test && ./.morph/output/conditional-flex --morph-self-test
+morph build --no-upx --self-test && ./.morph/bin/release/conditional-flex --morph-self-test
 ```

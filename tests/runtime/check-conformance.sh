@@ -36,7 +36,7 @@ run_pass() {
     local bout rc=0
     bout="$(cd "$dir" && "$MORPH" build --no-upx 2>&1)" || rc=$?
     check "[ $rc -eq 0 ]" "$name build succeeds (rc=$rc)"
-    check "! grep -rq '__MORPH_UNSUPPORTED:' \"\$dir/.morph/output\"" "$name generated output has no unsupported markers"
+    check "! grep -rq '__MORPH_UNSUPPORTED:' \"\$dir/.morph/gen\"" "$name generated output has no unsupported markers"
     rm -rf "$dir/.morph"
 }
 

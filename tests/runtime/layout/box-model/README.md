@@ -32,7 +32,7 @@ google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
 
 # Morph (X server usually on :0):
 /path/to/morph build --no-upx
-MORPH_GLFW_X11=1 DISPLAY=:0 ./.morph/output/box-model &
+MORPH_GLFW_X11=1 DISPLAY=:0 ./.morph/bin/release/box-model &
 # find the window id:
 xwininfo -root -tree | grep "Box Model"
 import -window <id> screenshot-morph.png

@@ -32,7 +32,8 @@ fn push_source_file(files: &mut Vec<PathBuf>, path: PathBuf) -> Result<()> {
 }
 
 fn cache_path(cwd: &Path) -> PathBuf {
-    let proj_cache = cwd.join(".morph").join("lint_cache.json");
+    let proj_cache =
+        crate::layout::ProjectLayout::new(cwd.to_path_buf()).cache_dir().join("lint_cache.json");
     if cwd.join(".morph").exists() {
         proj_cache
     } else {

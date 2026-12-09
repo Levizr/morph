@@ -436,7 +436,7 @@ impl IRBuilder {
 
     /// [`Self::translate_logic`] with control over parameter defaults.
     /// Project module functions are declared (defaults included) in
-    /// `morph_api.h`, so their premain prototype must not repeat them.
+    /// `morph/api.h`, so their premain prototype must not repeat them.
     fn translate_logic_opts(
         &self,
         source: &str,
@@ -1091,8 +1091,9 @@ impl IRBuilder {
         // Classes and globals come first: a function snippet may use a
         // class expression (`const C = class {…}`) as a real C++ type, so
         // the class definition must precede the function. Module function
-        // prototypes live in `morph_api.h`, which is included before this
-        // translation unit, so global initializers can still call them.
+        // prototypes live in `morph/api.h`, which is included at the top of
+        // the application translation unit, so global initializers can still
+        // call them.
         for cd in &source.class_declarations {
             self.push_snippet(
                 &mut ctx.premain,
@@ -6883,7 +6884,7 @@ fn wrap_in_ns(ns: &str, body: &str) -> String {
 }
 
 /// Strip `static` from hoisted variable declarations so they keep the
-/// external linkage `morph_api.h`'s `extern` declarations expect. Leaves
+/// external linkage `morph/api.h`'s `extern` declarations expect. Leaves
 /// `static inline` function prototypes alone.
 fn strip_static_vars(cpp: &str) -> String {
     cpp.lines()
@@ -6934,12 +6935,13 @@ fn strip_static_linkage(cpp: &str) -> String {
                 break;
             }
         }
-        // Keep prototypes that carry defaults: `morph_api.h` derives its
+        // Keep prototypes that carry defaults: `morph/api.h` derives its
         // declarations from these entries, and the header must advertise
-        // the default. Codegen strips the duplicate from app.cpp.
+        // the default. Codegen strips the duplicate from the generated
+        // application translation unit.
         if block.contains('(') && block.trim_end().ends_with(';') && block_is_prototype(&block) {
             if block.contains('=') {
-                // Header needs the default (app.cpp strips it).
+                // Header needs the default (src/app.cpp strips it).
             } else {
                 continue;
             }

@@ -1,35 +1,38 @@
-# Why Two Generated Headers? (`_morph_state.h` vs `morph_api.h`)
+# Why Two Generated Headers? (`api.h` vs `state.h`)
 
 **Part of:** [Questions & Answers](index.md) · [The Story of Morph](../story/index.md)
 
-Every `morph build` generates two C++ headers next to `app.cpp`. They split by ownership — here's why, and which one you touch.
+Every `morph build` generates C++ headers under `.morph/gen/include/morph/`. They split by ownership — here's why, and which one you touch.
 
 ## Which header do I include in my C++?
 
-One: `morph_api.h`. That's the entire native contract. You never include `_morph_state.h` directly, and you never read `app.cpp`.
+One: `morph/api.h`. That's the entire native contract. You never include `morph/state.h` directly, and you never read the generated `entry.cpp` or `src/app.cpp`.
 
 ```cpp
-#include "morph_api.h"
+#include "morph/api.h"
 
 void runAsync(int start) {
     app::app::setStatus("working..."); // entry state — always qualified
 }
 ```
 
-## Why does `_morph_state.h` exist at all? Why not put everything in `morph_api.h`?
+## Why does `state.h` exist at all? Why not put everything in `api.h`?
 
-`_morph_state.h` is the older header — it predates `morph_api.h`. It owns **window state and its accessors**: the `extern __st_*` signal declarations plus the `morphState` wrappers (`count()` / `setCount(v)`). It stays separate for three reasons:
+`state.h` is the older of the two — it descends from the original `_morph_state.h`. It owns **window state and its accessors**: the `extern __st_*` signal declarations plus the `morphState` wrappers (`count()` / `setCount(v)`). It stays separate for three reasons:
 
-1. **A wrapper wraps a signal declared in the same header.** Moving `setCount` into `morph_api.h` means moving (or duplicating) the `extern morph::Signal<int> __st_count;` declarations they reference. One header owns the signal *and* its accessor — no cross-header coupling. (`_morph_state.h` already includes `morph_api.h`, so the dependency runs one way.)
-2. **Flow coverage differs.** The generated app TU includes both, but only the *build* flow generates `morph_api.h` — the dev flow never does, so module-function declarations live qualified in `_morph_state.h` to keep native code compiling everywhere. Root-state wrappers in `_morph_state.h` work in every flow with zero special-casing.
-3. **Layering.** `_morph_state.h` = "window state and its accessors". `morph_api.h` = "module bindings native code can discover" (shared stores, event channels, `MID_*` + indexed accessors, module function/var/class declarations).
+1. **A wrapper wraps a signal declared in the same header.** Moving `setCount` into `api.h` means moving (or duplicating) the `extern morph::Signal<int> __st_count;` declarations they reference. One header owns the signal *and* its accessor — no cross-header coupling. (`state.h` already includes `api.h`, so the dependency runs one way.)
+2. **Flow coverage differs.** The generated application TU includes both. The build flow generates the static `api.h`; the dev flow generates a dev-flavored `api.h` bound to logic-TU definitions, so module-function declarations also live qualified in `state.h` to keep native code compiling everywhere. Root-state wrappers in `state.h` work in every flow with zero special-casing.
+3. **Layering.** `state.h` = "window state and its accessors". `api.h` = "module bindings native code can discover" (shared stores, event channels, `MID_*` + indexed accessors, module function/var/class declarations). `routes.h` is the third canonical header — route id constants for `app::windows::open(...)`.
 
 Summary:
 
 | Header | Owns | You include it? |
 |---|---|---|
-| `_morph_state.h` | `extern __st_*` signals + `morphState` wrappers | No (generated TU does) |
-| `morph_api.h` | Shared/event/`mid`/module bindings | **Yes — the only one** |
+| `morph/state.h` | `extern __st_*` signals + `morphState` wrappers | No (generated TU does) |
+| `morph/api.h` | Shared/event/`mid`/module bindings | **Yes — the only one** |
+| `morph/routes.h` | `app::routes::k*` route ids | Only when opening windows by route |
+
+The flat names `morph_api.h`, `_morph_state.h`, and `morph_routes.h` still exist as forwarding shims for older projects.
 
 In dev mode the same file is regenerated on every rebuild with dev bindings; see [C++ / JSX Interop](../guides/native-cpp.md#dev-mode-morph-dev).
 

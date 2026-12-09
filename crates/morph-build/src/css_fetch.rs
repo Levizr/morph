@@ -2,7 +2,7 @@
 //! Mirrors `morph/style/css_fetcher.py` (`CSSFetcher`).
 //!
 //! Remote stylesheets (`import "https://..."`, `CSS.load("https://...")`)
-//! are downloaded once into `<project>/.morph/css-cache`, `@font-face`
+//! are downloaded once into `<project>/.morph/cache/css`, `@font-face`
 //! font binaries alongside them, and remote `url(...)` references are
 //! rewritten to the local cache paths so builds work offline afterwards.
 //! Fetch failures are warnings, never hard errors: like a browser that
@@ -215,9 +215,9 @@ mod tests {
         let css = "@font-face{src:url(https://x.test/a.woff2);} .a{background:url(\"local.png\");}";
         let out = rewrite_remote_urls(css, &|url| {
             assert_eq!(url, "https://x.test/a.woff2");
-            Some(PathBuf::from(".morph/css-cache/abc123.woff2"))
+            Some(PathBuf::from(".morph/cache/css/abc123.woff2"))
         });
-        assert!(out.contains("url(\".morph/css-cache/abc123.woff2\")"));
+        assert!(out.contains("url(\".morph/cache/css/abc123.woff2\")"));
         assert!(out.contains("url(\"local.png\")"));
     }
 

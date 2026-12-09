@@ -225,7 +225,10 @@ fn cache_local_runtime(src: &Path, dest: &Path, runtime_type: &str, version: &st
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
-    for entry in WalkDir::new(src).min_depth(1) {
+    let walker = WalkDir::new(src).min_depth(1).into_iter().filter_entry(|entry| {
+        !is_runtime_build_artifact(entry.path().strip_prefix(src).unwrap_or(Path::new("")))
+    });
+    for entry in walker {
         let entry = entry?;
         let rel = entry.path().strip_prefix(src)?;
         let dest_path = dest.join(rel);
@@ -241,6 +244,21 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Build outputs never belong in the shared runtime cache: the dev runtime
+/// CMake tree (`dev/build`) and its binaries (`bin/`). `.morph/runtime`
+/// symlinks here, so copying these would leak per-machine paths across
+/// projects (and bloat every cache sync).
+fn is_runtime_build_artifact(rel: &Path) -> bool {
+    let mut components = rel.components();
+    match components.next().and_then(|c| c.as_os_str().to_str()) {
+        Some("bin") => true,
+        Some("dev") => {
+            components.next().and_then(|c| c.as_os_str().to_str()).is_some_and(|c| c == "build")
+        }
+        _ => false,
+    }
+}
+
 /// Hash of a runtime tree excluding its `manifest.json`. Cache bookkeeping
 /// differs between a working-tree copy (`sha256: "local"`, fresh timestamps)
 /// and a release tarball even when every source file matches, so the marker
@@ -250,7 +268,11 @@ fn runtime_tree_hash(dir: &Path) -> String {
         return String::new();
     }
     let mut entries: Vec<String> = Vec::new();
-    for entry in WalkDir::new(dir).min_depth(1) {
+    let walker = WalkDir::new(dir).min_depth(1).into_iter().filter_entry(|entry| {
+        let rel = entry.path().strip_prefix(dir).unwrap_or(Path::new(""));
+        !is_runtime_build_artifact(rel)
+    });
+    for entry in walker {
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,
@@ -459,9 +481,18 @@ pub fn hash_tree(dir: &Path) -> String {
     sha256_string(&entries.join("\n"))
 }
 
-/// Project build-hash dir: <cwd>/.morph/hash
-pub fn project_hash_dir(cwd: &Path) -> PathBuf {
-    cwd.join(".morph").join("hash")
+/// Project cache dir: `<cwd>/.morph/cache`. Fingerprints and generated
+/// intermediate state live here so `.morph/` has one cache root.
+pub fn project_cache_dir(cwd: &Path) -> PathBuf {
+    cwd.join(".morph").join("cache")
+}
+
+fn project_codegen_fingerprint_path(cwd: &Path) -> PathBuf {
+    project_cache_dir(cwd).join("codegen.fingerprint")
+}
+
+fn project_build_fingerprint_path(cwd: &Path) -> PathBuf {
+    project_cache_dir(cwd).join("build.fingerprint")
 }
 
 /// Compute sha256 of a string
@@ -483,31 +514,29 @@ pub fn fingerprint_inputs(inputs: &[(&str, &str)]) -> String {
     sha256_string(&entries.join(""))
 }
 
-/// Read the previously stored fingerprint for `binary_name`, if any.
-pub fn read_stored_fingerprint(cwd: &Path, binary_name: &str) -> Option<String> {
-    let dir = project_hash_dir(cwd);
-    let file = dir.join(format!("{binary_name}.fingerprint"));
-    std::fs::read_to_string(&file).ok().map(|s| s.trim().to_string())
+/// Read the previously stored build fingerprint, if any.
+pub fn read_stored_fingerprint(cwd: &Path) -> Option<String> {
+    std::fs::read_to_string(project_build_fingerprint_path(cwd)).ok().map(|s| s.trim().to_string())
 }
 
-/// Store the fingerprint for `binary_name` under <cwd>/.morph/hash.
-pub fn write_stored_fingerprint(cwd: &Path, binary_name: &str, fingerprint: &str) -> Result<()> {
-    let dir = project_hash_dir(cwd);
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join(format!("{binary_name}.fingerprint")), fingerprint)?;
+/// Store the build fingerprint under `<cwd>/.morph/cache/build.fingerprint`.
+pub fn write_stored_fingerprint(cwd: &Path, fingerprint: &str) -> Result<()> {
+    let path = project_build_fingerprint_path(cwd);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, fingerprint)?;
     Ok(())
 }
 
-/// Read the previously stored codegen fingerprint for `binary_name`, if any.
+/// Read the previously stored codegen fingerprint, if any.
 ///
 /// Layout is `{hash}\n{emitted rel path}\n...`: the first line is the hash
 /// over all codegen inputs, the rest are the generated files (relative to
-/// the output dir) that hash covered. A missing line set means nothing was
+/// `.morph/gen`) that hash covered. A missing line set means nothing was
 /// recorded yet.
-pub fn read_stored_codegen(cwd: &Path, binary_name: &str) -> Option<(String, Vec<String>)> {
-    let dir = project_hash_dir(cwd);
-    let content =
-        std::fs::read_to_string(dir.join(format!("{binary_name}.codegen.fingerprint"))).ok()?;
+pub fn read_stored_codegen(cwd: &Path) -> Option<(String, Vec<String>)> {
+    let content = std::fs::read_to_string(project_codegen_fingerprint_path(cwd)).ok()?;
     let mut lines = content.lines();
     let hash = lines.next()?.trim().to_string();
     if hash.is_empty() {
@@ -519,15 +548,12 @@ pub fn read_stored_codegen(cwd: &Path, binary_name: &str) -> Option<(String, Vec
 }
 
 /// Store the codegen fingerprint plus the emitted file list (paths relative
-/// to the output dir) under <cwd>/.morph/hash.
-pub fn write_stored_codegen(
-    cwd: &Path,
-    binary_name: &str,
-    fingerprint: &str,
-    emitted: &[String],
-) -> Result<()> {
-    let dir = project_hash_dir(cwd);
-    std::fs::create_dir_all(&dir)?;
+/// to `.morph/gen`) under `<cwd>/.morph/cache/codegen.fingerprint`.
+pub fn write_stored_codegen(cwd: &Path, fingerprint: &str, emitted: &[String]) -> Result<()> {
+    let path = project_codegen_fingerprint_path(cwd);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let mut out = String::from(fingerprint.trim());
     out.push('\n');
     for f in emitted {
@@ -537,7 +563,7 @@ pub fn write_stored_codegen(
             out.push('\n');
         }
     }
-    std::fs::write(dir.join(format!("{binary_name}.codegen.fingerprint")), out)?;
+    std::fs::write(path, out)?;
     Ok(())
 }
 
@@ -578,25 +604,35 @@ mod tests {
     #[test]
     fn codegen_fingerprint_round_trip() {
         let cwd = scratch_dir("codegen");
-        assert!(read_stored_codegen(&cwd, "app").is_none());
+        assert!(read_stored_codegen(&cwd).is_none());
         write_stored_codegen(
             &cwd,
-            "app",
             "abc123",
-            &["app.cpp".to_string(), "extra.ts.cpp".to_string()],
+            &["entry.cpp".to_string(), "src/extra.ts.cpp".to_string()],
         )
         .expect("write");
-        let (hash, files) = read_stored_codegen(&cwd, "app").expect("read");
+        let (hash, files) = read_stored_codegen(&cwd).expect("read");
         assert_eq!(hash, "abc123");
-        assert_eq!(files, vec!["app.cpp".to_string(), "extra.ts.cpp".to_string()]);
+        assert_eq!(files, vec!["entry.cpp".to_string(), "src/extra.ts.cpp".to_string()]);
+        assert!(cwd.join(".morph/cache/codegen.fingerprint").exists());
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
     #[test]
     fn codegen_fingerprint_rejects_empty_hash() {
         let cwd = scratch_dir("codegen-empty");
-        write_stored_codegen(&cwd, "app", "", &[]).expect("write");
-        assert!(read_stored_codegen(&cwd, "app").is_none());
+        write_stored_codegen(&cwd, "", &[]).expect("write");
+        assert!(read_stored_codegen(&cwd).is_none());
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn build_fingerprint_round_trip() {
+        let cwd = scratch_dir("build");
+        assert!(read_stored_fingerprint(&cwd).is_none());
+        write_stored_fingerprint(&cwd, "deadbeef").expect("write");
+        assert_eq!(read_stored_fingerprint(&cwd).as_deref(), Some("deadbeef"));
+        assert!(cwd.join(".morph/cache/build.fingerprint").exists());
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
@@ -647,6 +683,26 @@ mod tests {
         )
         .unwrap();
         assert!(!sync_cache_from_local(&local, &cached, "cpp", "0.1.0").unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn local_sync_skips_dev_build_artifacts() {
+        let root = scratch_dir("local-build-artifacts");
+        let local = root.join("local");
+        let cached = root.join("cached");
+        write_tree(
+            &local,
+            &[
+                ("dev/main.cpp", "source"),
+                ("dev/build/CMakeCache.txt", "machine-specific"),
+                ("bin/morph_devrt", "binary"),
+            ],
+        );
+        assert!(sync_cache_from_local(&local, &cached, "cpp", "0.1.0").unwrap());
+        assert!(cached.join("dev/main.cpp").exists());
+        assert!(!cached.join("dev/build").exists(), "cmake tree must not be cached");
+        assert!(!cached.join("bin").exists(), "dev binary must not be cached");
         let _ = std::fs::remove_dir_all(&root);
     }
 

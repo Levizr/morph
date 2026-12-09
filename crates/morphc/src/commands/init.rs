@@ -226,7 +226,9 @@ export default function App() {
 
     // .gitignore
     let gitignore = r".morph/build/
+.morph/bin/
 .morph/cache/
+.morph/gen/
 .morph/runtime/
 node_modules/
 ";
@@ -235,18 +237,25 @@ node_modules/
         let existing = std::fs::read_to_string(&gi_path).unwrap_or_default();
         if !existing.contains(".morph/") {
             let mut f = std::fs::OpenOptions::new().append(true).open(&gi_path)?;
-            use std::io::Write;
-            writeln!(f, "\n.morph/build/\n.morph/cache/")?;
+            writeln!(f, "\n.morph/build/\n.morph/bin/\n.morph/cache/\n.morph/gen/")?;
+        } else if !existing.lines().any(|line| line.trim() == ".morph/") {
+            // Older scaffolds ignored build/cache but not the new bin/gen
+            // trees. Add only what is missing so upgrades do not commit them.
+            let missing: Vec<&str> = [".morph/bin/", ".morph/gen/"]
+                .into_iter()
+                .filter(|entry| !existing.lines().any(|line| line.trim() == *entry))
+                .collect();
+            if !missing.is_empty() {
+                let mut f = std::fs::OpenOptions::new().append(true).open(&gi_path)?;
+                writeln!(f, "\n{}", missing.join("\n"))?;
+            }
         }
     } else {
         std::fs::write(&gi_path, gitignore)?;
     }
 
-    // .morph/
-    let morph_dir = project_dir.join(".morph");
-    std::fs::create_dir_all(morph_dir.join("build"))?;
-    std::fs::create_dir_all(morph_dir.join("cache"))?;
-    std::fs::create_dir_all(morph_dir.join("cache").join("css"))?;
+    // .morph/ layout (gen, build/<profile>, bin/<profile>, cache/css).
+    crate::layout::ProjectLayout::new(project_dir.to_path_buf()).ensure_skeleton()?;
 
     Ok(())
 }

@@ -57,7 +57,7 @@ def test_typeof_instanceof_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-typeof-instanceof"
+    binary = project / ".morph" / "bin" / "release" / "pass-typeof-instanceof"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -90,7 +90,7 @@ def test_typeof_instanceof_subset(tmp_path: Path) -> None:
     ]:
         assert expected in lines, f"missing {expected!r} in:\n{run.stdout}"
 
-    generated = (project / ".morph" / "output" / "app.cpp").read_text()
+    generated = (project / ".morph" / "gen" / "src" / "app.cpp").read_text()
     # Literal and local-value tags are static strings; only genuinely
     # dynamic operands reach the runtime helper.
     assert '"typeof-lits", "number", "string", "boolean", "undefined", "object"' in generated
@@ -111,7 +111,7 @@ def test_typeof_instanceof_subset(tmp_path: Path) -> None:
 
     # Class identity is RTTI-free: every class carries a virtual token
     # method and derived classes delegate to their base.
-    api = (project / ".morph" / "output" / "morph_api.h").read_text()
+    api = (project / ".morph" / "gen" / "include" / "morph" / "api.h").read_text()
     assert "virtual bool __morph_instanceof_impl(const void* __morph_token) const" in api
     assert (
         "return __morph_token == morph::js_constructor_token<::app::classes::Dog>() "

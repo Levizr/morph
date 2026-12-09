@@ -1,4 +1,4 @@
-#include "morph_api.h"
+#include "morph/api.h"
 
 #include "ggml-backend.h"
 #include "llama.h"
@@ -286,11 +286,12 @@ std::string backend_dir()
     }
 
     // The app can be launched from anywhere; the bundled backends sit next
-    // to the project, two folders above the output binary.
+    // to the project, three folders above `.morph/bin/<profile>/` (and above
+    // the dev-runtime binary in `.morph/bin/debug/`).
     const std::filesystem::path exe_dir = executable_dir();
     if (!exe_dir.empty())
     {
-        const std::filesystem::path near = exe_dir / ".." / ".." / "native" / "lib";
+        const std::filesystem::path near = exe_dir / ".." / ".." / ".." / "native" / "lib";
         if (std::filesystem::is_directory(near, ec))
         {
             return near.lexically_normal().string();

@@ -68,16 +68,18 @@ fn component_project_resolves_lints_builds_and_emits() {
 
     // C++ emit: per-instance signals, the static channel subscription,
     // and the function-prop adapter all reach the generated translation
-    // unit — with zero string channel lookups in app.cpp.
+    // unit — with zero string channel lookups in src/app.cpp.
     let out_dir =
         std::env::temp_dir().join(format!("morph_component_project_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out_dir);
     morph_codegen::CppEmitter::new(&windows).emit(&out_dir).expect("emit component-test C++");
-    let app_cpp = std::fs::read_to_string(out_dir.join("app.cpp")).expect("read app.cpp");
-    let api_h = std::fs::read_to_string(out_dir.join("morph_api.h")).expect("read morph_api.h");
+    let app_cpp = std::fs::read_to_string(out_dir.join(morph_codegen::cpp::paths::APP_CPP))
+        .expect("read src/app.cpp");
+    let api_h = std::fs::read_to_string(out_dir.join(morph_codegen::cpp::paths::API_HEADER))
+        .expect("read morph/api.h");
     assert!(app_cpp.contains("__st_inst0_count"), "missing inst0 signal");
     assert!(app_cpp.contains("__st_inst1_count"), "missing inst1 signal");
-    assert!(app_cpp.contains("#include \"morph_api.h\""), "missing api include");
+    assert!(app_cpp.contains("#include \"morph/api.h\""), "missing api include");
     assert!(
         app_cpp.contains(&format!("::app::{shared_ns}::{shared_accessor}().get()")),
         "missing qualified shared read"
@@ -86,7 +88,7 @@ fn component_project_resolves_lints_builds_and_emits() {
         api_h.contains(&format!("namespace {shared_ns} {{")),
         "missing shared namespace in header: {api_h}"
     );
-    assert!(!app_cpp.contains("morph::channel(\"evt:"), "string lookup in app.cpp");
+    assert!(!app_cpp.contains("morph::channel(\"evt:"), "string lookup in src/app.cpp");
     for (_, body) in &subscriptions {
         assert!(
             app_cpp.contains(&format!("evt_resetEvent().on({body});")),

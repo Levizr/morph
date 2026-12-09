@@ -17,8 +17,8 @@ fail=0
 for fixture in tests/runtime/app/component-test tests/runtime/app/native-interop tests/runtime/app/window-test tests/runtime/app/route-test tests/runtime/render/gradient-test tests/runtime/css/feature-test; do
   name="$(basename "$fixture")"
   echo "=== $name ==="
-  (cd "$ROOT/$fixture" && rm -f .morph/output/"$name"* && "$MORPH" build --no-upx --self-test > /dev/null)
-  bin="$(cd "$ROOT/$fixture" && find .morph/output -maxdepth 1 -type f -executable | head -1)"
+  (cd "$ROOT/$fixture" && rm -f .morph/bin/release/"$name"* && "$MORPH" build --no-upx --self-test > /dev/null)
+  bin="$(cd "$ROOT/$fixture" && find .morph/bin/release -maxdepth 1 -type f -executable | head -1)"
   out="$(cd "$ROOT/$fixture" && "$bin" --morph-self-test)"
   echo "$out"
   if echo "$out" | grep -q "0 failures"; then

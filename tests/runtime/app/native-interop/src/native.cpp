@@ -4,12 +4,12 @@
 //   JSX → C++:  doubleIt(), area(), callJsxFromCpp() are plain C++ functions
 //               called directly from JSX event handlers (same binary, no FFI).
 //   C++  → JSX: app::app::setCount()/setStatus()/setAreaVal() are generated
-//               wrappers in _morph_state.h that update morphState signals
+//               wrappers in morph/state.h that update morphState signals
 //               (from any thread). Every call is namespace-qualified —
 //               generated wrappers are never bare globals.
 //               callJsxFromCpp() calls back into the JSX-defined jsxHelper().
 // ─────────────────────────────────────────────────────────────────────────────
-#include "morph_api.h"
+#include "morph/api.h"
 
 #include <thread>
 #include <chrono>
@@ -23,7 +23,7 @@ double area(double w, double h) {
 }
 
 // C++ → JSX: calls a function defined in App.mx (declared namespaced in
-// morph_api.h — always the defining module's namespace).
+// morph/api.h — always the defining module's namespace).
 int callJsxFromCpp(int x) {
     return app::app::jsxHelper(x);
 }
@@ -48,13 +48,13 @@ std::vector<int> sorted(std::vector<int> v) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Generated-API interop (morph_api.h): shared store, events, mid instances.
+// Generated-API interop (morph/api.h): shared store, events, mid instances.
 // Namespaces are human-computable from file paths:
 //   CartStore.mx → app::cartstore, Counter.mx → app::counter,
 //   App.mx (entry) → app::app.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Shared store: thin wrappers generated per project (see morph_api.h).
+// Shared store: thin wrappers generated per project (see morph/api.h).
 // Names match the JSX bindings exactly (`cart` / `setCart`).
 void resetCartNative() {
     app::cartstore::setCart(0);

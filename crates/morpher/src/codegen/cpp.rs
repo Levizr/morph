@@ -156,7 +156,7 @@ pub struct CppTranslator<'a> {
     /// semantics.
     late_value_vars: HashSet<String>,
     /// When set, top-level forward declarations omit parameter defaults.
-    /// Project builds declare the defaults once in `morph_api.h`; repeating
+    /// Project builds declare the defaults once in `morph/api.h`; repeating
     /// them on the premain prototype is a C++ redefinition error.
     omit_param_defaults: bool,
     /// Per-iteration binding work a `continue` must run before jumping to
@@ -5557,7 +5557,7 @@ impl<'a> CppTranslator<'a> {
             }
         };
         // A top-level definition never repeats defaults: they live on the
-        // forward declaration (standalone output) or `morph_api.h`
+        // forward declaration (standalone output) or `morph/api.h`
         // (project builds). Nested functions become lambdas with no
         // prototype, so they keep their defaults at the definition.
         let params = if is_nested {

@@ -32,5 +32,5 @@ static paint, `:hover` / `:active` states, and `@keyframes` animation.
 cd tests/runtime/render/gradient-test
 morph run
 # headless self-test (no display needed):
-morph build --no-upx --self-test && ./.morph/output/gradient-test --morph-self-test
+morph build --no-upx --self-test && ./.morph/bin/release/gradient-test --morph-self-test
 ```

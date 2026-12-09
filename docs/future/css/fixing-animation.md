@@ -69,7 +69,7 @@ style.css (@keyframes + animation/transition + :hover) imported from App.mx
   → lightningcss parse (crates/morph-parser/src/css_parser.rs)
   → IR (crates/morph-ir/src/node.rs: IRAnimation/IRKeyframe; builder.rs: is_animatable, parse_animation_*, parse_transition)
   → C++ codegen (crates/morph-codegen/src/node_emitter.rs: emit_animations → CssAnimation{...}, morphAddKeyframe() registry)
-  → main loop (app_main.cpp.tera: dt clamped 0.1s, glfwWaitEventsTimeout(0.016))
+  → main loop (entry_main.cpp.tera: dt clamped 0.1s, glfwWaitEventsTimeout)
   → WindowManager::pump(dt) → MorphNode::update(dt)
   → commitFrame() (layout + paint + flatten to RenderFrame)
   → compositor thread interpolates AnimationState → renderFrame() draws → glfwSwapBuffers (vsync)

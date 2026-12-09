@@ -22,8 +22,8 @@ if [ -z "${DISPLAY:-}" ]; then
 fi
 
 (cd "$ROOT" && cargo build -q -p morphc)
-(cd "$FIXTURE" && rm -f .morph/output/hello-size* && "$MORPH" build --no-upx > /dev/null)
-BIN="$FIXTURE/.morph/output/hello-size"
+(cd "$FIXTURE" && rm -f .morph/bin/release/hello-size* && "$MORPH" build --no-upx > /dev/null)
+BIN="$FIXTURE/.morph/bin/release/hello-size"
 
 LOG="$(mktemp "${TMPDIR:-/tmp}/morph-memory.XXXXXX.log")"
 "$BIN" > "$LOG" 2>&1 &

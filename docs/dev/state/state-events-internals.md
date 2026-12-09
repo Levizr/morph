@@ -100,7 +100,7 @@ adapters, whose single payload argument is supplied by the call site.
 ## Pipeline stage 4 — C++ emission (`morph-codegen`)
 
 - `logic_emitter.rs`: emits each `shared_vars` entry as static + accessor inside its `app::<ns>` block, plus `generate_state_header` / `emit_init` wiring. Subscriptions become `morph::channel("<id>").on(<lambda>)`.
-- `cpp/mod.rs`: builds `state_map` (getter→`{read}.get()`, setter→`{read}.set`, event names→`{name}()`) used by `node_emitter.rs` for reactive text, conditions, and list expressions; serializes `shared_decls` (with `ns`) into `app_main.cpp.tera`, which wraps declarations in the conditional namespace block.
+- `cpp/mod.rs`: builds `state_map` (getter→`{read}.get()`, setter→`{read}.set`, event names→`{name}()`) used by `node_emitter.rs` for reactive text, conditions, and list expressions; serializes `shared_decls` (with `ns`) into `app_impl.cpp.tera`, which wraps declarations in the conditional namespace block.
 - Build and dev TUs emit the same function-local statics so hot-reload and AOT agree on identity.
 
 ## Component-body flow (`body_stmts`) → one setup effect
@@ -131,7 +131,7 @@ reads seeded values on the first frame:
   form.
 
 Emitters: the entry path emits each lambda with `morph::create_effect` in
-`app.cpp` / `morph_logic_rewire`; route mounts emit
+`src/app.cpp` / `morph_logic_rewire`; route mounts emit
 `morph::create_effect_scoped` inside the mount body (which is why a body
 effect alone is enough to pull in the mount scope). `morphEffect` has no
 lift point inside this block — a nested call is rejected by

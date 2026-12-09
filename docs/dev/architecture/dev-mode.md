@@ -16,7 +16,7 @@
 
 ## The sequence, slowly
 
-**1. Boot.** `morph dev` ensures the runtime is installed, then builds `morph_devrt` via CMake — but only if its source hash changed, so the second launch is fast. The dev renderer launches and announces its IPC address. This is the last restart you will see for a while.
+**1. Boot.** `morph dev` ensures the runtime is installed, then builds `morph_devrt` via CMake — but only if its source hash changed, so the second launch is fast. The CMake tree lives in `.morph/build/debug/devrt/` and the binary in `.morph/bin/debug/`, keeping the symlinked `.morph/runtime` cache read-only. The dev renderer launches and announces its IPC address. This is the last restart you will see for a while.
 
 **2. Watch.** Source directories are watched with `notify`, debounced at 100ms. The debounce exists because editors love saving files three times in a row and version control loves touching everything at once. One calm rebuild beats three panicked ones.
 
@@ -40,7 +40,7 @@ The `runtime/cpp/dev/` directory is the part of the runtime that production bina
 | `logic_prelude.h` | What the hot-loaded logic expects to find on arrival |
 | `inspector.h`, `dev_log.h`, `dev_net.h` | DevTools support: element inspection, log ring buffers, network request logging |
 
-`morph_api.h` is the single public entry header the logic plugins build against — the front door with the welcome mat.
+`morph/api.h` is the single public entry header the logic plugins build against — the front door with the welcome mat (the flat `morph_api.h` shim still exists for older code).
 
 ## What survives a reload, and what doesn't
 
@@ -63,7 +63,7 @@ The `runtime/cpp/dev/` directory is the part of the runtime that production bina
 ```bash
 # From any fixture project: delete the stale binary first so fingerprinting
 # doesn't skip the rebuild, then build without UPX for speed.
-rm -f .morph/output/<name>*
+rm -f .morph/bin/release/<name>*
 <repo>/target/debug/morph build --no-upx
 <binary> --morph-self-test     # must report 0 failures
 ./tests/runtime/run-selftests.sh   # the full fixture sweep, from the repo root

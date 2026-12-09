@@ -29,7 +29,7 @@ From the repo root:
 # Morph, X11 backend so the client window can be captured.
 (cd tests/runtime/css/feature-test && \
   ../../../../target/debug/morph build --no-upx && \
-  MORPH_GLFW_X11=1 DISPLAY=:0 ./.morph/output/feature-test)
+  MORPH_GLFW_X11=1 DISPLAY=:0 ./.morph/bin/release/feature-test)
 
 # Chrome, from the HTML app above.
 google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars \

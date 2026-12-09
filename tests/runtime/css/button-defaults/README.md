@@ -22,5 +22,5 @@ fix their press state fell back to the UA `#d4d4d4` background.
 cd tests/runtime/css/button-defaults
 morph run
 # headless build check:
-morph build --no-upx && ./.morph/output/button-defaults --morph-self-test
+morph build --no-upx && ./.morph/bin/release/button-defaults --morph-self-test
 ```

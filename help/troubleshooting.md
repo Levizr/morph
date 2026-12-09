@@ -57,13 +57,13 @@ Run `morph doctor` to check for:
 
 ### CSS imports not resolved
 
-**Cause**: The `CSSFetcher` downloads remote CSS files but caches them in `.morph/css-cache/`. If the cache is stale:
+**Cause**: The `CSSFetcher` downloads remote CSS files but caches them in `.morph/cache/css/`. If the cache is stale:
 
 ```bash
 morph cache clear
 ```
 
-Or delete `.morph/css-cache/` manually.
+Or delete `.morph/cache/css/` manually.
 
 ### Tailwind classes not applying
 

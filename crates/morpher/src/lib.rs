@@ -169,7 +169,7 @@ pub struct TranslateOptions {
     /// and accessor metadata to emit member calls instead of bracket access.
     pub classes: ClassMetadata,
     /// Omit parameter defaults from top-level forward declarations. Project
-    /// builds provide them once in `morph_api.h`; standalone translations
+    /// builds provide them once in `morph/api.h`; standalone translations
     /// keep them on the prototype and omit them from the definition.
     pub omit_param_defaults: bool,
     /// Hoist program-level `var` bindings to a prelude (default). Module

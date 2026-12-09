@@ -33,7 +33,7 @@ existing `cpp_sources` config), one include:
 
 ```cpp
 // src/plot_view.cpp
-#include "morph_api.h"
+#include "morph/api.h"
 #include "morph/viewport_driver.h"
 
 struct PlotDriver : MorphViewportDriver {

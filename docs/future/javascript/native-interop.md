@@ -1,8 +1,8 @@
 # Morph State, Events & Native C++ Interop — Complete Design Record
 
-**Status:** `development` · **Priority:** high · **Shipped parts:** namespaced `morphShared` / `morphEvent`, strict TS-only gates, per-module C++ namespaces, static event channels, `morph_api.h` generation
+**Status:** `development` · **Priority:** high · **Shipped parts:** namespaced `morphShared` / `morphEvent`, strict TS-only gates, per-module C++ namespaces, static event channels, `morph/api.h` generation
 
-> **DX contract:** `app.cpp` may be as complex as the compiler needs — nobody writes it by hand. `native.cpp` (what the user writes) and `morph_api.h` (what the user includes) are sacred: short namespaces, thin wrappers, mapping comments, zero string plumbing. Every implementation choice below is judged by user-side DX first.
+> **DX contract:** the generated C++ (`entry.cpp` / `src/app.cpp`) may be as complex as the compiler needs — nobody writes it by hand. `native.cpp` (what the user writes) and `morph/api.h` (what the user includes) are sacred: short namespaces, thin wrappers, mapping comments, zero string plumbing. Every implementation choice below is judged by user-side DX first.
 
 > This page documents the complete architecture for Morph's reactive system (state, events, effects) and native C++ interop, as finalized through design review. Syntax and internal APIs shown here are implemented — behavior changes would be a breaking release.
 
@@ -63,11 +63,11 @@ namespace shopstore {      // stem: "shopstore" (lowercased from ShopStore.mx)
 
 ---
 
-## 4. `morph_api.h` — The Native Developer's Contract
+## 4. `morph/api.h` — The Native Developer's Contract
 
-Single generated header per project (written to the build output dir next to `app.cpp`), included by user `native.cpp`. It is **the** discovery surface: a C++ developer writes native code against this header without ever reading `app.cpp`.
+Single generated header per project (written to `.morph/gen/include/morph/api.h`, with a flat `morph_api.h` shim beside it), included by user `native.cpp`. It is **the** discovery surface: a C++ developer writes native code against this header without ever reading `entry.cpp` or `src/app.cpp`.
 
-Name note: the runtime ships a base header also called `morph_api.h` (JS value types, `Signal<T>`, node/event/task primitives). The generated per-project header **shadows it by include order** (output dir is searched first) and re-includes the same runtime subpaths explicitly, so it is a strict superset: everything the base header provides plus this project's accessors, wrappers, and `MID_*` constants. User code keeps writing `#include "morph_api.h"` — one include, full API.
+Name note: the runtime ships a base header still named `morph_api.h` (JS value types, `Signal<T>`, node/event/task primitives). The generated per-project header re-includes the same runtime subpaths explicitly, so it is a strict superset: everything the base header provides plus this project's accessors, wrappers, and `MID_*` constants. New code writes `#include "morph/api.h"` — one include, full API; the flat `morph_api.h` shim forwards there for older code.
 
 ### Contents
 - Shared state accessors + thin setter/notify wrappers:
@@ -98,7 +98,7 @@ Name note: the runtime ships a base header also called `morph_api.h` (JS value t
 
 ### Shared state (read/write)
 ```cpp
-#include "morph_api.h"
+#include "morph/api.h"
 
 void resetCart() {
     components::shop::shopstore::set_cart(0);           // thin wrapper → shared_cart().set(0)
@@ -158,10 +158,10 @@ morph::channel("evt:/home/user/project/src/components/ShopStore.mx::clearCart").
 Every `.emit()` and `.on()` paid: mutex lock + `std::map` string lookup + listener vector copy. The absolute path literals also bloated the binary.
 
 ### Shipped: Namespace-Static Channels (Zero String Lookup)
-The generated `morph_api.h` defines one `Channel` per event binding as an `inline` accessor inside its module namespace (definitions live in the header so user code included earlier in `app.cpp` sees them; `inline` keeps them TU-safe):
+The generated `morph/api.h` defines one `Channel` per event binding as an `inline` accessor inside its module namespace (definitions live in the header so user code included earlier in `src/app.cpp` sees them; `inline` keeps them TU-safe):
 
 ```cpp
-// Generated morph_api.h for src/components/ShopStore.mx exporting `clearCart`
+// Generated morph/api.h for src/components/ShopStore.mx exporting `clearCart`
 namespace app {
 namespace store_shopstore_1a2b3c4d {
 inline morph::Channel& evt_clearCart() { static morph::Channel c; return c; }
@@ -207,9 +207,9 @@ app::store_shopstore_1a2b3c4d::evt_clearCart().on([](const JsValue& __ch_0) { __
 | Strict TS-only sources (`.ts`/`.tsx`/`.mx`) | ✅ Shipped | `.js`/`.jsx` rejected at parse |
 | `mid` parser + dedupe + codegen constants | ✅ Shipped | Builder validates/records, codegen emits `MID_*` + switch-dispatch accessors + header decls |
 | Static event channels (no string registry) | ✅ Shipped (build) | Channel statics in namespace; build TU lowers `morph::channel("<id>")` → accessor; dev TU keeps registry for rewire |
-| `morph_api.h` generation | ✅ Shipped | Shared/event accessors + thin wrappers + mapping comments + `MID_*` |
+| `morph/api.h` generation | ✅ Shipped | Shared/event accessors + thin wrappers + mapping comments + `MID_*` |
 | Naming-rule linter (`mx-naming`) | ✅ Shipped | `morph check` enforces lowercasing + collision; namespaces are hash-free and human-computable |
-| `morph_api.h` in `native-cpp.md` | ✅ Shipped | Rewritten with decision tree + shared/event/mid examples + self-test |
+| `morph/api.h` in `native-cpp.md` | ✅ Shipped | Rewritten with decision tree + shared/event/mid examples + self-test |
 | Headless runtime self-tests | ✅ Shipped | `binary --morph-self-test` + `tests/runtime/run-selftests.sh` over both fixtures |
 
 ---
@@ -220,7 +220,7 @@ app::store_shopstore_1a2b3c4d::evt_clearCart().on([](const JsValue& __ch_0) { __
 |---|---|---|
 | Per-item state in `.map` + `mid` on list items | Deferred | Requires dynamic per-item storage; current limitation documented |
 | Dev-chosen integer `mid` (vs compiler ordinal) | Deferred | `mid` string is the primary form; integer ordinals for untagged |
-| `morph_api.h` devtools integration | Deferred | Header already the discovery surface; IDE indexing later |
+| `morph/api.h` devtools integration | Deferred | Header already the discovery surface; IDE indexing later |
 | Registry deletion (prod builds) | Deferred | Keep dev registry for rewire; prod strip is a separate pass |
 
 ---
@@ -301,7 +301,7 @@ import { theme, setTheme } from './themeStore'
 
 - **No provider nesting** — shared state doesn't force you to wrap your app in `<ThemeProvider><AuthProvider><CartProvider>…`
 - **No re-render cascades** — reading `theme` subscribes *only that component*; writing `setTheme` notifies *only subscribers*. React context re-renders all consumers on any value change.
-- **Works outside components** — native code, background threads, timers, event handlers can all read/write via the same `morph_api.h` accessors. No "must be inside a component" restriction.
+- **Works outside components** — native code, background threads, timers, event handlers can all read/write via the same `morph/api.h` accessors. No "must be inside a component" restriction.
 - **Testable in isolation** — import the store in a unit test, call `setTheme('dark')`, assert behavior. No need to render a provider tree.
 
 The trade-off: you must export the binding (`export const …`) and the linter enforces module scope (`mx-shared-scope`). This is intentional: it makes shared state **explicitly opt-in and discoverable**, not an implicit side effect of rendering.
@@ -370,7 +370,7 @@ The compiler reads `mid` only when expanding a `<Tag />` instantiation. Declarin
 
 ### What happens if I delete a component file that has a `mid` tag?
 
-Any native code using that `MID_*` constant will fail to compile — the constant disappears from `morph_api.h`. This is **intentional**: it forces you to update native code when the UI contract changes, instead of silently calling into dead instances (the bug class `mid` was designed to eliminate).
+Any native code using that `MID_*` constant will fail to compile — the constant disappears from `morph/api.h`. This is **intentional**: it forces you to update native code when the UI contract changes, instead of silently calling into dead instances (the bug class `mid` was designed to eliminate).
 
 ### Why `mid`? Is this really the best approach?
 
@@ -405,11 +405,13 @@ This is the best design we've found given the constraints (zero runtime strings,
 | 2026-09-16 | Static `Channel` per event in namespace | Eliminates string-keyed registry lock + lookup on every emit |
 | 2026-09-16 | Generated header named `morph_api.h` (shadows runtime base by include order) | One include for user code; generated header re-includes runtime subpaths explicitly so it is a strict superset |
 | 2026-09-16 | Signal/channel definitions live in `morph_api.h` as `inline`, `app.cpp` just includes it | Fixes declaration-before-use for user code included at top of `app.cpp`; TU-safe; `app.cpp` complexity is fine, user DX is sacred |
-| 2026-09-16 | `-I<output dir>` before `-I<runtime>` | User `.cpp` `#include "morph_api.h"` resolves to the generated project header |
-| 2026-09-16 | `mid` is use-site-only C++ identity (`id` is frontend) | `mid` only on component reuse tags; definition-side declarations, native elements, and `.map()` templates are hard errors; `id`+`mid` coexist on one component |
+| 2026-09-16 | `-I<generated include dir>` before `-I<runtime>` | User `.cpp` `#include "morph_api.h"` resolves to the generated project header |
+| 2026-09-16 | `mid` is use-site-only C++ identity (`id` is frontend) | `mid` only on component reuse tags; definition-side declarations, native elements, and `.map()` templates  reuse tags; definition-side declarations, native elements, and `.map()` templates are hard errors; `id`+`mid` coexist on one component |
 | 2026-09-16 | No liveness bitmask for `mid` | Build-time statics have no dynamic lifetime; switch-`default` gives the no-op guarantee with zero tracking |
 | 2026-09-16 | Native wrappers keep JSX names (`cart()`/`setCart()`) | Same names both sides of the boundary; no `get_`/`set_` prefix dialect |
 | 2026-09-16 | `_morph_state.h` drops shared wrappers | `morph_api.h` owns them; duplication was a redefinition error (caught by fixture build) |
+| 2026-12-09 | Canonical generated header is `morph/api.h` (flat `morph_api.h` shim kept) | Nested include namespace leaves room for `morph/routes.h` + `morph/state.h`; old includes keep compiling |
+| 2026-12-09 | Generated logic moves from `entry.cpp` to `src/app.cpp` | `entry.cpp` stays a small event-loop skeleton; user C++ is included in the application TU so definitions stay visible to handlers |
 
 ---
 

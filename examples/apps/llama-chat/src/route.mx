@@ -14,7 +14,7 @@ export const windowConfig = {
 }
 
 
-// The C++ worker thread calls these through morph_api.h. Shared setters are
+// The C++ worker thread calls these through morph/api.h. Shared setters are
 // mutex-protected, so streaming tokens can land from any thread.
 function appendToken(piece: string): void {
   setReply(reply + piece)

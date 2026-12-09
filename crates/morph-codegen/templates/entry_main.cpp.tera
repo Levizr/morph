@@ -3,9 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
-// console.log sinks (+ dev-mode extern templates): resolves to host symbols
-// under morph dev (-DMORPH_FEATURE_DEV), inline helpers in release builds.
-#include "../../runtime/cpp/dev/logic_prelude.h"
+#include "dev/logic_prelude.h"
 {% if dev_mode %}
 #define MORPH_DEV
 {% endif %}
@@ -13,75 +11,18 @@
 #include "core/window.h"
 #include "core/renderer.h"
 #include "core/wake.h"
-{% if channels %}#include "reactivity/channel.h"
-{% endif %}#include "style/style.h"
-// Per-project native contract (signal/channel definitions + wrappers for
-// user C++). Included before user code: definitions live in the header so
-// user functions see declarations before use. Resolves to the generated
-// output-dir header, which shadows the runtime base by include order.
-#include "morph_api.h"
-#include "morph_routes.h"
-{% for header in headers %}
-#include "{{ header }}"
-{% endfor %}
-{% for header in extra_headers %}
-#include {{ header }}
-{% endfor %}
-{% if native_mode %}
-// ── Generated interop declarations (morphState + JSX functions) ──
-// Exposed so user C++ code can call setState()/getState() and JSX
-// functions; definitions live further down in this file.
-#include "_morph_state.h"
-{% for cpp in cpp_includes %}
-// User C++ import: {{ cpp.import_path }}
-#include "{{ cpp.path }}"
-{% endfor %}
+#include "morph/api.h"
+{% if animation_frame %}#include "core/animation_frame.h"
+{% endif %}{% if microtasks %}#include "reactivity/microtask.h"
 {% endif %}
+// Application logic generated into `.morph/gen/src/app.cpp`.
+void __morph_run_module_inits();
+void __morph_setup_windows();
+int morph_self_test();
 
 static void glfw_error_cb(int code, const char* msg) {
     fprintf(stderr, "[GLFW] error %d: %s\n", code, msg);
 }
-
-// Reactive inline-style colors resolve through the shared runtime parser;
-// static palettes still lower to constants at build time.
-{% if reactive_color %}#include "core/color.h"
-{% endif %}
-{% if state_decls %}
-// ── morphState signals ──
-{% for s in state_decls %}
-{% if native_mode %}morph::Signal<{{ s.type }}> {{ s.signal_name }}({{ s.init }}{% if s.body_local %}, true{% endif %});
-{% else %}static morph::Signal<{{ s.type }}> {{ s.signal_name }}({{ s.init }}{% if s.body_local %}, true{% endif %});
-{% endif %}{% endfor %}
-
-{% endif %}
-{% if ref_decls %}
-// ── morphRef handles (app-global; slots attach/detach with node lifetime) ──
-{% for name in ref_decls %}static morph::NodeHandle {{ name }};
-{% endfor %}
-
-{% endif %}
-{% if premain_code %}
-{{ premain_code }}
-
-{% endif %}
-{% if mid_code %}
-// ── mid indexed accessors (definitions for morph_api.h declarations) ──
-{{ mid_code }}
-
-{% endif %}
-{% if list_factory_code %}
-// ── Keyed list item factories ──
-{{ list_factory_code }}
-
-{% endif %}
-// ── Headless runtime self-test: `binary --morph-self-test` runs the
-// generated assertions below (no display needed) and exits 0/1.
-{{ self_test_code }}
-
-// ── Route mounts: per-route Context + mount/unmount + mid dispatch ──
-{{ route_mounts }}
-
-{{ module_init_code }}
 
 int main(int argc, char** argv) {
     // Top-level module side effects run before anything else, including
@@ -122,11 +63,7 @@ int main(int argc, char** argv) {
     auto& wm = WindowManager::get();
     auto lastFrameTime = std::chrono::steady_clock::now();
 
-{% if keyframe_code %}
-{{ keyframe_code }}
-
-{% endif %}
-{{ window_code }}
+    __morph_setup_windows();
 
     // Per-window vsync is set in the MorphWindow constructor on each
     // window's own context (creation order must not matter), and the

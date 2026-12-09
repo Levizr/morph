@@ -155,7 +155,7 @@ New diagnostics following the existing `mx-*` convention:
 | `useWindow` hook | ✅ Shipped (handle = WID int; `useWindow()`/`useWindow(id-or-route)`, methods + `closed`/`title`; module-scope use is a hard error) |
 | `win.navigate(routeId, props)` | ✅ Shipped (unmount + clear + remount via helpers; proven click-driven; cache plugs in later) |
 | `<a href>` navigation (internal / `_blank` / external) | ✅ Shipped (IR desugar to navigate / `new Window` placeholders; external → `WindowManager::openUrl`; dynamic href is a hard error; proven in `route-test`) |
-| RID/WID interning (`morph_routes.h`, `app::routes::`) | ✅ Shipped (RID consts + runtime WID minting, alias/route lookup, focus order; asserted via `route:*` self-test checks) |
+| RID/WID interning (`morph/routes.h`, `app::routes::`) | ✅ Shipped (RID consts + runtime WID minting, alias/route lookup, focus order; asserted via `route:*` self-test checks) |
 | C++ window API (`app::windows::*`) | ✅ Shipped (`open` / `navigate` / `close` / `show` / `hide` / `title` / `closed` / `on_close`) |
 | `morph-routes.d.ts` typed routes | ✅ Shipped (project-root file, `MorphRoute` union; `MorphWindowId` follows with `useWindow` ids) |
 | Route/window naming + reference lint rules (`mx-route-*`, `mx-window-*`) | ❌ Not built |
@@ -183,11 +183,11 @@ New diagnostics following the existing `mx-*` convention:
 
 ## Build steps (when picked up)
 
-1. Manifest pass: scan for `route.mx` files → `folder path → component + windowConfig`, assign RIDs, emit `morph_routes.h` (`app::routes::`) + `morph-routes.d.ts`
+1. Manifest pass: scan for `route.mx` files → `folder path → component + windowConfig`, assign RIDs, emit `morph/routes.h` (`app::routes::`) + `morph-routes.d.ts`
 2. `new Window(routeId, config)` via manifest lookup (RID at codegen) + `data` → props wiring
 3. `win.navigate(routeId, props)` via node-tree swap (direct swap, no history)
 4. `useWindow()` / `useWindow(id)` compiler (WID/RID lowering) + runtime registry; most-recently-focused by-route semantics
 5. `<a href>` codegen: internal → navigate (RID), `target="_blank"` → new window, external scheme → OS browser
-6. C++ `app::windows::*` + `app::routes::` in `morph_api.h`, documented in `native-cpp.md`
+6. C++ `app::windows::*` + `app::routes::` in `morph/api.h` + `morph/routes.h`, documented in `native-cpp.md`
 7. Lint rules: `mx-route-*` / `mx-window-*` — reference checks against the manifest + Next.js-style naming conventions (`mx-route-case`, `mx-route-reserved`, `mx-route-private`, `mx-window-id-*`) + `morph-routes.d.ts` generation
 8. Validation app: three routes — opened as windows, navigated between, and one opened both ways at once (with deliberate typos to prove the linter catches them)

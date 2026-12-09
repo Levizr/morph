@@ -40,7 +40,7 @@ The production binary also carries an rpath to `native/lib`, so `LD_LIBRARY_PATH
 ## How it works
 
 - `src/native.cpp` loads the model once, formats prompts with `llama_chat_apply_template`, and decodes tokens on a detached thread using the llama.cpp C API.
-- Each decoded token is pushed immediately into Morph shared state through `appendToken()` / `finishReply()` calls generated in `morph_api.h`; shared setters are mutex-protected, so the worker thread never touches UI nodes directly.
+- Each decoded token is pushed immediately into Morph shared state through `appendToken()` / `finishReply()` calls generated in `morph/api.h`; shared setters are mutex-protected, so the worker thread never touches UI nodes directly.
 - `src/ChatStore.mx` owns the transcript, streamed reply, busy flag, and status string. `src/App.mx` renders them and drives the native bridge.
 - The native build flags live in `morph.config.json` (`native.include_dirs`, `library_dirs`, `libraries`, and an rpath).
 
@@ -53,7 +53,7 @@ The production binary also carries an rpath to `native/lib`, so `LD_LIBRARY_PATH
 ```sh
 /path/to/morph check
 /path/to/morph build --no-upx --self-test
-./.morph/output/llama-chat --morph-self-test
+./.morph/bin/release/llama-chat --morph-self-test
 ```
 
 A GUI smoke test under an X server: launch, type a prompt, press Enter, and confirm tokens appear progressively.

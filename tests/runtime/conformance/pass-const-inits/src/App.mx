@@ -6,7 +6,7 @@ class Greeter {
   name: string
   constructor(name: string) { this.name = name }
   greet() {
-    // Class methods live in morph_api.h; console.log lowers to std::println.
+    // Class methods live in morph/api.h; console.log lowers to std::println.
     console.log("greet")
     return "hi " + this.name
   }

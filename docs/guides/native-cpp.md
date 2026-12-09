@@ -2,7 +2,7 @@
 
 Import user C++ functions directly into your JSX code. No FFI, no bindings — the C++ is compiled into the same binary.
 
-One include gives native code everything: `#include "morph_api.h"`. That header is generated per project (next to `app.cpp`) and is the **entire** native contract — you never read `app.cpp`.
+One include gives native code everything: `#include "morph/api.h"`. That header is generated per project under `.morph/gen/include/morph/` and is the **entire** native contract — you never read the generated C++ (`entry.cpp` / `src/app.cpp`).
 
 ## Basic Usage
 
@@ -31,9 +31,9 @@ double area(double w, double h) {
 ## How It Works
 
 1. Morph detects `import { fn } from './file.cpp'` in your `.mx` file
-2. The user `.cpp` file is `#included` into the generated translation unit
+2. The user `.cpp` file is `#included` into the generated application translation unit (`.morph/gen/src/app.cpp`)
 3. Functions are callable directly from JSX event handlers
-4. `morph_api.h` is generated with signal/channel definitions plus thin wrappers, so C++ can read/write state, emit events, and address tagged instances
+4. `morph/api.h` is generated with signal/channel definitions plus thin wrappers, so C++ can read/write state, emit events, and address tagged instances
 
 Import paths resolve against the importing `.mx` file's directory first,
 then the project root — so `src/components/Clock.mx` can reach shared
@@ -41,12 +41,13 @@ native code either as `../../cpp/clock/clock.cpp` or as `cpp/clock/clock.cpp`.
 
 ## Generated Headers
 
-User C++ includes one header: `morph_api.h`. Two headers are generated per project, split by ownership:
+User C++ includes one header: `morph/api.h`. Three headers are generated per project under `.morph/gen/include/morph/`, split by ownership:
 
-- **`_morph_state.h`** — window state and its accessors: `extern __st_*` signal declarations plus the `morphState` wrappers (`app::<ns>::count()` / `app::<ns>::setCount(v)`). The entry module's own state lives at `app::app::`.
-- **`morph_api.h`** — module bindings native code can discover: shared-store accessors, event channels + `emit_`/`notify_` wrappers, `MID_*` constants with indexed `setCount(mid, v)`/`count(mid)` accessors, and module function/var/class declarations.
+- **`state.h`** — window state and its accessors: `extern __st_*` signal declarations plus the `morphState` wrappers (`app::<ns>::count()` / `app::<ns>::setCount(v)`). The entry module's own state lives at `app::app::`.
+- **`api.h`** — module bindings native code can discover: shared-store accessors, event channels + `emit_`/`notify_` wrappers, `MID_*` constants with indexed `setCount(mid, v)`/`count(mid)` accessors, and module function/var/class declarations.
+- **`routes.h`** — `app::routes::k*` constants for every route, used with `app::windows::open(...)`.
 
-`_morph_state.h` includes `morph_api.h`, and the generated TU includes both — user C++ never includes `_morph_state.h` directly and never reads `app.cpp`.
+`state.h` includes `api.h`, and the generated application translation unit includes both — user C++ never includes `state.h` directly and never reads `.morph/gen/entry.cpp` or `.morph/gen/src/app.cpp`. The flat names `morph_api.h`, `morph_routes.h`, and `_morph_state.h` are forwarding shims for older projects; new code should include the canonical `morph/` paths.
 
 Generated code spells references absolute (`::app::cartstore::...`): inside namespace blocks a leading `app::` would resolve through `app::app`. Your own C++ at global scope can write plain `app::...`; use the `::app::` form if you nest code in your own namespaces.
 
@@ -67,11 +68,11 @@ A string assignment (`node->style.display = "flex"`) fails at compile time point
 
 ### Dev mode (`morph dev`)
 
-`morph dev` regenerates `morph_api.h` on **every rebuild** — same namespaces and wrapper names as `morph build`, bound to dev-TU definitions (string-registry channels, TU-local signals) instead of static ones. It is written to both `.morph/cache/` (what the dev logic TU compiles against) and `.morph/output/` (the stable path below), so bodies may differ from a build depending on which flow ran last — declarations never do.
+`morph dev` regenerates `morph/api.h` and `morph/state.h` on **every rebuild** — same namespaces and wrapper names as `morph build`, bound to dev-TU definitions (string-registry channels, TU-local signals) instead of static ones. They are written to both `.morph/cache/morph/` (what the dev logic TU compiles against) and `.morph/gen/include/morph/` (the stable IDE path), so bodies may differ from a build depending on which flow ran last — declarations never do. Flat shims stay in `.morph/cache/morph_api.h` and `.morph/gen/include/morph_api.h`.
 
-Point your IDE at `.morph/output/morph_api.h` for suggestions: it stays fresh without ever running `morph build`.
+Point your IDE at `.morph/gen/include/` for suggestions: it stays fresh without ever running `morph build`.
 
-Full parity in dev: the dev TU includes user C++ after all generated definitions, so native code sees module classes, vars, and functions directly, and `morph_api.h` carries the re-export aliases. Event channels stay string-registry-based under the hood (same call syntax).
+Full parity in dev: the dev TU includes user C++ after all generated definitions, so native code sees module classes, vars, and functions directly, and `morph/api.h` carries the re-export aliases. Event channels stay string-registry-based under the hood (same call syntax).
 
 ## Decision Tree
 
@@ -89,10 +90,10 @@ Full parity in dev: the dev TU includes user C++ after all generated definitions
 
 ## Calling TS / TSX Bindings from C++
 
-Every binding lives in its defining file's namespace — find it in `morph_api.h` via the mapping comments:
+Every binding lives in its defining file's namespace — find it in `morph/api.h` via the mapping comments:
 
 ```cpp
-#include "morph_api.h"
+#include "morph/api.h"
 
 int loadFromNative() {
     return app::utility::loadData();   // defined in utility.ts
@@ -117,7 +118,7 @@ export const [cart, setCart] = morphShared<number>(0)
 ```
 
 ```cpp
-#include "morph_api.h"
+#include "morph/api.h"
 
 void resetCartNative() {
     app::cartstore::setCart(0);           // wrapper → shared_cart().set(0)
@@ -169,14 +170,14 @@ int heroCountNative() {
 
 Rules: `mid` is a string literal (`mid="hero"`, never `mid={x}`), letters-only (`[a-zA-Z]`, any case), unique per component type (case-insensitive), reserved (never a prop), and rejected inside `.map()` item templates. `mid` exists only at component reuse sites — never inside a component definition, never on native elements (frontend identity is `id`; the two coexist: `<Comp id="card" mid="hero" />`). Unknown indexes are silent no-ops (switch dispatch, bounds-safe by construction).
 
-`morph_api.h` carries a mapping comment per constant (`// <Counter mid="hero"> (App.mx:5:7)`), and deleting a tagged component breaks native compilation loudly — the UI contract changing forces native code to follow.
+`morph/api.h` carries a mapping comment per constant (`// <Counter mid="hero"> (App.mx:5:7)`), and deleting a tagged component breaks native compilation loudly — the UI contract changing forces native code to follow.
 
 ## Windows (`app::windows::*`)
 
 Drive windows from `native.cpp` with no JS round-trip — tray icons, global hotkeys, C++-initiated flows. Same integers JSX lowers to: route ids in, window ids out.
 
 ```cpp
-#include "morph_api.h"
+#include "morph/api.h"
 
 // RID in, WID out — open with app defaults
 WID wid = app::windows::open(app::routes::kSettings);
@@ -279,7 +280,7 @@ See [Configuration](../getting-started/configuration.md) for all options.
 Every build embeds headless runtime assertions (shared roundtrips, event delivery, `mid` indexed writes). Run without a display:
 
 ```sh
-./.morph/output/<app> --morph-self-test
+./.morph/bin/release/<app> --morph-self-test
 # [morph-self-test] 11 checks, 0 failures
 ```
 

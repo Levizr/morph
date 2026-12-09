@@ -21,7 +21,7 @@ Morph is a **native UI framework** where your TypeScript/JSX source compiles dir
 │  (loopback)                │                                                   │
 │       │                 ▼                                                   │
 │       ▼          ┌─────────────┐                                            │
-│  morph_devrt     │  app.cpp    │                                            │
+│  morph_devrt     │ app.cpp     │                                            │
 │  (prebuilt)      └──────┬──────┘                                            │
 │                        │                                                    │
 │                        ▼                                                    │
@@ -129,7 +129,7 @@ morph/
                │
                ▼
 ┌──────────────────────────────────────┐
-│  Tera Templates (app_main.cpp.tera)  │
+│  Tera Templates (app_impl + entry)  │
 │  - window_code + keyframe_code       │
 │  - list_factory_code                 │
 │  - headers + defines                 │
@@ -225,10 +225,10 @@ See [Intent-Based Codegen](../guides/intent-based-codegen.md) for details.
 Project:
 .morph/
 ├── runtime/        → ~/.morph/cache/runtimes/cpp/v0.2.0/ (symlink or copy)
-├── build/          # Object files, fingerprints, logic.so
-└── cache/
-    ├── css/        # Remote CSS + @font-face files (MD5 keyed)
-    └── *.fingerprint  # Content hashes for incremental builds
+├── cache/          # fingerprints + fetched CSS (@font-face files)
+├── gen/            # generated C++ (entry.cpp, src/app.cpp, include/morph/*)
+├── build/          # per-profile build intermediates
+└── bin/            # per-profile binaries (release/<app>)
 ```
 
 - **Never re-download** same runtime version

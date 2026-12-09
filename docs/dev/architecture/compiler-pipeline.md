@@ -88,22 +88,22 @@ Continuing the example: after Act 2, the button node knows its computed style (w
 
 ## Act 3 — Codegen: from plan to C++ (`morph-codegen`)
 
-Codegen is a faithful scribe with strong opinions about types. It emits `app.cpp` plus the state headers, pulling in *only the runtime features your app actually uses* (that is the `feature_set` below — your hello-world does not pay for the 3D transform pipeline).
+Codegen is a faithful scribe with strong opinions about types. It emits `.morph/gen/entry.cpp` (event-loop skeleton), `.morph/gen/src/app.cpp` (application logic), and the generated headers, pulling in *only the runtime features your app actually uses* (that is the `feature_set` below — your hello-world does not pay for the 3D transform pipeline).
 
 ### The files
 
 | File | Owns |
 |---|---|
 | `node_emitter.rs` | Node emission: IR nodes → C++ node construction, reactive text, conditions, list expressions |
-| `logic_emitter.rs` | Logic emission: state signals, accessors, event subscriptions, `_morph_state.h` |
+| `logic_emitter.rs` | Logic emission: state signals, accessors, event subscriptions, `morph/state.h` |
 | `feature_set.rs` | Feature detection: scans the IR and selects the `MORPH_FEATURE_*` defines so the compiler strips everything unused |
-| `cpp/mod.rs` | The C++ backend: `state_map` construction, `shared_expr` namespacing, wiring `shared_decls` into the `app_main.cpp.tera` template |
+| `cpp/mod.rs` | The C++ backend: `state_map` construction, `shared_expr` namespacing, wiring `shared_decls` into the `app_impl.cpp.tera` / `entry_main.cpp.tera` templates |
 | `rust/mod.rs` | Experimental TS→Rust emission. Not production. Admire from a distance |
 | `lib.rs` | Public surface, backend selection |
 
-The `app_main.cpp.tera` template is the skeleton every app hangs on; the emitters fill in the organs. Generated per-project headers form the entire native contract (documented from the user side in the native-interop guides): `_morph_state.h` (window state, `__st_` signals, per-module wrappers) and `morph_api.h` (shared-store accessors, event channel wrappers, `MID_*` constants).
+The two templates split the skeleton from the organs: `app_impl.cpp.tera` → `src/app.cpp` holds window setup, logic slots, state signals, self-test, and route mounts, while `entry_main.cpp.tera` → `entry.cpp` holds only the GLFW bootstrap and event loop. Generated per-project headers form the entire native contract (documented from the user side in the native-interop guides): `morph/state.h` (window state, `__st_` signals, per-module wrappers) and `morph/api.h` (shared-store accessors, event channel wrappers, `MID_*` constants), plus `morph/routes.h` for route ids.
 
-Continuing the example one last time: the `onClick` arrow function is translated to C++ by the same intent-based machinery that powers direct file morphing (see [Morpher Internals](../morpher/morpher-internals.md) and [Escape Analysis](../morpher/escape-analysis.md)), the reactive text becomes a subscription on the `count` signal, and the whole thing lands in `app.cpp` ready for `g++`.
+Continuing the example one last time: the `onClick` arrow function is translated to C++ by the same intent-based machinery that powers direct file morphing (see [Morpher Internals](../morpher/morpher-internals.md) and [Escape Analysis](../morpher/escape-analysis.md)), the reactive text becomes a subscription on the `count` signal, and the whole thing lands in `src/app.cpp` ready for `g++`.
 
 ## How the three acts share work with `morpher`
 

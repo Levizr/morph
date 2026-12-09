@@ -17,7 +17,7 @@
     "library_dirs": ["native/lib"],
     "libraries": ["llama", "ggml", "ggml-base"],
     "cflags": ["-pthread"],
-    "ldflags": ["-Wl,-rpath,$ORIGIN/../../native/lib", "-pthread"]
+    "ldflags": ["-Wl,-rpath,$ORIGIN/../../../native/lib:$ORIGIN/../../native/lib", "-pthread"]
   },
   "build": {
     "wayland": false,

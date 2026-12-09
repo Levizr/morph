@@ -152,8 +152,14 @@ pub(crate) fn ensure_runtime(project_dir: &Path) -> Result<PathBuf> {
     if let Some(linked_version) = morph_cache::project_runtime_version(&morph_dir) {
         if &linked_version == version {
             // The link may point at a stale cache while the working tree
-            // moved on — refresh and relink when they differ.
-            if morph_cache::sync_cached_runtime_from_local(runtime_type, version)? {
+            // moved on — refresh and relink when they differ. Older projects
+            // may also carry a copied `runtime/` directory; convert that to
+            // the canonical symlink so future cache refreshes propagate.
+            #[cfg(unix)]
+            let stale_copy = !project_runtime.is_symlink();
+            #[cfg(not(unix))]
+            let stale_copy = false;
+            if stale_copy || morph_cache::sync_cached_runtime_from_local(runtime_type, version)? {
                 morph_cache::link_runtime_to_project(runtime_type, version, &morph_dir)?;
             }
             check_version_compatibility(version);

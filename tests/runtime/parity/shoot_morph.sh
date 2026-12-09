@@ -7,11 +7,11 @@ D="$1"; TITLE="$2"; OUT="$3"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MORPH="$ROOT/target/debug/morph"
 WORK="${TMPDIR:-/tmp}/parity_shoot_$$"
-BIN=$(find "$D/.morph/output" -maxdepth 1 -type f -executable 2>/dev/null | head -1)
+BIN=$(find "$D/.morph/bin/release" -maxdepth 1 -type f -executable 2>/dev/null | head -1)
 if [ -z "$BIN" ]; then
   echo "building $D..."
   (cd "$D" && "$MORPH" build --no-upx > "$WORK.build.log" 2>&1) || { echo "BUILDFAIL: $D"; exit 1; }
-  BIN=$(find "$D/.morph/output" -maxdepth 1 -type f -executable | head -1)
+  BIN=$(find "$D/.morph/bin/release" -maxdepth 1 -type f -executable | head -1)
   [ -z "$BIN" ] && { echo "NOBIN: $D"; exit 1; }
 fi
 BIN=$(realpath "$BIN")

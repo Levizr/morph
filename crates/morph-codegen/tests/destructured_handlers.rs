@@ -59,7 +59,8 @@ fn advanced_destructuring_in_event_and_function_prop_handlers() {
 
     let out_dir = root.join("out");
     morph_codegen::CppEmitter::new(&windows).emit(&out_dir).expect("emit C++");
-    let app_cpp = std::fs::read_to_string(out_dir.join("app.cpp")).expect("read app.cpp");
+    let app_cpp = std::fs::read_to_string(out_dir.join(morph_codegen::cpp::paths::APP_CPP))
+        .expect("read src/app.cpp");
 
     assert!(!morpher::contains_unsupported_marker(&app_cpp), "{app_cpp}");
     assert!(app_cpp.contains("morph::js_object_rest"), "missing object rest:\n{app_cpp}");

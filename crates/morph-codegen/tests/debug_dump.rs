@@ -29,7 +29,7 @@ fn dump_total_lines() {
     let out_dir = std::env::temp_dir().join("morph_debug_dump");
     let _ = std::fs::remove_dir_all(&out_dir);
     morph_codegen::CppEmitter::new(&windows).emit(&out_dir).unwrap();
-    let app = std::fs::read_to_string(out_dir.join("app.cpp")).unwrap();
+    let app = std::fs::read_to_string(out_dir.join(morph_codegen::cpp::paths::APP_CPP)).unwrap();
     for line in app.lines().filter(|l| l.contains("total") || l.contains("Total")) {
         println!("CPP: {line}");
     }

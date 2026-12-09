@@ -24,7 +24,7 @@ Downloading the C++ runtime on every build would be madness, so `morph-cache` (`
 
 Two details that bite:
 
-1. **Includes become absolute at emit time.** Morpher rewrites `../../runtime/cpp/...` into the global cache path (`~/.morph/cache/runtimes/cpp/vX.Y.Z/...`) so generated files compile from any directory. New headers under `runtime/cpp/` are picked up automatically — no registration step, no ceremony.
+1. **Runtime includes resolve through `-I`.** Project builds normalize legacy `../../runtime/cpp/...` spellings to short paths and pass the linked `.morph/runtime` directory to the compiler, so generated files compile from any directory. New headers under `runtime/cpp/` are picked up automatically — no registration step, no ceremony.
 2. **Stale caches cause ghost bugs.** If a build behaves like it is using last month's runtime, it may literally be doing that. `morph cache` inspects and prunes; when in doubt, clear it and rebuild. The pantry is a cache, not an archive — treat it accordingly.
 
 ## `versions/`: how releases know what changed
@@ -47,7 +47,7 @@ Three mechanisms, one philosophy — *never redo work you can prove is fresh, an
 - `morph.lock` pins the exact runtime a project resolved.
 - Version files gate what `morph update` considers new.
 
-When something is stale, the fix is always the same shape: delete the proof of freshness (`rm -f .morph/output/*`, prune the cache, re-resolve the lock) and let the machine re-derive it.
+When something is stale, the fix is always the same shape: delete the proof of freshness (`rm -f .morph/bin/release/* .morph/cache/*.fingerprint`, prune the cache, re-resolve the lock) and let the machine re-derive it.
 
 ## Where to cut
 

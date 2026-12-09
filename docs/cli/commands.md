@@ -90,11 +90,11 @@ morph build [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [
 | Option | Description |
 |---|---|
 | `--entry` | Override entry file |
-| `--output` | Output directory (default: config `output`, `.morph/output`) |
+| `--output` | Output directory (default: config `output`, `.morph/bin/release`) |
 | `--static` | Statically link GLFW/FreeType/HarfBuzz (needs `.a` archives) |
 | `--upx` / `--no-upx` | Override UPX compression (default: config `build.upx`) |
 
-- Parses `.mx`/`.tsx`/`.ts` → lightningcss → IR → `CppEmitter` (Tera templates) → `app.cpp`
+- Parses `.mx`/`.tsx`/`.ts` → lightningcss → IR → `CppEmitter` (Tera templates) → `.morph/gen/entry.cpp` + `.morph/gen/src/app.cpp`
 - Fingerprinting: if `morph.config.json` + entry + runtime hash unchanged → "Up to date — nothing to compile"
 - Compiles with `g++-14 -std=c++23 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections`
 - Links runtime sources: core, render, reactivity, net, renderers (flash/forge)

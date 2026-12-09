@@ -17,9 +17,9 @@ morph build --entry src/App.mx
 
 ```bash
 # Linux/macOS
-gdb .morph/output/my-app
+gdb .morph/bin/release/my-app
 # or
-lldb .morph/output/my-app
+lldb .morph/bin/release/my-app
 
 # Run with args
 (gdb) run --width 800 --height 600
@@ -86,7 +86,7 @@ gdb.pretty_printers.append(lambda val: JsValuePrinter(val) if str(val.type) == '
 
 ## Visual Studio Debugger (Windows)
 
-1. Open `morph.sln` or create a VS project pointing to `.morph/output/my-app.exe`
+1. Open `morph.sln` or create a VS project pointing to `.morph/bin/release/my-app.exe`
 2. Debug → Start Debugging (F5)
 3. Use **Watch** window for `my_signal.value_`, `my_js_string.value`
 4. **Natvis** for Morph types (create `.natvis` file):
@@ -139,7 +139,7 @@ MORPH_LOG_ERROR("Native error: {}", err);
 
 ```bash
 # perf
-perf record -g --call-graph=dwarf .morph/output/my-app
+perf record -g --call-graph=dwarf .morph/bin/release/my-app
 perf report
 
 # Or with flamegraph
@@ -150,35 +150,35 @@ perf script | ./FlameGraph/stackcollapse-perf.pl | ./FlameGraph/flamegraph.pl > 
 
 ```bash
 # Instruments
-xcrun xctrace record --template "Time Profiler" --launch -- .morph/output/my-app
+xcrun xctrace record --template "Time Profiler" --launch -- .morph/bin/release/my-app
 
 # Or sample
-sample .morph/output/my-app 5 -f profile.txt
+sample .morph/bin/release/my-app 5 -f profile.txt
 ```
 
 ### Memory Profiling
 
 ```bash
 # Valgrind (Linux)
-valgrind --tool=massif --massif-out-file=massif.out .morph/output/my-app
+valgrind --tool=massif --massif-out-file=massif.out .morph/bin/release/my-app
 ms_print massif.out
 
 # Heaptrack (Linux)
-heaptrack .morph/output/my-app
+heaptrack .morph/bin/release/my-app
 heaptrack_gui heaptrack.my-app.gz
 
 # macOS
-leaks -atExit -- .morph/output/my-app
+leaks -atExit -- .morph/bin/release/my-app
 ```
 
 ### GPU Profiling
 
 ```bash
 # RenderDoc (cross-platform)
-renderdoc .morph/output/my-app
+renderdoc .morph/bin/release/my-app
 
 # NVIDIA Nsight (Linux/Windows)
-nsight-cli .morph/output/my-app
+nsight-cli .morph/bin/release/my-app
 
 # macOS Metal debugger (Forge renderer)
 # Xcode → Debug → Capture GPU Frame
@@ -229,10 +229,10 @@ MORPH_LOG=debug morph dev
 # AddressSanitizer (detect buffer overflows, use-after-free)
 morph build --entry src/App.mx
 # Then manually compile with ASan:
-g++ -fsanitize=address -g -O1 app.cpp runtime_sources... -o my-app-asan
+g++ -fsanitize=address -g -O1 .morph/gen/entry.cpp .morph/gen/src/app.cpp runtime_sources... -o my-app-asan
 
 # ThreadSanitizer (detect data races)
-g++ -fsanitize=thread -g -O1 app.cpp runtime_sources... -o my-app-tsan
+g++ -fsanitize=thread -g -O1 .morph/gen/entry.cpp .morph/gen/src/app.cpp runtime_sources... -o my-app-tsan
 
 # Run
 ./my-app-asan
@@ -246,7 +246,7 @@ For CI builds, upload debug symbols:
 ```bash
 # Linux: Build with -gsplit-dwarf, upload .dwo files
 # macOS: dSYM bundles
-dsymutil .morph/output/my-app -o my-app.dSYM
+dsymutil .morph/bin/release/my-app -o my-app.dSYM
 # Upload to Sentry / Symbolicator / internal server
 ```
 

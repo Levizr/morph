@@ -88,6 +88,10 @@ pub struct BuildOptions {
     /// Set when the app needs them: fetch error paths, regex guards, or
     /// user try/catch/throw. Otherwise shipped apps run -fno-exceptions.
     pub exceptions: bool,
+    /// Generated include roots (for example `.morph/gen/include`) searched
+    /// before every other `-I`. The source directory still follows, so
+    /// quoted includes next to the entry keep working.
+    pub include_dirs: Vec<PathBuf>,
     /// User include dirs / libraries / extra flags.
     pub native: NativeFlags,
 }
@@ -128,7 +132,7 @@ impl Compiler {
     }
 
     /// The runtime .cpp sources that must be compiled and linked alongside the
-    /// generated app.cpp (mirrors morph/build/compiler.py runtime_sources).
+    /// generated translation units (mirrors morph/build/compiler.py runtime_sources).
     fn runtime_sources(&self, runtime_dir: &Path) -> Vec<PathBuf> {
         self.runtime_sources_with_features(runtime_dir, &[])
     }
@@ -283,10 +287,15 @@ impl Compiler {
         }
         cmd.push("-fno-rtti".into());
         cmd.push("-fmerge-constants".into());
-        // Generated output dir FIRST: user `#include "morph_api.h"` must
+        // Generated include roots FIRST: user `#include "morph/api.h"` must
         // resolve to the per-project generated header, which shadows the
         // runtime base header by include order (and re-includes the same
         // runtime subpaths explicitly, so it is a strict superset).
+        for dir in &opts.include_dirs {
+            cmd.push(format!("-I{}", dir.display()));
+        }
+        // The entry TU's own directory (`.morph/gen`) follows so quoted
+        // includes placed next to the generated source still resolve.
         if let Some(out_dir) = source_path.parent() {
             cmd.push(format!("-I{}", out_dir.display()));
         }

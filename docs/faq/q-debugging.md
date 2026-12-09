@@ -15,8 +15,8 @@ In dev mode, press **F12**:
 
 ```bash
 # Linux/macOS
-gdb .morph/output/my-app
-lldb .morph/output/my-app
+gdb .morph/bin/release/my-app
+lldb .morph/bin/release/my-app
 
 # Useful breakpoints
 (gdb) break morph::SignalBase::notify
@@ -29,14 +29,14 @@ lldb .morph/output/my-app
 
 ```bash
 # CPU (Linux)
-perf record -g .morph/output/my-app && perf report
+perf record -g .morph/bin/release/my-app && perf report
 
 # Memory (Linux)
-valgrind --tool=massif .morph/output/my-app
-heaptrack .morph/output/my-app
+valgrind --tool=massif .morph/bin/release/my-app
+heaptrack .morph/bin/release/my-app
 
 # GPU
-renderdoc .morph/output/my-app
+renderdoc .morph/bin/release/my-app
 ```
 
 ## Common Issues

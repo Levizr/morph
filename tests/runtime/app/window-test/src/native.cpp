@@ -12,7 +12,7 @@
 // dynamically created windows, on_close firing (button AND user X-button),
 // and safe double-close. Screenshots show both windows live.
 // ─────────────────────────────────────────────────────────────────────────────
-#include "morph_api.h"
+#include "morph/api.h"
 #include "core/window_manager.h"
 
 namespace {

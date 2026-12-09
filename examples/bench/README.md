@@ -21,7 +21,7 @@ From this directory:
 
 ```bash
 ../../target/debug/morph build --no-upx
-BENCH_OUT=/tmp/bench-ready.txt ./.morph/output/bench
+BENCH_OUT=/tmp/bench-ready.txt ./.morph/bin/release/bench
 ```
 
 `morph run` also works; the environment variable is inherited by the app:
@@ -37,8 +37,8 @@ with its process start time to measure time to first frame.
 
 ```bash
 ../../target/debug/morph build --static --no-upx
-stat -c%s .morph/output/bench
-cp .morph/output/bench /tmp/bench-upx && upx --lzma /tmp/bench-upx
+stat -c%s .morph/bin/release/bench
+cp .morph/bin/release/bench /tmp/bench-upx && upx --lzma /tmp/bench-upx
 ```
 
 Measured on this Linux x86-64 host (X11 + Mesa, 2026-11-26):

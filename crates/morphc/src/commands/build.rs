@@ -26,7 +26,11 @@ pub(crate) fn run(
     let config = morph_config::MorphConfig::from_file(&config_path)?;
     crate::lint_config::validate(&config.lint)?;
     let entry = entry.unwrap_or_else(|| config.entry.clone());
-    let output_raw = output.unwrap_or_else(|| config.output.clone());
+    let layout = crate::layout::ProjectLayout::new(cwd.clone());
+    layout.ensure_skeleton().map_err(|e| {
+        anyhow::anyhow!("creating project layout in {}: {e}", layout.morph_dir().display())
+    })?;
+    let bin_dir = crate::layout::resolve_bin_dir(&cwd, output.as_deref(), &config.output);
     let type_mode = type_mode.unwrap_or_else(|| config.type_mode.clone());
     let type_mode: morpher::TypeMode = type_mode.parse().map_err(|e: String| anyhow::anyhow!(e))?;
     // Clean app name for binary (spaces/special → _)
@@ -37,7 +41,7 @@ pub(crate) fn run(
     }
 
     crate::logger::log_step("Verifying runtime");
-    crate::commands::install::ensure_runtime(&cwd)?;
+    let runtime_dir = crate::commands::install::ensure_runtime(&cwd)?;
     crate::logger::log_success(&format!(
         "Runtime {} v{}",
         config.runtime.runtime_type.cyan(),
@@ -46,7 +50,7 @@ pub(crate) fn run(
 
     crate::logger::log_step("Configuration");
     crate::logger::log_key("Entry", &entry);
-    crate::logger::log_key("Output", &output_raw);
+    crate::logger::log_key("Output", &bin_dir.display().to_string());
     crate::logger::log_key("Types", &type_mode.to_string());
     crate::logger::log_key("Binary", &clean_name);
     crate::logger::log_key(
@@ -105,7 +109,7 @@ pub(crate) fn run(
     // Every module in the graph is checked (imports count as declared).
     {
         let mut lint_errors = 0;
-        let report = |err: &morph_parser::LintError, mod_path: &std::path::Path| {
+        let report = |err: &morph_parser::LintError, mod_path: &Path| {
             crate::logger::log_error(&format!(
                 "{}: {}: {} ({}:{})",
                 err.code,
@@ -175,15 +179,14 @@ pub(crate) fn run(
     let mut css_keyframes: std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>> =
         std::collections::HashMap::new();
     let mut remote_css: Vec<(String, String)> = Vec::new();
-    let css_fetcher =
-        morph_build::css_fetch::CssFetcher::new(cwd.join(".morph").join("css-cache")).silent();
+    let css_fetcher = morph_build::css_fetch::CssFetcher::new(layout.css_cache_dir()).silent();
     for mod_path in graph.all_paths() {
         let Some(resolved) = graph.get(mod_path) else {
             continue;
         };
         for imp in &resolved.source.imports {
             if let morph_parser::MxImportKind::CssUrl { url } = &imp.kind {
-                // Remote stylesheets are fetched once into .morph/css-cache
+                // Remote stylesheets are fetched once into .morph/cache/css
                 // (fonts alongside them, URLs rewritten local); a failed fetch
                 // warns and continues without it, like a browser offline.
                 match css_fetcher.fetch_with_fonts(url) {
@@ -240,21 +243,15 @@ pub(crate) fn run(
     crate::logger::log_success(&format!("IR built — {} window(s)", windows.len()));
 
     // ── Generate C++ ──
-    let output_dir = cwd.join(&output_raw);
-    // Ensure output is treated as directory (clean name handles file case)
-    let output_dir = if output_raw.ends_with('/') || Path::new(&output_raw).extension().is_none() {
-        output_dir
-    } else {
-        output_dir.parent().map(Path::to_path_buf).unwrap_or(output_dir)
-    };
+    let gen_dir = layout.gen_dir();
+    let gen_src_dir = layout.gen_src_dir();
     let pb = crate::logger::spinner("Generating C++...");
     // Route manifest: index every route.mx under the entry's source root
     // (folder path → RID). Independent of the import graph — routes are
     // resolved by id, never imported. The config entry is always the
     // canonical `/` route so `navigate("/")` resolves regardless of the
     // entry filename.
-    let src_root =
-        entry_path.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| cwd.clone());
+    let src_root = entry_path.parent().map(Path::to_path_buf).unwrap_or_else(|| cwd.clone());
     let mut routes = morph_parser::routes::scan_routes(&src_root);
     if morph_parser::routes::ensure_entry_root(&mut routes, &entry_path) {
         crate::logger::log_dim("  Registered config entry as route /");
@@ -345,12 +342,13 @@ pub(crate) fn run(
     // fingerprint below; translation + writing happens after emit).
     let fragment_inputs = collect_typescript_sources(&cwd, &graph)?;
     // ── Regenerate C++ only when inputs changed ──
-    // Hand-edited files under the output dir (app.cpp, headers, *.ts.cpp)
+    // Hand-edited files under the generated dir (entry.cpp, src/app.cpp, headers, *.ts.cpp)
     // survive rebuilds while every Morph source is unchanged; the compile
     // step below still rebuilds the binary from them (its fingerprint
     // covers generated contents).
     let codegen_fp = codegen_fingerprint(
         &cwd,
+        &runtime_dir,
         &config_path,
         &source,
         &graph,
@@ -361,9 +359,9 @@ pub(crate) fn run(
         &type_mode,
         self_test,
     );
-    let stored_codegen = morph_cache::read_stored_codegen(&cwd, &clean_name);
+    let stored_codegen = morph_cache::read_stored_codegen(&cwd);
     let codegen_fresh = match &stored_codegen {
-        Some((fp, files)) if fp == &codegen_fp => files.iter().all(|f| output_dir.join(f).exists()),
+        Some((fp, files)) if fp == &codegen_fp => files.iter().all(|f| gen_dir.join(f).exists()),
         _ => false,
     };
     let ts_out_names = ts_output_names(&fragment_inputs);
@@ -377,9 +375,9 @@ pub(crate) fn run(
         pb.finish_and_clear();
         crate::logger::log_success(&format!(
             "C++ unchanged — reusing generated sources in {}",
-            output_dir.display()
+            gen_dir.display()
         ));
-        extra_sources = ts_out_names.iter().map(|n| output_dir.join(n)).collect();
+        extra_sources = ts_out_names.iter().map(|n| gen_src_dir.join(n)).collect();
         if let Some((_, files)) = &stored_codegen {
             emitted_files = files.clone();
         }
@@ -405,10 +403,10 @@ pub(crate) fn run(
             .with_env(config.env.clone())
             .with_app_id(clean_name.clone())
             .with_self_test(self_test);
-        emitter.emit(&output_dir)?;
+        emitter.emit(&gen_dir)?;
         write_routes_dts(&cwd, &routes);
         pb.finish_and_clear();
-        crate::logger::log_success(&format!("C++ generated → {}", output_dir.display()));
+        crate::logger::log_success(&format!("C++ generated → {}", gen_dir.display()));
 
         // ── Translate companion TypeScript files into linkable fragments ──
         // Graph-referenced .ts plus src/**/*.ts, each translated in the
@@ -418,7 +416,7 @@ pub(crate) fn run(
             let pb = crate::logger::spinner("Translating TypeScript...");
             for ((ts_path, ts_source), out_name) in fragment_inputs.iter().zip(&ts_out_names) {
                 let filename = ts_path.file_name().and_then(|n| n.to_str()).unwrap_or("file.ts");
-                let mut options = morpher::TranslateOptions {
+                let options = morpher::TranslateOptions {
                     type_mode,
                     env: config.env.clone(),
                     app_id: clean_name.clone(),
@@ -426,8 +424,8 @@ pub(crate) fn run(
                 };
                 let code = morpher::translate_fragment(ts_source, filename, options)
                     .map_err(|e| anyhow::anyhow!("translating {}: {}", ts_path.display(), e))?;
-                let out_path = output_dir.join(&out_name);
-                std::fs::write(&out_path, &code)?;
+                let out_path = gen_src_dir.join(&out_name);
+                std::fs::write(&out_path, morph_codegen::cpp::normalize_runtime_includes(&code))?;
                 extra_sources.push(out_path);
             }
             pb.finish_and_clear();
@@ -437,14 +435,27 @@ pub(crate) fn run(
             ));
         }
         // Record what emit + translation wrote (drives freshness checks).
-        emitted_files =
-            vec!["app.cpp".to_string(), "morph_api.h".to_string(), "morph_routes.h".to_string()];
-        if output_dir.join("_morph_state.h").exists() {
-            emitted_files.push("_morph_state.h".to_string());
+        // Paths are relative to `.morph/gen`.
+        use morph_codegen::cpp::paths;
+        emitted_files = vec![
+            paths::ENTRY_CPP.to_string(),
+            paths::APP_CPP.to_string(),
+            paths::API_HEADER.to_string(),
+            paths::ROUTES_HEADER.to_string(),
+            paths::COMPAT_API_HEADER.to_string(),
+            paths::COMPAT_ROUTES_HEADER.to_string(),
+        ];
+        if gen_dir.join(paths::STATE_HEADER).exists() {
+            emitted_files.push(paths::STATE_HEADER.to_string());
+            emitted_files.push(paths::COMPAT_STATE_HEADER.to_string());
         }
-        emitted_files.extend(ts_out_names.clone());
-        morph_cache::write_stored_codegen(&cwd, &clean_name, &codegen_fp, &emitted_files)?;
+        emitted_files.extend(ts_out_names.iter().map(|name| format!("src/{name}")));
+        morph_cache::write_stored_codegen(&cwd, &codegen_fp, &emitted_files)?;
     }
+    // Generated application logic is a second translation unit next to the
+    // stable entry skeleton. Both paths (fresh / regenerated) compile the
+    // same file set.
+    extra_sources.insert(0, gen_dir.join(morph_codegen::cpp::paths::APP_CPP));
 
     // ── Compile (skip when nothing changed, like cargo run) ──
     // Compiler override: config build.cxx, then MORPH_CXX, then platform default.
@@ -453,17 +464,17 @@ pub(crate) fn run(
     } else {
         Some(config.build.cxx.clone())
     };
-    // Find runtime dir (for headers)
-    let runtime_dir = morph_build::find_runtime_dir(&cwd);
     let compiler = morph_build::Compiler::new(cxx_override.clone()).silent();
     let compiler_name = cxx_override.unwrap_or_else(morph_build::detect_compiler);
-    let binary_path = output_dir.join(format!("{}{}", clean_name, morph_build::exe_suffix()));
+    std::fs::create_dir_all(&bin_dir)
+        .map_err(|e| anyhow::anyhow!("creating {}: {e}", bin_dir.display()))?;
+    let binary_path = bin_dir.join(format!("{}{}", clean_name, morph_build::exe_suffix()));
 
     // A build is "fresh" (cargo-style) only when every input fingerprint is
     // unchanged AND the binary already exists. On any change we rebuild.
     // ── Fingerprinting: codegen hash (all Morph sources) + generated
     // file contents + compiler ──
-    // Because generated contents are hashed, hand edits to app.cpp (or the
+    // Because generated contents are hashed, hand edits to entry.cpp / src/app.cpp (or the
     // emitted headers/fragments) recompile without regenerating; source
     // edits regenerate first (above) and then recompile.
     let mut owned_inputs: Vec<(String, String)> = vec![
@@ -471,13 +482,13 @@ pub(crate) fn run(
         ("cxx".to_string(), compiler_name.clone()),
     ];
     for f in &emitted_files {
-        let p = output_dir.join(f);
+        let p = gen_dir.join(f);
         owned_inputs.push((f.clone(), std::fs::read_to_string(&p).unwrap_or_default()));
     }
     let fingerprint_inputs: Vec<(&str, &str)> =
         owned_inputs.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
     let fingerprint = morph_cache::fingerprint_inputs(&fingerprint_inputs);
-    let stored = morph_cache::read_stored_fingerprint(&cwd, &clean_name);
+    let stored = morph_cache::read_stored_fingerprint(&cwd);
     if stored.as_deref() == Some(fingerprint.as_str()) && binary_path.exists() {
         crate::logger::log_success(&format!(
             "Up to date — nothing to compile ({})",
@@ -524,13 +535,16 @@ pub(crate) fn run(
     // lowered user try/catch need landing pads (~16KB static). Plain
     // apps keep -fno-exceptions. Over-approx only costs bytes.
     let needs_exceptions = defines.iter().any(|d| d == "MORPH_FEATURE_NET")
-        || generated_needs_exceptions(&output_dir.join("app.cpp"), &extra_sources);
-    // Ensure output dir exists (already created by emitter)
+        || generated_needs_exceptions(
+            &gen_dir.join(morph_codegen::cpp::paths::ENTRY_CPP),
+            &extra_sources,
+        );
     let build_opts = morph_build::BuildOptions {
         static_mode: static_,
         wayland: config.build.wayland,
         system_freetype: config.build.system_freetype,
         exceptions: needs_exceptions,
+        include_dirs: vec![layout.gen_include_dir()],
         native: morph_build::NativeFlags {
             include_dirs: config.native.include_dirs.clone(),
             library_dirs: config.native.library_dirs.clone(),
@@ -540,7 +554,7 @@ pub(crate) fn run(
         },
     };
     if let Err(e) = compiler.compile_with_options(
-        &output_dir.join("app.cpp"),
+        &gen_dir.join(morph_codegen::cpp::paths::ENTRY_CPP),
         &binary_path,
         &runtime_dir,
         &defines,
@@ -555,7 +569,7 @@ pub(crate) fn run(
     }
     pb.finish_and_clear();
     // Only record the fingerprint after a successful compile.
-    let _ = morph_cache::write_stored_fingerprint(&cwd, &clean_name, &fingerprint);
+    let _ = morph_cache::write_stored_fingerprint(&cwd, &fingerprint);
     crate::logger::log_success(&format!("Compiled → {}", binary_path.display()));
     // UPX compression: config default is on; --upx / --no-upx override.
     let upx_enabled = if no_upx { false } else { upx.unwrap_or(config.build.upx) };
@@ -586,10 +600,11 @@ pub(crate) fn run(
 /// sources, the runtime tree, and flags that alter output (static, type
 /// mode, self-test). Compared against the stored codegen fingerprint to
 /// decide whether regenerating would change anything — when it matches,
-/// hand-edited files under the output dir are left untouched.
+/// hand-edited files under the generated dir are left untouched.
 #[allow(clippy::too_many_arguments)]
 fn codegen_fingerprint(
     cwd: &Path,
+    runtime_dir: &Path,
     config_path: &Path,
     entry_source: &str,
     graph: &morph_parser::ModuleGraph,
@@ -601,7 +616,7 @@ fn codegen_fingerprint(
     self_test: bool,
 ) -> String {
     let config_text = std::fs::read_to_string(config_path).unwrap_or_default();
-    let runtime_hash = morph_cache::hash_tree(&morph_build::find_runtime_dir(cwd));
+    let runtime_hash = morph_cache::hash_tree(runtime_dir);
     let mut owned: Vec<(String, String)> = vec![
         ("morph.config.json".to_string(), config_text),
         ("entry".to_string(), entry_source.to_string()),
@@ -609,6 +624,10 @@ fn codegen_fingerprint(
         ("static".to_string(), static_.to_string()),
         ("type_mode".to_string(), type_mode.to_string()),
         ("self_test".to_string(), self_test.to_string()),
+        // Bumped when the generated source layout changes so stale
+        // `.morph/cache/codegen.fingerprint` files cannot keep an old
+        // entry-only tree alive after the compiler updates.
+        ("generated_layout".to_string(), "src/app.cpp-v2".to_string()),
     ];
     // All transitive modules in the component graph.
     for module_path in graph.all_paths() {
@@ -677,9 +696,9 @@ fn ts_output_names(fragment_inputs: &[(PathBuf, String)]) -> Vec<String> {
 
 /// True when generated C++ needs exception handling: lowered user
 /// try/catch/throw, or the regex helpers header (std::regex guards).
-fn generated_needs_exceptions(app_cpp: &std::path::Path, extra: &[std::path::PathBuf]) -> bool {
+fn generated_needs_exceptions(entry_cpp: &Path, extra: &[PathBuf]) -> bool {
     let mut texts = Vec::new();
-    if let Ok(s) = std::fs::read_to_string(app_cpp) {
+    if let Ok(s) = std::fs::read_to_string(entry_cpp) {
         texts.push(s);
     }
     for p in extra {
@@ -805,7 +824,7 @@ fn collect_typescript_sources(
         }
     }
     // Graph members are owned by the builder (namespaced definitions in
-    // app.cpp + header declarations, imports resolved): compiling them
+    // src/app.cpp + header declarations, imports resolved): compiling them
     // again as standalone fragments would duplicate broken code (fragments
     // never resolved imports). Only unimported files keep fragments.
     let graph_members: std::collections::HashSet<&PathBuf> = graph.all_paths().collect();

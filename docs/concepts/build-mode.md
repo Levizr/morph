@@ -17,8 +17,8 @@ src/App.mx  →  Pipeline  →  IR dict  →  Feature scan  →  C++ codegen  �
 
 1. **Pipeline** — full analysis: Oxc parse, lightningcss CSS cascade, Tailwind, layout, keyframes
 2. **Feature scan** — detects which C++ features your app needs (text, flex, hover, animation, etc.)
-3. **Code generation** — `CppEmitter` produces `app.cpp` from Tera templates + the IR
-4. **Compilation** — g++/clang++ compiles `app.cpp` with the correct flags (FreeType, GLFW, OpenGL, feature defines, linker GC sections)
+3. **Code generation** — `CppEmitter` produces `.morph/gen/entry.cpp` (event-loop skeleton) and `.morph/gen/src/app.cpp` (application logic) from Tera templates + the IR
+4. **Compilation** — g++/clang++ compiles both translation units with the correct flags (FreeType, GLFW, OpenGL, feature defines, linker GC sections)
 5. **Compression** — optional UPX compression to reduce binary size
 
 ## Build Flags
@@ -85,12 +85,16 @@ flags appended, no "helpful" overrides. Your binary, your rules.
 
 ## Output
 
-The build outputs to the `output` directory (default: `.morph/output`, or `dist/` if `morph init` scaffolded it):
+The build outputs to the `output` directory (default: `.morph/bin/release`). Generated C++ is kept separately under `.morph/gen/`:
 
 ```
-.morph/output/
-├── app.cpp       ← generated C++ source
-└── app           ← compiled binary
+.morph/
+├── gen/
+│   ├── entry.cpp          ← generated event-loop skeleton
+│   ├── src/app.cpp        ← generated application logic
+│   └── include/morph/     ← generated headers (api.h, routes.h, state.h)
+└── bin/release/
+    └── app                ← compiled binary
 ```
 
 Build output includes timing and size breakdown:
@@ -104,11 +108,12 @@ Build output includes timing and size breakdown:
    Flexbox layout              ~4-6 KB
    Hover pseudo-class          ~2-3 KB
  Generating C++ code
-   app.cpp  45.2 KB  in 120ms
+   entry.cpp     3.1 KB  in 8ms
+   src/app.cpp  42.1 KB  in 112ms
  Compiling binary
 ──────────────────────────────
  Build complete
-   Binary    .morph/output/app  (128.5 KB)
+   Binary    .morph/bin/release/app  (128.5 KB)
    Code      98.2 KB
    Data      12.1 KB
    Compile   2.3s
@@ -128,7 +133,7 @@ Fingerprint = SHA256(
 )
 ```
 
-If the fingerprint matches `.morph/hash/<app>.fingerprint` and the binary exists:
+If the fingerprints match `.morph/cache/codegen.fingerprint` + `.morph/cache/build.fingerprint` and the binary exists:
 
 ```
  morph build
@@ -140,7 +145,7 @@ If the fingerprint matches `.morph/hash/<app>.fingerprint` and the binary exists
 The compiled binary is a standalone executable:
 
 ```bash
-./.morph/output/app      # run directly
+./.morph/bin/release/app      # run directly
 morph run               # build + run
 morph run ./my-bin      # run a specific binary
 ```

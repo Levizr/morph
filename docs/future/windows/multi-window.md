@@ -110,10 +110,10 @@ The event emitter does **not** generate window calls today (see the struck-throu
 | 3 | Route ids are runtime strings resolved through the manifest | **RID**: `"/settings"` lowers to `app::routes::kSettings` (int const); JSX keeps strings | No string lookup; C++ compiler independently rejects typos (`app::routes::setings` doesn't exist) |
 | 4 | `navigate` semantics undecided (history vs swap) | **Direct swap**, no history stack | Simpler; history is additive later |
 | 5 | GL context sharing undecided | **Independent contexts** (status quo) | Isolation; sharing's only win is memory, at real lifetime risk |
-| 6 | Window control is JS-only | **C++ API too**: `app::windows::{open,navigate,close,on_close}` in `morph_api.h`, taking RID in / WID out | Tray icons, hotkeys, C++-driven flows; C++ always addresses a WID explicitly (no ambient "current window" across FFI) |
+| 6 | Window control is JS-only | **C++ API too**: `app::windows::{open,navigate,close,on_close}` in `morph/api.h`, taking RID in / WID out | Tray icons, hotkeys, C++-driven flows; C++ always addresses a WID explicitly (no ambient "current window" across FFI) |
 
 ## Build steps (remaining)
 
 1. `<a href>` desugar in the translator → navigate / new-window / browser calls; most-recently-focused wins by-route lookup; `data`→props
-2. C++ `app::windows::*` + `app::routes::` in `morph_api.h`, documented in `native-cpp.md`
+2. C++ `app::windows::*` + `app::routes::` in `morph/api.h` + `morph/routes.h`, documented in `native-cpp.md`
 3. Validation app: main window with a button that opens + navigates a second window; one route opened twice with different `data`, driven independently from JSX **and** `native.cpp`; deliberate typos proving linter + C++ compiler both catch them

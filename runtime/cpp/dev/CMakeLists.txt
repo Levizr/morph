@@ -13,8 +13,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 cmake_policy(SET CMP0072 NEW)
 
-# Output to morph/bin/
-set(MORPH_BIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
+# Output to morph/bin/ by default. The dev driver overrides MORPH_BIN_DIR so
+# a shared (symlinked) runtime cache stays read-only and builds land in the
+# project's `.morph/bin/debug`.
+if(NOT DEFINED MORPH_BIN_DIR)
+    set(MORPH_BIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
+endif()
 file(MAKE_DIRECTORY ${MORPH_BIN_DIR})
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${MORPH_BIN_DIR})
 

@@ -7,7 +7,7 @@
 // Settings carries a prop (userId), state (tab), and a handler — the
 // per-mount Context proven live: two mounts would hold separate state.
 // ─────────────────────────────────────────────────────────────────────────────
-#include "morph_api.h"
+#include "morph/api.h"
 #include "core/window_manager.h"
 
 namespace {
