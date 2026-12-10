@@ -253,7 +253,8 @@ pub(crate) fn run(
     // entry filename.
     let src_root = entry_path.parent().map(Path::to_path_buf).unwrap_or_else(|| cwd.clone());
     let mut routes = morph_parser::routes::scan_routes(&src_root);
-    if morph_parser::routes::ensure_entry_root(&mut routes, &entry_path) {
+    let entry_root_route = morph_parser::routes::ensure_entry_root(&mut routes, &entry_path);
+    if entry_root_route {
         crate::logger::log_dim("  Registered config entry as route /");
     }
     if !routes.is_empty() {
@@ -263,6 +264,12 @@ pub(crate) fn run(
     {
         let mut lint_errors = 0;
         for route in &routes {
+            // The synthesized `/` route is the config entry, already linted
+            // graph-aware above; a bare per-file pass here would lose imported
+            // class/namespace context and report false positives.
+            if entry_root_route && route.id == "/" {
+                continue;
+            }
             let content = match std::fs::read_to_string(&route.file) {
                 Ok(content) => content,
                 Err(e) => anyhow::bail!("reading {}: {e}", route.file.display()),
@@ -385,6 +392,7 @@ pub(crate) fn run(
         let emitter = morph_codegen::CppEmitter::new(&windows)
             .with_routes(&routes)
             .with_routes_ir(&routes_ir)
+            .with_entry_root_route(entry_root_route)
             .with_app_window(config.window.title.clone(), config.window.width, config.window.height)
             .with_page_cache(
                 config

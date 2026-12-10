@@ -1438,6 +1438,12 @@ pub fn generate_state_header(windows: &[IRWindow], premain: &[String]) -> String
         }
         if let Some((ns, inner)) = split_module_ns(part) {
             if let Some(decl) = extract_function_decl(&inner) {
+                // Converted reactive consts (`auto NAME() { … }`) have a
+                // deduced return type; a declaration without the definition
+                // would be invalid C++.
+                if decl.trim_start().starts_with("auto ") {
+                    continue;
+                }
                 if seen_decls.insert((ns.clone(), decl.clone())) {
                     func_decls.push((ns, decl));
                 }
@@ -1445,6 +1451,9 @@ pub fn generate_state_header(windows: &[IRWindow], premain: &[String]) -> String
             continue;
         }
         if let Some(decl) = extract_function_decl(part) {
+            if decl.trim_start().starts_with("auto ") {
+                continue;
+            }
             if seen_decls.insert((String::new(), decl.clone())) {
                 func_decls.push((String::new(), decl));
             }

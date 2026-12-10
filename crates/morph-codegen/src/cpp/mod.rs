@@ -101,6 +101,10 @@ pub struct CppEmitter<'a> {
     /// Page-cache capacity from `navigation.cache` (`0` = destroy on
     /// leave, N = LRU cap, -1 = `"all"`). Emitted as `kMorphPageCache`.
     page_cache: i64,
+    /// True when the `/` route was synthesized from the config entry, so
+    /// its module-level definitions are already emitted by the entry
+    /// window and must not be duplicated at route scope.
+    entry_root_route: bool,
     /// App-wide ownership defaults (`parent`/`modal`/`role` from
     /// `[window]` in morph.config.json) for routes without their own.
     /// Parent is the raw string (`""` none, `"auto"` focused, id, route).
@@ -121,6 +125,7 @@ impl<'a> CppEmitter<'a> {
             routes_ir: &[],
             app_window: None,
             page_cache: 0,
+            entry_root_route: false,
             app_ownership: (String::new(), false, 0),
             self_test: false,
             env: std::collections::HashMap::new(),
@@ -165,6 +170,16 @@ impl<'a> CppEmitter<'a> {
     /// Chained before `emit`.
     pub fn with_page_cache(mut self, cap: i64) -> Self {
         self.page_cache = cap;
+        self
+    }
+
+    /// Mark `/` as synthesized from the config entry (see
+    /// `routes::ensure_entry_root`). Its module globals are emitted once
+    /// by the entry window; route scope only adds mount-state helpers.
+    /// Chained before `emit`.
+    #[must_use]
+    pub const fn with_entry_root_route(mut self, on: bool) -> Self {
+        self.entry_root_route = on;
         self
     }
 
@@ -361,16 +376,11 @@ impl<'a> CppEmitter<'a> {
                     }
                 }
             }
-            // Reactive const lambdas re-evaluate on every reference. Consts
-            // whose body reads mount state became ctx-taking helpers during the
-            // route pass — their reads must forward the mount context.
+            // Reactive consts re-evaluate on every reference. Entry
+            // windows read their app-global no-arg const functions; route
+            // mounts use the context-taking overload instead.
             for name in &win.reactive_consts {
-                let read = if ctx_const_names.contains(name) {
-                    format!("{name}(ctx)")
-                } else {
-                    format!("{name}()")
-                };
-                state_map.insert(name.clone(), read);
+                state_map.insert(name.clone(), format!("{name}()"));
             }
             let state_types = ambient_state_types(win);
             let mut code = String::new();
@@ -522,12 +532,7 @@ impl<'a> CppEmitter<'a> {
                 }
             }
             for name in &w.reactive_consts {
-                let read = if ctx_const_names.contains(name) {
-                    format!("{name}(ctx)")
-                } else {
-                    format!("{name}()")
-                };
-                state_map.insert(name.clone(), read);
+                state_map.insert(name.clone(), format!("{name}()"));
             }
             for rv in &w.ref_vars {
                 if let (Some(source), Some(expr)) = (rv.get("source"), rv.get("expr")) {
@@ -542,6 +547,13 @@ impl<'a> CppEmitter<'a> {
                     factories.push(fac);
                 }
             }
+        }
+        // Class names keep `Cls::method(` out of the free-helper call
+        // scans below: an imported class may define a method with the same
+        // name as a route-local helper.
+        let mut class_names = std::collections::HashSet::new();
+        for w in self.windows.iter().chain(self.routes_ir.iter().map(|(_, w)| w)) {
+            collect_class_names(w, &mut class_names);
         }
         // Route list factories ride the same emission with the mount
         // state map. A factory body touching `ctx->` cannot compile at
@@ -622,7 +634,7 @@ impl<'a> CppEmitter<'a> {
                         let refs: Vec<&str> = done.iter().map(|(n, _, _)| n.as_str()).collect();
                         rest.contains("ctx->")
                             || rest.contains("__morph_current_window()")
-                            || calls_helper(rest, &refs)
+                            || calls_helper(rest, &refs, &class_names)
                     };
                     if !needs {
                         continue;
@@ -631,11 +643,14 @@ impl<'a> CppEmitter<'a> {
                         done.push((name.clone(), rest.clone(), body.clone()));
                         ctx_const_names.insert(name.clone());
                         made = true;
-                        // The const lambda is replaced by the context-taking
-                        // helper: drop module-scope const-lambda entries with
-                        // the same name so the helper is the only definition.
-                        let marker = format!("auto {} = []()", name);
-                        premain_entries.retain(|e| !e.contains(&marker));
+                        // Keep the entry window's const as a no-arg
+                        // function so the route's context-taking template
+                        // overloads it instead of replacing it.
+                        for entry in &mut premain_entries {
+                            if let Some(converted) = const_lambda_to_function(entry, &name) {
+                                *entry = converted;
+                            }
+                        }
                     } else {
                         match route_ctx_helper(&rest) {
                             Some((name, body)) => {
@@ -662,13 +677,20 @@ impl<'a> CppEmitter<'a> {
                 if !ctx_helpers.contains(name) {
                     ctx_helpers.push(name.clone());
                 }
-                let body = rewrite_helper_calls(body, &names);
+                let body = rewrite_helper_calls_with_classes(body, &names, &class_names);
+                let body = retarget_ctx_captures(&body);
                 if !premain_entries.contains(&body) {
                     premain_entries.push(body);
                 }
             }
             for (_, rest) in &entries {
                 if done.iter().any(|(_, original, _)| original == rest) {
+                    continue;
+                }
+                // The synthesized `/` route comes from the entry file, so
+                // every context-free definition it carries is already in
+                // the entry premain (possibly inside a larger snippet).
+                if self.entry_root_route && route.id == "/" {
                     continue;
                 }
                 if !premain_entries.contains(rest) {
@@ -735,15 +757,6 @@ impl<'a> CppEmitter<'a> {
         }
         let native_mode = !cpp_includes.is_empty();
 
-        // Const-derived ctx helpers (`auto NAME = []() { … ctx->… };`) are
-        // invoked through the reactive-const read path as `NAME()`; the
-        // ctx-taking helper must receive the mount context, so rewrite those
-        // call sites too.
-        let mut window_code = window_code;
-        for n in &ctx_const_names {
-            window_code = window_code.replacen(&format!("{n}()"), &format!("{n}(ctx)"), 0);
-        }
-
         // Render via Tera one_off
         let mut ctx = tera::Context::new();
         // (main loop pumps the WindowManager registry — no per-window
@@ -755,7 +768,7 @@ impl<'a> CppEmitter<'a> {
         // window placeholder resolves against the manifest. Channel
         // placeholders lower like window code.
         let mut route_mounts = generate_route_mounts(self.routes_ir, &fs.features, &channel_lower);
-        route_mounts = rewrite_helper_calls(&route_mounts, &ctx_helpers);
+        route_mounts = rewrite_helper_calls_with_classes(&route_mounts, &ctx_helpers, &class_names);
         let route_mounts = route_mounts.replace("__morph_current_window()", "__wid");
         let route_mounts = resolve_window_placeholders(&route_mounts, self.routes)?;
         let mut route_mounts = lower_channels(route_mounts);
@@ -1411,6 +1424,18 @@ pub fn route_ns_name(route_id: &str) -> String {
 /// `]`, or quote it is an array subscript (`padding[0]`) and passes
 /// through untouched.
 pub(crate) fn retarget_captures(code: &str) -> String {
+    retarget_captures_with(code, &["ctx", "__wid", "win"], true)
+}
+
+/// Context-only capture retarget for route helper bodies inserted at
+/// module scope: nested lambdas that read `ctx->…` must capture the helper's
+/// context parameter, but `__wid`/`win` are mount-body locals and do not
+/// exist there. Empty captures become `[ctx]` instead of `[&, …]`.
+fn retarget_ctx_captures(code: &str) -> String {
+    retarget_captures_with(code, &["ctx"], false)
+}
+
+fn retarget_captures_with(code: &str, extras: &[&str], ref_empty: bool) -> String {
     let mut res = String::with_capacity(code.len());
     let bytes = code.as_bytes();
     let mut i = 0;
@@ -1456,15 +1481,23 @@ pub(crate) fn retarget_captures(code: &str) -> String {
                 }
                 if j < bytes.len() {
                     let inner = code[i + 1..j].trim();
-                    let has_ctx = inner
+                    let has_extra = inner
                         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                        .any(|w| w == "ctx");
-                    if !has_ctx && !inner.contains('=') {
-                        if inner.is_empty() || inner == "&" {
-                            res.push_str("[&, ctx, __wid, win]");
+                        .any(|w| extras.contains(&w));
+                    if !has_extra && !inner.contains('=') {
+                        let joined = extras.join(", ");
+                        let capture = if inner.is_empty() {
+                            if ref_empty {
+                                format!("[&, {joined}]")
+                            } else {
+                                format!("[{joined}]")
+                            }
+                        } else if inner == "&" {
+                            format!("[&, {joined}]")
                         } else {
-                            res.push_str(&format!("[{inner}, ctx, __wid, win]"));
-                        }
+                            format!("[{inner}, {joined}]")
+                        };
+                        res.push_str(&capture);
                         i = j + 1;
                         prev_sig = Some(b']');
                         continue;
@@ -1676,16 +1709,120 @@ fn match_paren(code: &str, paren: usize) -> Option<usize> {
 }
 
 /// True when `code` calls any of `names` outside literals/comments.
-fn calls_helper(code: &str, names: &[&str]) -> bool {
+fn calls_helper(code: &str, names: &[&str], classes: &std::collections::HashSet<String>) -> bool {
     if names.is_empty() {
         return false;
     }
     let mut found = false;
-    scan_helper_calls(code, names, |_, _, _| {
+    scan_helper_calls(code, names, |_, start, paren| {
+        // A same-named method/function *definition* is not a call: imported
+        // classes may expose `static bump()` while a local const helper is
+        // also called `bump`.
+        if is_definition_site(code, start, paren) || is_class_qualified_call(code, start, classes) {
+            return false;
+        }
         found = true;
         true
     });
     found
+}
+
+/// True for `Cls::name(` where `Cls` is a generated class: that is a
+/// static member call, never a route-local free helper.
+fn is_class_qualified_call(
+    code: &str,
+    name_start: usize,
+    classes: &std::collections::HashSet<String>,
+) -> bool {
+    let bytes = code.as_bytes();
+    let mut k = name_start;
+    while k > 0 && bytes[k - 1].is_ascii_whitespace() {
+        k -= 1;
+    }
+    if !(k >= 2 && bytes[k - 1] == b':' && bytes[k - 2] == b':') {
+        return false;
+    }
+    let mut end = k - 2;
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_call_ident(bytes[start - 1]) {
+        start -= 1;
+    }
+    classes.contains(code.get(start..end).unwrap_or(""))
+}
+
+/// Names of generated classes visible to a window: module bindings plus
+/// inline `class`/`struct` definitions in premain snippets.
+fn collect_class_names(win: &IRWindow, out: &mut std::collections::HashSet<String>) {
+    for b in &win.module_bindings {
+        if b.get("kind").map(String::as_str) == Some("class") {
+            if let Some(name) = b.get("name") {
+                if !name.is_empty() {
+                    out.insert(name.clone());
+                }
+            }
+        }
+    }
+    for entry in &win.premain_functions {
+        for line in entry.lines() {
+            let trimmed = line.trim_start();
+            let Some(rest) =
+                trimmed.strip_prefix("class ").or_else(|| trimmed.strip_prefix("struct "))
+            else {
+                continue;
+            };
+            let name: String =
+                rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !name.is_empty() {
+                out.insert(name);
+            }
+        }
+    }
+}
+
+/// True when `name(` at `name_start`/`paren` opens a function definition
+/// (the matching `)` is followed by `{`) and the token before the name is
+/// not statement/expression punctuation. Calls never have a bare type or
+/// qualifier directly before the callee name.
+fn is_definition_site(code: &str, name_start: usize, paren: usize) -> bool {
+    let Some(close) = match_paren(code, paren) else {
+        return false;
+    };
+    let mut k = close + 1;
+    while k < code.len() && code.as_bytes()[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    if code.as_bytes().get(k) != Some(&b'{') {
+        return false;
+    }
+    let bytes = code.as_bytes();
+    let mut end = name_start;
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_call_ident(bytes[start - 1]) {
+        start -= 1;
+    }
+    let prev = code.get(start..end).unwrap_or("");
+    !prev.is_empty()
+        && !matches!(
+            prev,
+            "return"
+                | "co_return"
+                | "throw"
+                | "new"
+                | "delete"
+                | "case"
+                | "else"
+                | "do"
+                | "sizeof"
+                | "co_await"
+                | "co_yield"
+                | "not"
+        )
 }
 
 /// Rewrite one route helper that touches mount state (`ctx->`) or
@@ -1750,7 +1887,16 @@ fn route_ctx_helper(entry: &str) -> Option<(String, String)> {
 /// word-boundary, literal/comment safe, member accesses skipped, calls
 /// already passing `ctx` (or the fresh `std::shared_ptr<…>` definition
 /// site) left alone.
+#[cfg(test)]
 fn rewrite_helper_calls(code: &str, names: &[String]) -> String {
+    rewrite_helper_calls_with_classes(code, names, &std::collections::HashSet::new())
+}
+
+fn rewrite_helper_calls_with_classes(
+    code: &str,
+    names: &[String],
+    classes: &std::collections::HashSet<String>,
+) -> String {
     if names.is_empty() {
         return code.to_string();
     }
@@ -1759,6 +1905,9 @@ fn rewrite_helper_calls(code: &str, names: &[String]) -> String {
     let mut last = 0;
     scan_helper_calls(code, &refs, |_, start, paren| {
         if start < last {
+            return false;
+        }
+        if is_class_qualified_call(code, start, classes) {
             return false;
         }
         out.push_str(&code[last..start]);
@@ -1797,6 +1946,51 @@ fn rewrite_helper_calls(code: &str, names: &[String]) -> String {
     });
     out.push_str(&code[last..]);
     out
+}
+
+/// Convert an entry-window reactive const lambda
+/// (`auto NAME = []() { … };`) into a plain function
+/// (`auto NAME() { … }`) so a route mount's context-taking
+/// `NAME(std::shared_ptr<Ctx>)` template can overload it. The lambda has
+/// no captures, so the body moves across unchanged.
+fn const_lambda_to_function(entry: &str, name: &str) -> Option<String> {
+    let marker = format!("auto {name} = []()");
+    let start = entry.find(&marker)?;
+    let open = start + marker.len() + entry[start + marker.len()..].find('{')?;
+    let mut depth = 0usize;
+    let mut close = open;
+    for (i, c) in entry[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = open + i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let mut out = String::with_capacity(entry.len() + 4);
+    out.push_str(&entry[..start]);
+    out.push_str("auto ");
+    out.push_str(name);
+    out.push_str("() ");
+    out.push_str(&entry[open..=close]);
+    // Drop the statement semicolon that followed the lambda initializer.
+    let mut k = close + 1;
+    while k < entry.len() && entry.as_bytes()[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    if entry.as_bytes().get(k) == Some(&b';') {
+        k += 1;
+    }
+    out.push_str(&entry[k..]);
+    Some(out)
 }
 
 /// Context-taking helper synthesis for reactive consts lowered to module
@@ -4103,6 +4297,30 @@ mod tests {
             "// inst0_checkIp()\ninst0_checkIp(ctx);"
         );
         assert_eq!(rewrite_helper_calls("otherIp();", &names), "otherIp();");
+    }
+
+    #[test]
+    fn helper_scans_ignore_class_members_and_definitions() {
+        let classes = std::collections::HashSet::from(["Dog".to_string()]);
+        let empty = std::collections::HashSet::new();
+        // Imported class static method, not a route helper call.
+        assert!(!calls_helper("::app::lib::Dog::bump();", &["bump"], &classes));
+        assert_eq!(
+            rewrite_helper_calls_with_classes(
+                "::app::lib::Dog::bump();",
+                &["bump".into()],
+                &classes
+            ),
+            "::app::lib::Dog::bump();"
+        );
+        // Inline method definition with the helper's name.
+        assert!(!calls_helper(
+            "class Dog {\nstatic JsNumber bump() { return 1; }\n};",
+            &["bump"],
+            &empty
+        ));
+        // Real free call still matches.
+        assert!(calls_helper("auto x = bump();", &["bump"], &empty));
     }
 
     #[test]
