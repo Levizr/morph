@@ -71,9 +71,6 @@ const NATIVE_GLOBALS: &[&str] = &[
     "Map",
     "Set",
     "arguments",
-    "morphStorage",
-    "morphClipboard",
-    "morphDialog",
 ];
 
 /// Morph APIs that must be imported from 'morph' (bare use is an error).
@@ -84,6 +81,9 @@ const MORPH_BUILTINS: &[&str] = &[
     "morphShared",
     "morphEvent",
     "morphRef",
+    "morphStorage",
+    "morphClipboard",
+    "morphDialog",
     "useWindow",
     "Window",
     "CSS",
@@ -11275,6 +11275,36 @@ impl<'a> Visit<'a> for NamespaceUsageVisitor<'_> {
     }
 }
 
+/// Spans of local bindings imported as `spec.name` from the `'morph'`
+/// runtime. Imported names are resolved references, so the namespace gate
+/// cannot rely on `root_unresolved_references` alone.
+struct MorphImportBindings<'a> {
+    name: &'a str,
+    spans: HashSet<u32>,
+}
+
+impl<'a> Visit<'a> for MorphImportBindings<'_> {
+    fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'a>) {
+        if matches!(decl.import_kind, ImportOrExportKind::Type)
+            || decl.source.value.as_str() != "morph"
+        {
+            return;
+        }
+        let Some(specifiers) = decl.specifiers.as_ref() else {
+            return;
+        };
+        for specifier in specifiers {
+            if let ImportDeclarationSpecifier::ImportSpecifier(spec) = specifier {
+                if !matches!(spec.import_kind, ImportOrExportKind::Type)
+                    && spec.imported.name().as_str() == self.name
+                {
+                    self.spans.insert(spec.local.span.start);
+                }
+            }
+        }
+    }
+}
+
 /// Native namespace gates: a namespace, not a value. Only direct calls to
 /// the declared methods lower; property syntax, bracket access, unknown
 /// members, wrong arity, and spreads are rejected here so the C++ compiler
@@ -11295,6 +11325,19 @@ fn check_namespace_usage(
         for ref_id in refs {
             let node_id = scoping.get_reference(*ref_id).node_id();
             roots.insert(semantic.nodes().get_node(node_id).span().start);
+        }
+    }
+    let mut imported = MorphImportBindings { name: spec.name, spans: HashSet::new() };
+    imported.visit_program(program);
+    if !imported.spans.is_empty() {
+        for symbol_id in scoping.symbol_ids() {
+            if !imported.spans.contains(&scoping.symbol_span(symbol_id).start) {
+                continue;
+            }
+            for &reference_id in scoping.get_resolved_reference_ids(symbol_id) {
+                let node_id = scoping.get_reference(reference_id).node_id();
+                roots.insert(semantic.nodes().get_node(node_id).span().start);
+            }
         }
     }
     if roots.is_empty() {
@@ -16580,6 +16623,49 @@ mod tests {
         let errs = check(content, "App.mx");
         assert!(!codes(&errs).contains(&"mx-no-morph-import"), "{errs:?}");
         assert!(!codes(&errs).contains(&"mx-undefined"), "{errs:?}");
+    }
+
+    #[test]
+    fn platform_apis_require_their_morph_import() {
+        let cases = [
+            ("morphStorage", "morphStorage.getItem(\"key\")"),
+            ("morphClipboard", "morphClipboard.readText()"),
+            ("morphDialog", "morphDialog.isAvailable()"),
+        ];
+        for (name, call) in cases {
+            let bare =
+                format!("export default function App() {{ return (<div>{{{call}}}</div>) }}\n");
+            let errs = check(&bare, "App.mx");
+            assert!(codes(&errs).contains(&"mx-no-morph-import"), "bare {name}: {errs:?}");
+            let err = errs.iter().find(|e| e.code == "mx-no-morph-import").unwrap();
+            assert!(
+                err.suggestion
+                    .as_deref()
+                    .unwrap()
+                    .contains(&format!("import {{ {name} }} from 'morph'")),
+                "{err:?}"
+            );
+        }
+        for (name, call) in cases {
+            let imported = format!(
+                "import {{ {name} }} from 'morph'\nexport default function App() {{ return (<div>{{{call}}}</div>) }}\n"
+            );
+            let errs = check(&imported, "App.mx");
+            assert!(!codes(&errs).contains(&"mx-no-morph-import"), "imported {name}: {errs:?}");
+            assert!(!codes(&errs).contains(&"mx-undefined"), "imported {name}: {errs:?}");
+        }
+        let bad_shapes = [
+            ("morphStorage", "morphStorage.getItemX(\"key\")", "mx-js-member"),
+            ("morphClipboard", "morphClipboard.readTextX()", "mx-js-member"),
+            ("morphDialog", "morphDialog.open({})", "mx-js-member"),
+        ];
+        for (name, call, code) in bad_shapes {
+            let imported = format!(
+                "import {{ {name} }} from 'morph'\nexport default function App() {{ return (<div>{{{call}}}</div>) }}\n"
+            );
+            let errs = check(&imported, "App.mx");
+            assert!(codes(&errs).contains(&code), "imported {name}: {errs:?}");
+        }
     }
 
     #[test]

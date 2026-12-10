@@ -1,6 +1,6 @@
 # Morph API Reference
 
-This section documents all core Morph APIs. Most are imported from the `'morph'` package; `morphStorage` and `morphClipboard` are native globals. API names follow [Name Follows Behavior](naming.md): a borrowed browser or framework name is used only when the contract is identical.
+This section documents all core Morph APIs. Morph-owned APIs are imported from the `'morph'` package; JavaScript globals that Morph supports natively keep their browser names and stay global. API names follow [Name Follows Behavior](naming.md): a borrowed browser or framework name is used only when the contract is identical.
 
 ## Core APIs
 
@@ -10,11 +10,11 @@ This section documents all core Morph APIs. Most are imported from the `'morph'`
 | [`morphShared`](morphShared.md) | Per-window shared module-scoped state | Module scope (top level) |
 | [`morphEvent`](morphEvent.md) | App-global fire-and-forget event channels (cross-window bus) | Module scope (top level) |
 | [`morphEffect`](morphEffect.md) | Side effects with cleanup | Inside component function |
-| [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (native global) |
-| [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text read/write | Anywhere (native global; needs a live window) |
+| [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (import from `'morph'`) |
+| [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text read/write | Anywhere (import from `'morph'`; needs a live window) |
 | [`requestAnimationFrame` / `cancelAnimationFrame`](requestAnimationFrame.md) | One-shot callback scheduling on the next native frame | Anywhere (native globals) |
 | [JS global helpers](javascriptGlobals.md) | `isNaN`, `isFinite`, URI/base64 helpers, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, `console.debug`/`assert` | Anywhere (native globals) |
-| [`morphDialog`](morphDialog.md) | Synchronous native file and message dialogs | Event handlers / effects (native global; needs a live window) |
+| [`morphDialog`](morphDialog.md) | Synchronous native file and message dialogs | Event handlers / effects (import from `'morph'`; needs a live window) |
 | [`Window` / `useWindow`](windows.md) | Runtime windows: open, control, navigate | Component body / event handlers (handles are WID ids) |
 
 ## Importing
@@ -23,10 +23,11 @@ These APIs are imported from the `'morph'` package:
 
 ```tsx
 import { morphState, morphShared, morphEvent, morphEffect } from 'morph'
+import { morphStorage, morphClipboard, morphDialog } from 'morph'
 import { Window, useWindow } from 'morph'
 ```
 
-`morphStorage`, `morphClipboard`, `morphDialog`, `requestAnimationFrame`, and `cancelAnimationFrame` are native globals, not imports: use them directly (for example `morphStorage.getItem("theme")`, `morphClipboard.readText()`, `morphDialog.showOpen({})`, or `requestAnimationFrame(callback)`). The JavaScript global helpers (`isNaN`, `isFinite`, URI/base64 functions, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, and `console.debug`/`assert`) are native globals too; see [JavaScript Global Helpers](javascriptGlobals.md). `localStorage`, `navigator.clipboard`, and `alert`/`confirm`/`prompt` remain rejected because their event, origin, permission, Promise, and page-modal contracts differ; see [`morphStorage`](morphStorage.md), [`morphClipboard`](morphClipboard.md), and [`morphDialog`](morphDialog.md).
+The platform APIs `morphStorage`, `morphClipboard`, and `morphDialog` follow the same rule: import them from `'morph'`; bare use reports `mx-no-morph-import`. `requestAnimationFrame` and `cancelAnimationFrame` are native globals, not imports: use them directly (for example `requestAnimationFrame(callback)`). The JavaScript global helpers (`isNaN`, `isFinite`, URI/base64 functions, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, and `console.debug`/`assert`) are native globals too; see [JavaScript Global Helpers](javascriptGlobals.md). `localStorage`, `navigator.clipboard`, and `alert`/`confirm`/`prompt` remain rejected because their event, origin, permission, Promise, and page-modal contracts differ; see [`morphStorage`](morphStorage.md), [`morphClipboard`](morphClipboard.md), and [`morphDialog`](morphDialog.md).
 
 ## Scope Rules (Enforced by Linter)
 

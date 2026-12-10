@@ -9,6 +9,8 @@
 Yes.
 
 ```tsx
+import { morphClipboard } from 'morph'
+
 const text = morphClipboard.readText()
 const ok = morphClipboard.writeText("hello")
 ```

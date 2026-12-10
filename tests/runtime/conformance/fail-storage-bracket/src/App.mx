@@ -1,3 +1,4 @@
+import { morphStorage } from 'morph'
 export const windowConfig = { title: "fail-storage-bracket", width: 800, height: 600 }
 
 export default function App() {

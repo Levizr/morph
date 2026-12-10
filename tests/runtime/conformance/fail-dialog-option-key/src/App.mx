@@ -1,3 +1,4 @@
+import { morphDialog } from 'morph'
 export const windowConfig = { title: "fail-dialog-option-key", width: 640, height: 480 }
 
 export default function App() {

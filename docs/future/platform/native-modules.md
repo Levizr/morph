@@ -31,7 +31,7 @@ Tray.setMenu([{ label: "Show", onClick: () => mainWin.show() }])
 
 ### `Dialog`
 
-**Shipped in [Part 6D](../../future/javascript/coverage.md#6d--native-dialogs) as `morphDialog`** — a native global with synchronous `showOpen`/`showSave`/`showMessage`/`showConfirm`/`showPrompt` methods, a Linux `zenity` backend, and a documented fallback on macOS/Windows. The async static-class shape below remains the longer-term proposal; blocking native dialogs were simpler and shipped first as a distinct, honest API.
+**Shipped in [Part 6D](../../future/javascript/coverage.md#6d--native-dialogs) as `morphDialog`** — a `'morph'` runtime export with synchronous `showOpen`/`showSave`/`showMessage`/`showConfirm`/`showPrompt` methods, a Linux `zenity` backend, and a documented fallback on macOS/Windows. The async static-class shape below remains the longer-term proposal; blocking native dialogs were simpler and shipped first as a distinct, honest API.
 
 ```ts
 const file = await Dialog.showOpen({ filters: [{ name: "Images", exts: ["png", "jpg"] }] })

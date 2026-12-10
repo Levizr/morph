@@ -9,6 +9,8 @@ macOS and Windows backends are not implemented yet. On those platforms, `morphDi
 Until then, check availability before showing UI:
 
 ```tsx
+import { morphDialog } from 'morph'
+
 if (!morphDialog.isAvailable()) {
   return
 }
@@ -58,7 +60,13 @@ The Linux backend launches `zenity` directly with `execvp` (argument vector), ne
 
 ## Do I need to import it?
 
-No. Like `morphStorage` and `morphClipboard`, `morphDialog` is a native global.
+Yes. Like `morphStorage` and `morphClipboard`, `morphDialog` is a runtime export from `'morph'`:
+
+```tsx
+import { morphDialog } from 'morph'
+```
+
+Using it without the import fails `morph check` with `mx-no-morph-import`.
 
 ## Can I show a dialog before the first window?
 

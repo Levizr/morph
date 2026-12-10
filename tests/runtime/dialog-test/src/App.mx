@@ -1,4 +1,4 @@
-import { morphState } from 'morph'
+import { morphState, morphDialog } from 'morph'
 import "./style.css"
 
 export const windowConfig = {

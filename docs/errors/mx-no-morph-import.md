@@ -5,8 +5,8 @@
 ## What this error means
 
 You call a Morph API (`morphState`, `morphEffect`, `morphShared`,
-`morphEvent`, `useWindow`, `Window`, `CSS`) without importing it from
-`'morph'`:
+`morphEvent`, `morphRef`, `morphStorage`, `morphClipboard`, `morphDialog`,
+`useWindow`, `Window`, `CSS`) without importing it from `'morph'`:
 
 ```
 error : mx-no-morph-import : `morphState` is used but never imported
@@ -44,6 +44,17 @@ export default function App() {
   const [count, setCount] = morphState(0);
   return <div>{count}</div>;
 }
+```
+
+The platform APIs follow the same rule:
+
+```tsx
+// ✅ Import every Morph runtime API you use
+import { morphClipboard, morphDialog, morphStorage } from 'morph';
+
+morphStorage.setItem("theme", "dark");
+morphClipboard.writeText("hello");
+morphDialog.showMessage({ title: "Saved", message: "Done" });
 ```
 
 Steps:

@@ -27,8 +27,11 @@ Supported native globals (usable without import): `console`, `fetch`,
 `requestAnimationFrame`, `cancelAnimationFrame`, `Promise`, `Error`,
 `isNaN`, `isFinite`, `encodeURI`, `encodeURIComponent`, `decodeURI`,
 `decodeURIComponent`, `atob`, `btoa`, `structuredClone`, `queueMicrotask`,
-`crypto`, `morphStorage`, `morphClipboard`, `morphDialog`, `undefined`,
-`NaN`, `Infinity`.
+`crypto`, `undefined`, `NaN`, `Infinity`.
+
+Morph-owned platform APIs (`morphStorage`, `morphClipboard`, `morphDialog`)
+are not globals. Import them from `'morph'`; bare use reports
+[`mx-no-morph-import`](mx-no-morph-import.md).
 
 ## Example that triggers it
 
@@ -79,6 +82,8 @@ export default function App() {
 
 ```tsx
 // ✅ morphStorage when the value must survive app restarts
+import { morphStorage } from 'morph';
+
 export default function App() {
   const save = () => {
     morphStorage.setItem("draft", "hello");

@@ -848,7 +848,7 @@
         "file": "api/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Overview of all Morph APIs: morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, morphDialog, requestAnimationFrame, JavaScript global helpers, scope rules, and the module-path identity model.",
+        "description": "Overview of all Morph APIs: the morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, and morphDialog imports, plus native requestAnimationFrame and JavaScript global helpers, scope rules, and the module-path identity model.",
         "keywords": [
           "morph api reference",
           "morphState morphShared morphEvent",
@@ -968,7 +968,7 @@
         "file": "api/morphStorage",
         "status": "production",
         "author": "PIYUSH",
-        "description": "morphStorage API: synchronous per-app persistent string storage with getItem, setItem, removeItem, clear, key, and length; method-only, atomic writes, and a 1 MiB cap.",
+        "description": "morphStorage API: synchronous per-app persistent string storage imported from 'morph', with getItem, setItem, removeItem, clear, key, and length; method-only, atomic writes, and a 1 MiB cap.",
         "keywords": [
           "morphStorage api",
           "morph persistent storage",
@@ -989,7 +989,7 @@
         "file": "api/morphClipboard",
         "status": "production",
         "author": "PIYUSH",
-        "description": "morphClipboard API: synchronous OS clipboard text access with readText and writeText; method-only, permission-free, and text-only, with empty/false results when no window is available.",
+        "description": "morphClipboard API: synchronous OS clipboard text access imported from 'morph', with readText and writeText; method-only, permission-free, and text-only, with empty/false results when no window is available.",
         "keywords": [
           "morphClipboard api",
           "morph clipboard",
@@ -1011,7 +1011,7 @@
         "file": "api/morphDialog",
         "status": "production",
         "author": "PIYUSH",
-        "description": "morphDialog API: synchronous native file and message dialogs through isAvailable, showOpen, showSave, showMessage, showConfirm, and showPrompt; validated option objects, Linux zenity backend, and documented fallback.",
+        "description": "morphDialog API: synchronous native file and message dialogs imported from 'morph', through isAvailable, showOpen, showSave, showMessage, showConfirm, and showPrompt; validated option objects, Linux zenity backend, and documented fallback.",
         "keywords": [
           "morphDialog api",
           "morph native dialog",

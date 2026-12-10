@@ -1,8 +1,10 @@
 # morphDialog
 
-Show native file and message dialogs. `morphDialog` is a native global: it needs no import and is available anywhere in app code.
+Show native file and message dialogs. Import `morphDialog` from the `'morph'` runtime package; it is available anywhere in app code.
 
 ```tsx
+import { morphDialog } from 'morph'
+
 const path = morphDialog.showOpen({ title: "Open note", filter: "Markdown | *.md" })
 if (path !== "") {
   console.log("opening", path)
@@ -135,6 +137,7 @@ Linux arguments are passed directly to `zenity` with `execvp` — no shell is in
 | `morphDialog.showOpen({ path: "/tmp" })` | `mx-js-member` |
 | `morphDialog.showOpen({ ...options })` | `mx-js-syntax` |
 | `morphDialog.showOpen({ [key]: "x" })` | `mx-js-member` |
+| `morphDialog` without its import | `mx-no-morph-import` |
 
 Browser `alert`, `confirm`, and `prompt` remain unsupported globals. Use `morphDialog.showMessage`, `showConfirm`, and `showPrompt` instead.
 

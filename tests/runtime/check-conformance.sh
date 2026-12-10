@@ -145,6 +145,7 @@ run_fail fail-event-value mx-event-value
 run_fail fail-windowconfig-key mx-windowconfig-key
 run_fail fail-windowconfig-type mx-windowconfig-type
 run_fail fail-import-morph mx-import-morph
+run_fail fail-morph-api-import mx-no-morph-import
 run_fail fail-import-type mx-import-type
 run_fail fail-effect-cb mx-effect-cb
 run_fail fail-object-fn mx-js-syntax

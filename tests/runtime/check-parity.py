@@ -156,12 +156,14 @@ EXPECTED_REJECTIONS = {
     "storage_arity": {"mx-js-syntax"},
     "storage_spread": {"mx-js-syntax"},
     "storage_value": {"mx-js-member"},
+    "storage_missing_import": {"mx-no-morph-import"},
     "clipboard_member": {"mx-js-member"},
     "clipboard_property": {"mx-js-member"},
     "clipboard_bracket": {"mx-js-member"},
     "clipboard_arity": {"mx-js-syntax"},
     "clipboard_spread": {"mx-js-syntax"},
     "clipboard_value": {"mx-js-member"},
+    "clipboard_missing_import": {"mx-no-morph-import"},
     "animation_frame_arity": {"mx-js-syntax"},
     "animation_frame_spread": {"mx-js-syntax"},
     "animation_frame_value": {"mx-js-member"},
@@ -186,6 +188,7 @@ EXPECTED_REJECTIONS = {
     "dialog_option_key": {"mx-js-member"},
     "dialog_option_spread": {"mx-js-syntax"},
     "dialog_option_computed": {"mx-js-member"},
+    "dialog_missing_import": {"mx-no-morph-import"},
     "js_global_value": {"mx-js-member"},
     "js_global_spread": {"mx-js-syntax"},
     "js_global_arity": {"mx-js-syntax"},
@@ -2356,6 +2359,7 @@ case(
       return (<body><text>{probe()} {morphStorage.length()}</text><button onClick={save}>save</button></body>)
     }
     """,
+    imports="import { morphStorage } from 'morph'",
 )
 case(
     "storage_member",
@@ -2365,6 +2369,7 @@ case(
       return (<body><text>{value}</text></body>)
     }
     """,
+    imports="import { morphStorage } from 'morph'",
 )
 case(
     "storage_property",
@@ -2374,6 +2379,7 @@ case(
       return (<body><text>{size}</text></body>)
     }
     """,
+    imports="import { morphStorage } from 'morph'",
 )
 case(
     "storage_bracket",
@@ -2383,6 +2389,7 @@ case(
       return (<body><text>{value}</text></body>)
     }
     """,
+    imports="import { morphStorage } from 'morph'",
 )
 case(
     "storage_arity",
@@ -2392,6 +2399,7 @@ case(
       return (<body><text>{value}</text></body>)
     }
     """,
+    imports="import { morphStorage } from 'morph'",
 )
 case(
     "storage_spread",
@@ -2402,6 +2410,7 @@ case(
       return (<body><text>{ok}</text></body>)
     }
     """,
+    imports="import { morphStorage } from 'morph'",
 )
 case(
     "storage_value",
@@ -2409,6 +2418,16 @@ case(
     export default function App() {
       const store = morphStorage
       return (<body><text>{store}</text></body>)
+    }
+    """,
+    imports="import { morphStorage } from 'morph'",
+)
+case(
+    "storage_missing_import",
+    """
+    export default function App() {
+      const value = morphStorage.getItem("alpha")
+      return (<body><text>{value}</text></body>)
     }
     """,
 )
@@ -2430,6 +2449,7 @@ case(
       return (<body><text>{probe()}</text><button onClick={copy}>copy</button></body>)
     }
     """,
+    imports="import { morphClipboard } from 'morph'",
 )
 case(
     "clipboard_member",
@@ -2439,6 +2459,7 @@ case(
       return (<body><text>{value}</text></body>)
     }
     """,
+    imports="import { morphClipboard } from 'morph'",
 )
 case(
     "clipboard_property",
@@ -2448,6 +2469,7 @@ case(
       return (<body><text>{reader()}</text></body>)
     }
     """,
+    imports="import { morphClipboard } from 'morph'",
 )
 case(
     "clipboard_bracket",
@@ -2457,6 +2479,7 @@ case(
       return (<body><text>{value}</text></body>)
     }
     """,
+    imports="import { morphClipboard } from 'morph'",
 )
 case(
     "clipboard_arity",
@@ -2466,6 +2489,7 @@ case(
       return (<body><text>{ok}</text></body>)
     }
     """,
+    imports="import { morphClipboard } from 'morph'",
 )
 case(
     "clipboard_spread",
@@ -2476,6 +2500,7 @@ case(
       return (<body><text>{ok}</text></body>)
     }
     """,
+    imports="import { morphClipboard } from 'morph'",
 )
 case(
     "clipboard_value",
@@ -2483,6 +2508,16 @@ case(
     export default function App() {
       const clip = morphClipboard
       return (<body><text>{clip}</text></body>)
+    }
+    """,
+    imports="import { morphClipboard } from 'morph'",
+)
+case(
+    "clipboard_missing_import",
+    """
+    export default function App() {
+      const value = morphClipboard.readText()
+      return (<body><text>{value}</text></body>)
     }
     """,
 )
@@ -2678,6 +2713,7 @@ case(
       return (<body><text>{selected}</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_member",
@@ -2687,6 +2723,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_property",
@@ -2696,6 +2733,7 @@ case(
       return (<body><text>{String(open)}</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_bracket",
@@ -2705,6 +2743,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_arity",
@@ -2714,6 +2753,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_spread",
@@ -2724,6 +2764,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_value",
@@ -2731,6 +2772,16 @@ case(
     export default function App() {
       const dialogs = morphDialog
       return (<body><text>{String(dialogs)}</text></body>)
+    }
+    """,
+    imports="import { morphDialog } from 'morph'",
+)
+case(
+    "dialog_missing_import",
+    """
+    export default function App() {
+      const available = morphDialog.isAvailable()
+      return (<body><text>{String(available)}</text></body>)
     }
     """,
 )
@@ -2742,6 +2793,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_option_key",
@@ -2751,6 +2803,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_option_spread",
@@ -2761,6 +2814,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "dialog_option_computed",
@@ -2772,6 +2826,7 @@ case(
       return (<body><text>x</text></body>)
     }
     """,
+    imports="import { morphDialog } from 'morph'",
 )
 case(
     "js_globals_api",

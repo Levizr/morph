@@ -1,8 +1,10 @@
 # morphStorage
 
-Synchronous, per-app, file-backed string storage. `morphStorage` is a native global: it is available without an import and works in module initializers, component bodies, and event handlers.
+Synchronous, per-app, file-backed string storage. Import `morphStorage` from the `'morph'` runtime package; it works in module initializers, component bodies, and event handlers.
 
 ```tsx
+import { morphStorage } from 'morph'
+
 morphStorage.setItem("theme", "dark")
 const theme = morphStorage.getItem("theme")   // "dark" | null
 ```
@@ -23,7 +25,7 @@ const theme = morphStorage.getItem("theme")   // "dark" | null
 
 ## Signature
 
-`morphStorage` is a namespace, not a value. Only these direct calls lower:
+`morphStorage` is a namespace, not a value, and it must be imported from `'morph'`. Only these direct calls lower:
 
 ```ts
 morphStorage.getItem(key): string | null
@@ -123,6 +125,7 @@ for (let i = 0; i < morphStorage.length(); i++) {
 | `const store = morphStorage` | `mx-js-member` |
 | `morphStorage.getItem()` (wrong arity) | `mx-js-syntax` |
 | `morphStorage.setItem(...args)` (spread) | `mx-js-syntax` |
+| `morphStorage` without its import | `mx-no-morph-import` |
 
 `localStorage`, `sessionStorage`, and the `storage` event remain browser globals and are rejected with `mx-js-global`.
 

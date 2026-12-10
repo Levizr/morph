@@ -1,8 +1,10 @@
 # morphClipboard
 
-Synchronous, GLFW-backed text access to the operating system clipboard. `morphClipboard` is a native global: it is available without an import and works in module initializers, component bodies, and event handlers.
+Synchronous, GLFW-backed text access to the operating system clipboard. Import `morphClipboard` from the `'morph'` runtime package; it works in module initializers, component bodies, and event handlers.
 
 ```tsx
+import { morphClipboard } from 'morph'
+
 morphClipboard.writeText("hello")
 const text = morphClipboard.readText()   // string
 ```
@@ -23,7 +25,7 @@ const text = morphClipboard.readText()   // string
 
 ## Signature
 
-`morphClipboard` is a namespace, not a value. Only these direct calls lower:
+`morphClipboard` is a namespace, not a value, and it must be imported from `'morph'`. Only these direct calls lower:
 
 ```ts
 morphClipboard.readText(): string
@@ -113,6 +115,7 @@ if (pasted !== "") {
 | `const clip = morphClipboard` | `mx-js-member` |
 | `morphClipboard.writeText()` (wrong arity) | `mx-js-syntax` |
 | `morphClipboard.writeText(...args)` (spread) | `mx-js-syntax` |
+| `morphClipboard` without its import | `mx-no-morph-import` |
 
 `navigator.clipboard` remains a browser API and is rejected with `mx-js-global`.
 

@@ -11,6 +11,8 @@
 No. It is synchronous, like `localStorage` reads/writes in browsers.
 
 ```tsx
+import { morphStorage } from 'morph'
+
 morphStorage.setItem("theme", "dark")
 const theme = morphStorage.getItem("theme")
 ```
@@ -71,7 +73,7 @@ A missing file is treated as an empty store. A corrupt or unreadable file is als
 
 ## Can I use it in module scope?
 
-Yes. It is a native global and works in module initializers, component bodies, and event handlers. Reads are lazy on first use.
+Yes. Import it from `'morph'` and use it in module initializers, component bodies, and event handlers. Reads are lazy on first use.
 
 ## Why is there no property syntax or `length` property?
 

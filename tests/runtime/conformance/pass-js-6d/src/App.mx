@@ -1,4 +1,4 @@
-import { morphState } from 'morph'
+import { morphState, morphDialog } from 'morph'
 
 export const windowConfig = { title: "pass-js-6d", width: 640, height: 480 }
 

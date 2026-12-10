@@ -1,0 +1,8 @@
+export const windowConfig = { title: "fail-morph-api-import", width: 800, height: 600 }
+
+export default function App() {
+  const stored = morphStorage.getItem("theme")
+  const copied = morphClipboard.readText()
+  const available = morphDialog.isAvailable()
+  return (<body><text>{stored} {copied} {String(available)}</text></body>)
+}
