@@ -9,15 +9,83 @@ public:
     mutable unsigned int textureId = 0;
     mutable int imgW = 0, imgH = 0;
     mutable bool loaded = false;
+    // Identity the current texture represents. It stays equal to `src`
+    // across a reloadKey refresh so the next frame does not mistake the
+    // private cache key for a source change.
+    mutable std::string loadedSrc;
+    // Cache key owning the current texture (the source identity, or a
+    // renderer-issued private key after a reload).
+    mutable std::string loadedKey;
+    mutable bool reloadRequested = false;
 
     ImageNode(const std::string& src, const std::string& alt = "")
         : src(src), alt(alt) {}
 
+    // React identity: a state write that resolves to the same string is a
+    // no-op. Returns true only when the source actually changed.
+    bool setSrc(const std::string& next) {
+        if (src == next) return false;
+        src = next;
+        loaded = false;
+        return true;
+    }
+
+    // Explicit same-path refresh (`reloadKey`). The path-change path wins
+    // when both update in the same turn.
+    void requestReload() {
+        reloadRequested = true;
+        loaded = false;
+    }
+
+    void releaseLoaded(Renderer& r) const {
+        if (!loadedKey.empty()) r.releaseTexture(loadedKey);
+        loadedKey.clear();
+        textureId = 0;
+        imgW = imgH = 0;
+    }
+
     void ensureLoaded(Renderer& r) const {
         if (loaded) return;
+
+        if (src.empty()) {
+            releaseLoaded(r);
+            loadedSrc.clear();
+            reloadRequested = false;
+            loaded = true;
+            return;
+        }
+
+        bool pathChanged = (src != loadedSrc);
+        if (!pathChanged && !reloadRequested) {
+            loaded = true;
+            return;
+        }
+
+        if (pathChanged) {
+            // A new path loads normally (cache hit or decode). A pending
+            // reloadKey belongs to the old path, so path change wins.
+            releaseLoaded(r);
+            textureId = r.loadTexture(src, imgW, imgH);
+            loadedSrc = src;
+            loadedKey = textureId ? src : std::string();
+            reloadRequested = false;
+        } else {
+            // Same path: decode again into a private cache slot so other
+            // nodes sharing the path keep their texture.
+            std::string newKey;
+            unsigned int tex = r.reloadTexture(src, loadedKey, imgW, imgH, newKey);
+            if (tex) {
+                if (newKey != loadedKey)
+                    r.releaseTexture(loadedKey);
+                textureId = tex;
+                loadedKey = std::move(newKey);
+            }
+            // On failure keep the previous texture visible.
+            reloadRequested = false;
+        }
+
+        if (!textureId) { imgW = imgH = 0; }
         loaded = true;
-        if (src.empty()) return;
-        textureId = r.loadTexture(src, imgW, imgH);
     }
 
     void recordDisplayList(Renderer& r) override {

@@ -23,6 +23,13 @@ inline void fillRadii(float out[4], float r)
     out[3] = r;
 }
 
+// Local file behind a texture cache identity: `a.png?v=2` and `a.png#x`
+// both read `a.png`, while the identity stays distinct for caching.
+inline std::string morphTextureFilePath(const std::string &key)
+{
+    return key.substr(0, key.find_first_of("?#"));
+}
+
 class Renderer {
 public:
     virtual void clear() = 0;
@@ -104,6 +111,25 @@ public:
 #endif
     virtual unsigned int loadTexture(const std::string& path,
                                      int& outW, int& outH) { return 0; }
+
+    // Decode `path` again even when a cached texture already exists. The
+    // renderer gives the fresh texture its own cache key (returned in
+    // `outKey`) so other nodes sharing the path keep their texture. When
+    // `oldKey` names a private reload entry, the renderer may reuse it.
+    virtual unsigned int reloadTexture(const std::string& path,
+                                       const std::string& oldKey,
+                                       int& outW, int& outH,
+                                       std::string& outKey)
+    {
+        (void)oldKey;
+        outKey = path;
+        return loadTexture(path, outW, outH);
+    }
+
+    // Drop a private reload entry. Shared path entries stay cached for
+    // later loads; the base renderer owns nothing.
+    virtual void releaseTexture(const std::string& key) { (void)key; }
+
     virtual void drawMesh(const float* verts, const unsigned int* idx,
                           int count, float color[4],
                           float x, float y, float size) = 0;

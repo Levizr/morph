@@ -344,7 +344,44 @@ private:
     GLuint m_imageVAO = 0, m_imageVBO = 0, m_imageIBO = 0, m_imageInstVBO = 0;
     GLuint m_imageShader = 0;
     GLint m_imageUProj = -1, m_imageUTexture = -1, m_imageUStencil = -1;
-    std::unordered_map<std::string, std::pair<GLuint, int>> m_textureCache; // src -> (texId, refCount)
+    // One decoded image. Path entries are shared by every node using the
+    // same identity and live until the renderer shuts down. Private entries
+    // back `reloadKey` refreshes and are owned by a single node.
+    struct TextureEntry
+    {
+        GLuint tex = 0;
+        int w = 0;
+        int h = 0;
+        bool privateKey = false;
+    };
+    std::unordered_map<std::string, TextureEntry> m_textureCache;
+    unsigned long long m_reloadSerial = 0;
+
+    GLuint decodeTexture(const std::string &filePath, int &outW, int &outH)
+    {
+        int n = 0;
+        unsigned char *data = stbi_load(filePath.c_str(), &outW, &outH, &n, 4);
+        if (!data)
+        {
+            fprintf(stderr, "[GLRenderer] failed to load: %s\n", filePath.c_str());
+            return 0;
+        }
+        GLuint tex = 0;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, outW, outH, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, data);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -1.0f);
+
+        stbi_image_free(data);
+        return tex;
+    }
+
     void createImageBuffers();
 #endif
 
@@ -618,38 +655,83 @@ public:
         auto it = m_textureCache.find(path);
         if (it != m_textureCache.end())
         {
-            outW = it->second.second >> 16;
-            outH = it->second.second & 0xFFFF;
-            return it->second.first;
+            outW = it->second.w;
+            outH = it->second.h;
+            return it->second.tex;
         }
-        int n = 0;
-        unsigned char *data = stbi_load(path.c_str(), &outW, &outH, &n, 4);
-        if (!data)
-        {
-            fprintf(stderr, "[GLRenderer] failed to load: %s\n", path.c_str());
+        std::string filePath = morphTextureFilePath(path);
+        int w = 0, h = 0;
+        GLuint tex = decodeTexture(filePath, w, h);
+        if (!tex)
             return 0;
-        }
-        GLuint tex = 0;
-        glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, outW, outH, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, data);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenerateMipmap(GL_TEXTURE_2D);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -1.0f);
-
-        stbi_image_free(data);
-        int dims = (outW << 16) | (outH & 0xFFFF);
-        m_textureCache[path] = {tex, dims};
+        outW = w;
+        outH = h;
+        m_textureCache[path] = TextureEntry{tex, w, h, false};
         return tex;
 #else
         (void)path;
         (void)outW;
         (void)outH;
         return 0;
+#endif
+    }
+
+    unsigned int reloadTexture(const std::string &path, const std::string &oldKey,
+                               int &outW, int &outH,
+                               std::string &outKey) override
+    {
+#ifdef MORPH_FEATURE_IMAGE
+        std::string filePath = morphTextureFilePath(path);
+        int w = 0, h = 0;
+        GLuint tex = decodeTexture(filePath, w, h);
+        if (!tex)
+            return 0;
+
+        auto old = m_textureCache.find(oldKey);
+        if (old != m_textureCache.end() && old->second.privateKey)
+        {
+            // This node already owns a private slot: replace it in place.
+            if (old->second.tex)
+                glDeleteTextures(1, &old->second.tex);
+            old->second.tex = tex;
+            old->second.w = w;
+            old->second.h = h;
+            outW = w;
+            outH = h;
+            outKey = oldKey;
+            return tex;
+        }
+
+        // The public entry stays cached for every other node; this node
+        // gets a private slot for the fresh decode.
+        std::string key = std::string(1, '\x1f') + "reload:" + path + ":" +
+                          std::to_string(++m_reloadSerial);
+        m_textureCache[key] = TextureEntry{tex, w, h, true};
+        outW = w;
+        outH = h;
+        outKey = std::move(key);
+        return tex;
+#else
+        (void)path;
+        (void)oldKey;
+        (void)outW;
+        (void)outH;
+        (void)outKey;
+        return 0;
+#endif
+    }
+
+    void releaseTexture(const std::string &key) override
+    {
+#ifdef MORPH_FEATURE_IMAGE
+        auto it = m_textureCache.find(key);
+        if (it == m_textureCache.end() || !it->second.privateKey)
+            return;
+        if (it->second.tex)
+            glDeleteTextures(1, &it->second.tex);
+        m_textureCache.erase(it);
+#else
+        (void)key;
 #endif
     }
 

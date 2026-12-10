@@ -40,6 +40,16 @@ struct StateVarInfo {
     std::string type; // deduced from init
 };
 
+// A string initializer arrives quoted (`"light"` or `'light'`). Detect it
+// before numeric inference: a path such as "src/a.png" contains a dot and
+// must not be mistaken for a double.
+static inline bool morphQuotedInit(const std::string &raw) {
+    if (raw.size() < 2)
+        return false;
+    return (raw.front() == '"' && raw.back() == '"') ||
+           (raw.front() == '\'' && raw.back() == '\'');
+}
+
 // ── Style inheritance helpers ──────────────────────────────────
 struct InheritedStyle {
     float color[4] = {0,0,0,1};
@@ -1051,15 +1061,20 @@ static bool parseIR(const JsonValue& root, MorphNode*& outRoot,
                 sv.setter = s["setter"].asString();
             if (s.has("init") && !s["init"].isNull())
                 sv.init = s["init"].asString();
-            // Deduce type from init
+            // Deduce type from init. String values are stored unquoted so
+            // the signal store seeds the exact runtime value.
             std::string raw = sv.init;
             if (raw == "true" || raw == "false")
                 sv.type = "bool";
-            else if (raw.size() >= 2 && raw[0] == '\'' && raw.back() == '\'')
+            else if (morphQuotedInit(raw))
+            {
                 sv.type = "std::string";
+                sv.init = raw.substr(1, raw.size() - 2);
+            }
             else if (raw.find('.') != std::string::npos)
                 sv.type = "double";
-            else if (!raw.empty() && (std::isdigit(raw[0]) || raw[0] == '-'))
+            else if (!raw.empty() &&
+                     (std::isdigit(static_cast<unsigned char>(raw[0])) || raw[0] == '-'))
                 sv.type = "int";
             else
                 sv.type = "auto";

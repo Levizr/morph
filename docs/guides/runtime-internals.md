@@ -519,7 +519,7 @@ Feature::Custom("MyWidgetNode") => {
 | **Paint** | `display: none` skips subtree; `visibility: hidden` still layouts |
 | **Reactivity** | Narrow effect deps; use `create_memo` for derived state |
 | **Coroutines** | `co_await fetch()` yields; don't block in async fns |
-| **Images** | Reuse `src` URLs; textures cached by URL |
+| **Images** | Reuse `src` identities; textures cached by source string, `reloadKey` decodes into a private slot |
 | **Text** | Static text baked at layout; dynamic text re-measures |
 
 ## Build Configuration

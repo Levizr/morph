@@ -3975,6 +3975,31 @@ impl IRBuilder {
                         ("src", morph_parser::JsxPropValue::String(s)) => {
                             node.attrs.insert("src".into(), s.clone());
                         }
+                        // State-bound image source (`src={url}`): React-style
+                        // identity. The codegen effect only reloads when the
+                        // resulting string changes.
+                        (
+                            "src",
+                            morph_parser::JsxPropValue::Expr(s)
+                            | morph_parser::JsxPropValue::Ref(s)
+                            | morph_parser::JsxPropValue::Template(s),
+                        ) => {
+                            if tag.as_str() == "img" {
+                                node.reactive_attrs.insert("src".into(), capture_raw(s, frame));
+                            }
+                        }
+                        // Explicit same-path refresh (`reloadKey={rev}`).
+                        (
+                            "reloadKey",
+                            morph_parser::JsxPropValue::Expr(s)
+                            | morph_parser::JsxPropValue::Ref(s)
+                            | morph_parser::JsxPropValue::Template(s),
+                        ) => {
+                            if tag.as_str() == "img" {
+                                node.reactive_attrs
+                                    .insert("reloadKey".into(), capture_raw(s, frame));
+                            }
+                        }
                         ("placeholder", morph_parser::JsxPropValue::String(s)) => {
                             node.attrs.insert("placeholder".into(), s.clone());
                         }

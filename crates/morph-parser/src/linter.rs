@@ -12271,7 +12271,7 @@ static EVENT_PROPS: &[&str] = &[
 ];
 
 static TAG_PROPS: &[(&str, &[&str])] = &[
-    ("img", &["src", "alt", "width", "height"]),
+    ("img", &["src", "alt", "width", "height", "reloadKey"]),
     ("a", &["href", "target"]),
     ("input", &["value", "maxLength", "minLength", "placeholder", "disabled", "type"]),
     ("textarea", &["value", "maxLength", "minLength", "placeholder", "disabled", "rows", "cols"]),
@@ -12792,7 +12792,7 @@ fn lint_jsx(
                     severity: "error".into(),
                     code: "mx-img-src".into(),
                     message: "<img> requires a `src` attribute".into(),
-                    suggestion: Some("Add `src=\"./photo.png\"` (local path or URL)".into()),
+                    suggestion: Some("Add `src=\"./photo.png\"` (local path)".into()),
                     file_path: file_path.into(),
                     line: *line,
                     col: *col,
@@ -16636,6 +16636,15 @@ mod tests {
             "App.mx",
         );
         assert!(!codes(&errs).contains(&"mx-img-src"), "{errs:?}");
+    }
+
+    #[test]
+    fn img_reload_key_is_allowed() {
+        let errs = check(
+            "export default function App() { const version = 1; return (<div><img src=\"./a.png\" reloadKey={version} /></div>) }",
+            "App.mx",
+        );
+        assert!(!codes(&errs).contains(&"mx-prop"), "{errs:?}");
     }
 
     #[test]

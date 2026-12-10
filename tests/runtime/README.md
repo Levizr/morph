@@ -33,6 +33,7 @@ Put a new fixture in the group matching what broke. A one-off repro goes in
 ./tests/runtime/check-flex.sh      # headless flex grow/shrink/margin/layout invariants
 ./tests/runtime/check-color.sh     # headless reactive color parser (hex/alpha/transparent)
 ./tests/runtime/check-signal.sh    # headless signal overload selection for JsValue writes
+./tests/runtime/check-image-reload.sh  # headless ImageNode source identity/reloadKey semantics
 ./tests/runtime/check-size.sh      # assert size/hello-size stays under the byte budget
 ./tests/runtime/check-memory.sh    # assert hello-size's private heap stays flat while idle
 ./tests/runtime/check-forge-math.sh  # forge DamageSet/TilePool/scroll-shift unit tests (g++-14, headless)

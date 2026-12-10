@@ -814,9 +814,9 @@ void GLRenderer::shutdown()
     if (m_imageShader)
         glDeleteProgram(m_imageShader);
     m_imageShader = 0;
-    for (auto &[_, pair] : m_textureCache)
-        if (pair.first)
-            glDeleteTextures(1, &pair.first);
+    for (auto &[_, entry] : m_textureCache)
+        if (entry.tex)
+            glDeleteTextures(1, &entry.tex);
     m_textureCache.clear();
 #endif
     m_ready = false;

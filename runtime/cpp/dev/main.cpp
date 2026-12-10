@@ -430,10 +430,7 @@ int main() {
 
     // Create signals from state vars
     for (auto& sv : stateVars) {
-        std::string raw = sv.init;
-        // Strip quotes if string
-        if (raw.size() >= 2 && raw[0] == '\'' && raw.back() == '\'')
-            raw = raw.substr(1, raw.size() - 2);
+        const std::string& raw = sv.init;
         if (sv.type == "int")
             signalStore.get_or_create<int>(sv.getter, std::stoi(raw));
         else if (sv.type == "double")
@@ -579,9 +576,7 @@ int main() {
                 // Add any new signals from updated state vars
                 for (auto& sv : newStateVars) {
                     if (!signalStore.has(sv.getter)) {
-                        std::string raw = sv.init;
-                        if (raw.size() >= 2 && raw[0] == '\'' && raw.back() == '\'')
-                            raw = raw.substr(1, raw.size() - 2);
+                        const std::string& raw = sv.init;
                         if (sv.type == "int")
                             signalStore.get_or_create<int>(sv.getter, std::stoi(raw));
                         else if (sv.type == "double")

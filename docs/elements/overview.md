@@ -166,10 +166,28 @@ return (
 
 ```tsx
 <img src="src/avatar.png" alt="Avatar" />
-<img src="https://example.com/photo.jpg" width={200} height={150} />
+
+// State-bound source: follows React identity (same string = no reload)
+<img src={avatar} />
+
+// Force a fresh decode of the current path, e.g. after rewriting the file
+<img src={avatar} reloadKey={revision} />
+
+// A changed query string is a new cache identity, so this also reloads
+<img src={`${avatar}?v=${revision}`} />
 ```
 
-Supported formats: PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC. Images are loaded via `stb_image` and cached as GPU textures. `border-radius` clipping works on images via stencil buffers.
+Only local paths are supported for now. Local images are loaded via
+`stb_image` and cached as GPU textures. The source string is the cache key:
+moving to a different path loads that path (or reuses its cached texture),
+while a state write that resolves to the same path is a no-op. `reloadKey` is
+per-node and forces a fresh decode of the same path without disturbing other
+nodes using it. If `src` and `reloadKey` change in the same turn, the path
+change wins. Query and fragment suffixes (`?v=2`, `#hash`) are stripped for the
+file lookup but remain part of the cache identity.
+
+Supported formats: PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC.
+`border-radius` clipping works on images via stencil buffers.
 
 ## Implementation Notes
 

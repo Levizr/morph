@@ -317,9 +317,12 @@
           "morph div span button",
           "morph supported elements list",
           "morph native ui nodes",
-          "morph jsx elements"
+          "morph jsx elements",
+          "morph image element",
+          "morph img src state",
+          "morph reload image"
         ],
-        "lastUpdated": "2026-12-08",
+        "lastUpdated": "2026-12-10",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1946,13 +1949,13 @@
         "file": "errors/mx-img-src",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-img-src: img element without a src attribute, local asset and remote URL fixes.",
+        "description": "Fix mx-img-src: img element without a local asset src, plus state-bound and reloadKey sources.",
         "keywords": [
           "mx-img-src",
           "morph img src",
           "morph image not showing"
         ],
-        "lastUpdated": "2026-10-23",
+        "lastUpdated": "2026-12-10",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"

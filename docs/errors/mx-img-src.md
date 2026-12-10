@@ -11,7 +11,7 @@ An `<img>` element has no `src` attribute:
 
 ```
 error : mx-img-src : <img> requires a `src` attribute
-  hint: Add `src="./photo.png"` (local path or URL)
+  hint: Add `src="./photo.png"` (local path)
   Learn more: https://morph.levizr.com/docs/errors/mx-img-src
 ```
 
@@ -26,7 +26,8 @@ sensible default, so Morph requires it up front.
 The value must be a string/template literal or an expression that can produce
 one at runtime. `src={null}`, `{undefined}`, `{NaN}`, `{Infinity}`, objects,
 arrays, and inline function literals are rejected — none of them can name an
-asset. A call that returns a path (`src={getSrc()}`) is allowed.
+asset. A call that returns a path (`src={getSrc()}`) is allowed. Morph decodes
+local image files; remote URLs are not supported yet.
 
 ## Example that triggers it
 
@@ -55,19 +56,23 @@ export default function App() {
 ```
 
 ```tsx
-// ✅ Remote URL
+// ✅ State-bound local asset (same string = no reload)
 export default function App() {
+  const [avatar, setAvatar] = morphState("assets/avatar.png");
   return (
     <div>
-      <img src="https://example.com/photo.png" alt="photo" />
+      <img src={avatar} alt="photo" />
     </div>
   );
 }
 ```
 
+Changing `src` loads the new path; `reloadKey={revision}` forces a fresh
+decode of the same path (see [elements](../elements/overview.md)).
+
 Steps:
 
-1. Add `src` with a path to a bundled asset or a URL.
+1. Add `src` with a path to a local asset.
 2. Verify the file exists at the given relative path (paths resolve relative
    to the source file).
 3. Re-run `morph check`.

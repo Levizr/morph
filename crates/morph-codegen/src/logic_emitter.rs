@@ -693,13 +693,23 @@ fn emit_attr_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps,
         lines.push(format!("{indent}__effects[__effect_count++] = morph::create_effect([&]() {{"));
         lines.push(format!("{indent}    auto* n = nodes.get(\"{id}\");"));
         lines.push(format!("{indent}    if (!n) return;"));
+        let mut paint_dirty = true;
         if attr_key == "src" && node.node_type == "img" {
             lines.push(format!("{indent}    auto* img = static_cast<ImageNode*>(n);"));
             lines.push(format!("{indent}    std::string _src = morph::str({cpp});"));
-            lines.push(format!("{indent}    if (img->src != _src) {{"));
-            lines.push(format!("{indent}        img->src = _src;"));
-            lines.push(format!("{indent}        img->loaded = false;"));
+            lines.push(format!("{indent}    if (img->setSrc(_src)) {{"));
+            lines.push(format!("{indent}        img->markDirty(LayoutDirty);"));
+            lines.push(format!("{indent}        img->markDirty(PaintDirty);"));
             lines.push(format!("{indent}    }}"));
+            // Same-path state writes must stay a React-style no-op.
+            paint_dirty = false;
+        } else if attr_key == "reloadKey" && node.node_type == "img" {
+            lines.push(format!("{indent}    auto* img = static_cast<ImageNode*>(n);"));
+            // Evaluate the expression so the effect subscribes to the state
+            // it reads; the value itself only signals "refresh".
+            lines.push(format!("{indent}    (void)morph::str({cpp});"));
+            lines.push(format!("{indent}    img->requestReload();"));
+            lines.push(format!("{indent}    img->markDirty(LayoutDirty);"));
         } else if attr_key == "value" && (node.node_type == "input" || node.node_type == "textarea")
         {
             lines.push(format!(
@@ -722,7 +732,9 @@ fn emit_attr_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps,
         } else {
             lines.push(format!("{indent}    n->{attr_key} = morph::str({cpp});"));
         }
-        lines.push(format!("{indent}    n->markDirty(PaintDirty);"));
+        if paint_dirty {
+            lines.push(format!("{indent}    n->markDirty(PaintDirty);"));
+        }
         lines.push(format!("{indent}}});"));
     }
 }
