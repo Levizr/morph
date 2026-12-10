@@ -131,14 +131,14 @@ impl Compiler {
         self
     }
 
-    /// The runtime .cpp sources that must be compiled and linked alongside the
+    /// The runtime sources that must be compiled and linked alongside the
     /// generated translation units (mirrors morph/build/compiler.py runtime_sources).
     fn runtime_sources(&self, runtime_dir: &Path) -> Vec<PathBuf> {
         self.runtime_sources_with_features(runtime_dir, &[])
     }
 
-    /// Runtime `.cpp` sources minus whole TUs whose feature define is
-    /// absent. `defines` are the `-D` strings (e.g. `MORPH_FEATURE_NET`)
+    /// Runtime C/C++/Objective-C++ sources minus whole TUs whose feature define
+    /// is absent. `defines` are the `-D` strings (e.g. `MORPH_FEATURE_NET`)
     /// so callers pass straight through what they already computed.
     /// Skipped TUs also build faster; belt-and-suspenders with the
     /// whole-file `#ifdef`s inside each skipped TU.
@@ -200,6 +200,10 @@ impl Compiler {
         // Fetch stack only when `fetch(` appears in the project.
         if has("MORPH_FEATURE_NET") {
             srcs.push(runtime_dir.join("net/net.cpp"));
+        }
+        // macOS dialogs use AppKit from an Objective-C++ translation unit.
+        if is_macos() && has("MORPH_FEATURE_DIALOG") {
+            srcs.push(runtime_dir.join("core/dialog_macos.mm"));
         }
         // Only include sources that actually exist (some may be optional)
         srcs.retain(|p| p.exists());
@@ -310,7 +314,7 @@ impl Compiler {
         for extra in extra_sources {
             cmd.push(extra.display().to_string());
         }
-        // Runtime .cpp sources (feature-gated TUs drop out via defines)
+        // Runtime sources (feature-gated TUs drop out via defines)
         for s in self.runtime_sources_with_features(runtime_dir, defines) {
             cmd.push(s.display().to_string());
         }

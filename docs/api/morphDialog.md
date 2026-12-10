@@ -42,7 +42,7 @@ Every method takes exactly one options object (except `isAvailable`, which takes
 | Key | Used by | Meaning |
 |---|---|---|
 | `title` | all dialogs | OS window title |
-| `filter` | `showOpen` | File filter in `"Name | pattern"` form, for example `"Images | *.png *.jpg"` |
+| `filter` | `showOpen` | File filter in `"Name | pattern"` form; separate patterns with spaces (macOS and Windows also accept semicolons or commas), for example `"Images | *.png *.jpg"` |
 | `defaultName` | `showSave` | Initial file name or path |
 | `message` | `showMessage`, `showConfirm`, `showPrompt` | Dialog body text |
 | `defaultValue` | `showPrompt` | Initial text in the entry field |
@@ -117,12 +117,15 @@ const rename = () => {
 | Platform | Backend | Behavior |
 |---|---|---|
 | Linux | `zenity` on `PATH`, with `DISPLAY` or `WAYLAND_DISPLAY`, after the first window is created | Native GTK dialogs |
-| macOS / Windows | not implemented in this part | `isAvailable()` is `false`; paths and prompts return `""`, message boxes return `false` |
+| macOS | AppKit `NSOpenPanel`, `NSSavePanel`, and `NSAlert`, after the first window is created | Native panels and alerts |
+| Windows | Win32 common file dialogs, `MessageBox`, and a native prompt dialog, after the first window is created | Native dialogs |
 | Headless / before the first window | no backend | Same fallback as unsupported platforms |
 
 The backend installs when the first app window is created. A dialog call in module-initializer code runs before that point, so it observes the fallback; call dialogs from event handlers or effects instead.
 
-Linux arguments are passed directly to `zenity` with `execvp` — no shell is involved — so titles, filters, and paths cannot inject command syntax.
+`showOpen` patterns are normalized per platform: Linux forwards the filter to `zenity` (space-separated patterns), macOS uses the extensions for the panel's allowed file types, and Windows builds a `*.ext;*.ext` wildcard filter. The `*` and `*.*` wildcards mean all files on every platform.
+
+Linux arguments are passed directly to `zenity` with `execvp` — no shell is involved — so titles, filters, and paths cannot inject command syntax. macOS and Windows call AppKit and Win32 directly, also without a shell.
 
 ## Rejected forms
 

@@ -661,7 +661,7 @@
           "morph string enum",
           "morph numeric enum"
         ],
-        "lastUpdated": "2026-11-26",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1011,7 +1011,7 @@
         "file": "api/morphDialog",
         "status": "production",
         "author": "PIYUSH",
-        "description": "morphDialog API: synchronous native file and message dialogs imported from 'morph', through isAvailable, showOpen, showSave, showMessage, showConfirm, and showPrompt; validated option objects, Linux zenity backend, and documented fallback.",
+        "description": "morphDialog API: synchronous native file and message dialogs imported from 'morph', through isAvailable, showOpen, showSave, showMessage, showConfirm, and showPrompt; validated option objects, Linux zenity, macOS AppKit, and Windows Win32 backends, with a documented headless fallback.",
         "keywords": [
           "morphDialog api",
           "morph native dialog",
@@ -1021,7 +1021,7 @@
           "morph message box",
           "morphDialog vs alert confirm prompt"
         ],
-        "lastUpdated": "2026-11-20",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-11-20",
         "priority": 0.9,
         "changefreq": "monthly"
@@ -1257,14 +1257,16 @@
         "file": "api/faq/morphDialog",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Frequently asked questions about morphDialog: Linux backend today, macOS/Windows support coming, synchronous behavior, cancellation, options, and fallback semantics.",
+        "description": "Frequently asked questions about morphDialog: Linux, macOS, and Windows backends, synchronous behavior, cancellation, filter patterns, options, and fallback semantics.",
         "keywords": [
           "morphDialog faq",
           "morph dialog linux",
           "morph native dialogs",
-          "morph dialog macos windows"
+          "morph dialog macos",
+          "morph dialog windows",
+          "morph dialog filter"
         ],
-        "lastUpdated": "2026-12-06",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-12-06",
         "priority": "0.9",
         "changefreq": "monthly"
@@ -1498,7 +1500,7 @@
           "morph url open security",
           "morph caveats"
         ],
-        "lastUpdated": "2026-12-06",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-12-06",
         "priority": 0.8,
         "changefreq": "monthly"
@@ -3341,7 +3343,7 @@
           "morph atob btoa",
           "morph console assert"
         ],
-        "lastUpdated": "2026-11-24",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -3571,7 +3573,7 @@
           "morph desktop modules",
           "morph tray icon"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -3831,7 +3833,7 @@
           "morph cross-platform",
           "morph platform roadmap"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"

@@ -1,16 +1,22 @@
-// morphDialog runtime test (headless): no-backend fallback, native backend
-// installation, argument forwarding, cancel behavior, and confirm/message
-// results. The native backend is exercised through a fake `zenity` helper so
-// the test needs no display or user interaction.
+// morphDialog runtime test (headless): shared filter parsing, no-backend
+// fallback, and backend installation. Linux additionally exercises the zenity
+// backend through a fake helper, so the test needs no display or user
+// interaction; macOS and Windows only install their backend (panels need a
+// live session).
 #include "../dialog.h"
+#include "../dialog_filter.h"
 #include "../dialog_native.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <vector>
+
+#if defined(__linux__)
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <string>
+#endif
 
 static int failures = 0;
 static int checks = 0;
@@ -27,14 +33,53 @@ static void check(bool condition, const char* name, int line)
 
 #define CHECK(condition, name) check((condition), (name), __LINE__)
 
+#if defined(__linux__)
 static std::string read_file(const std::filesystem::path& path)
 {
     std::ifstream input(path);
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
 }
+#endif
 
 int main()
 {
+    // Filter parsing is shared by the macOS and Windows backends.
+    {
+        using morph::dialog_native::detail::FilterParts;
+        using morph::dialog_native::detail::all_files;
+        using morph::dialog_native::detail::filter_extensions;
+        using morph::dialog_native::detail::parse_filter;
+        using morph::dialog_native::detail::windows_filter;
+        using morph::dialog_native::detail::windows_pattern;
+
+        const FilterParts images = parse_filter("Images | *.png *.jpg");
+        CHECK(images.label == "Images", "filter keeps the label");
+        CHECK(images.patterns.size() == 2, "filter splits space-separated patterns");
+        CHECK(images.patterns[0] == "*.png" && images.patterns[1] == "*.jpg",
+              "filter keeps the wildcard patterns");
+        CHECK(filter_extensions(images) == std::vector<std::string>({"png", "jpg"}),
+              "macOS extensions drop the wildcard prefix");
+        CHECK(windows_pattern("md") == "*.md", "Windows adds a wildcard to a bare extension");
+        CHECK(windows_pattern(".md") == "*.md", "Windows handles a dot-prefixed extension");
+        CHECK(windows_pattern("*.md") == "*.md", "Windows keeps an existing wildcard");
+        const auto windows = windows_filter(images);
+        CHECK(windows.label == "Images", "Windows filter keeps the label");
+        CHECK(windows.patterns == "*.png;*.jpg", "Windows joins patterns with semicolons");
+
+        const FilterParts separated = parse_filter("*.md;*.txt");
+        CHECK(separated.label == "Files", "filter defaults the label");
+        CHECK(separated.patterns.size() == 2, "filter accepts semicolon separators");
+
+        const FilterParts every = parse_filter("All files | *.*");
+        CHECK(all_files(every), "all-files filter is recognized");
+        CHECK(filter_extensions(every).empty(), "all-files filter sets no extensions");
+        CHECK(windows_filter(every).patterns == "*.*", "all-files filter keeps *.*");
+
+        const FilterParts empty = parse_filter("");
+        CHECK(empty.patterns.empty(), "empty filter has no patterns");
+        CHECK(windows_filter(empty).patterns.empty(), "empty filter asks for no Windows filter");
+    }
+
     // No backend: every method degrades instead of crashing.
     morph::dialog::set_backend({});
     CHECK(!morph::dialog::available(), "no backend reports unavailable");
@@ -44,6 +89,7 @@ int main()
     CHECK(!morph::dialog::show_confirm(JsValue{}), "no backend confirm reports false");
     CHECK(morph::dialog::show_prompt(JsValue{}).empty(), "no backend prompt returns empty");
 
+#if defined(__linux__)
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() /
         ("morph-dialog-test-" + std::to_string(static_cast<long long>(getpid())));
@@ -140,6 +186,35 @@ int main()
         unsetenv("PATH");
     }
     std::filesystem::remove_all(dir);
+#endif
+
+#if defined(__APPLE__)
+    // This test process has no NSApplication, so AppKit panels cannot run;
+    // installing the backend must still be safe and report unavailable.
+    morph::dialog_native::install();
+    CHECK(!morph::dialog::available(), "macOS backend without NSApp reports unavailable");
+    morph::dialog::set_backend({});
+#endif
+
+#if defined(_WIN32)
+    morph::dialog_native::install();
+    CHECK(morph::dialog::available(), "Win32 backend reports available");
+    morph::dialog::set_backend({});
+    CHECK(!morph::dialog::available(), "clearing the Win32 backend restores the fallback");
+
+    const std::vector<BYTE> prompt =
+        morph::dialog_native::detail::prompt_template(L"Rename", L"New name");
+    const auto* header = reinterpret_cast<const DLGTEMPLATE*>(prompt.data());
+    CHECK(header->cdit == 4, "prompt template has four controls");
+    CHECK((header->style & DS_SETFONT) != 0, "prompt template selects a font");
+    CHECK(prompt.size() > sizeof(DLGTEMPLATE) + 8, "prompt template includes its controls");
+
+    const std::wstring filter =
+        morph::dialog_native::detail::filter_spec("Images | *.png *.jpg");
+    CHECK(filter.size() > 2 && filter[filter.size() - 1] == L'\0' &&
+              filter[filter.size() - 2] == L'\0',
+          "Windows filter spec is double-NUL terminated");
+#endif
 
     std::printf("[dialog-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

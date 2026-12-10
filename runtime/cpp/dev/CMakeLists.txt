@@ -8,6 +8,13 @@ if(UNIX AND NOT APPLE AND NOT DEFINED CMAKE_CXX_COMPILER)
 endif()
 project(morph_devrt LANGUAGES CXX C)
 
+# Native macOS dialogs live in an Objective-C++ translation unit.
+if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 23)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -63,6 +70,10 @@ set(RUNTIME_SOURCES
     ${VENDOR_DIR}/glad/glad.c
     ${VENDOR_DIR}/stb_image.c
 )
+
+if(APPLE)
+    list(APPEND RUNTIME_SOURCES ${RUNTIME_DIR}/core/dialog_macos.mm)
+endif()
 
 set(RENDERER_SOURCES
     ${RUNTIME_DIR}/renderers/renderer.h
@@ -152,6 +163,8 @@ if(WIN32)
         glfw
         OpenGL::GL
         ws2_32
+        comdlg32
+        user32
         ${FREETYPE_LIBRARIES}
         ${HARFBUZZ_LIBRARIES}
     )
@@ -159,6 +172,7 @@ elseif(APPLE)
     target_link_libraries(morph_devrt PRIVATE
         glfw
         OpenGL::GL
+        "-framework Cocoa"
         ${FREETYPE_LIBRARIES}
         HarfBuzz::harfbuzz
     )

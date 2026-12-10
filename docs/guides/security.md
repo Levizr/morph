@@ -46,11 +46,11 @@ Treat `fetch()` as a capability: only call trusted endpoints and validate inputs
 
 Do not store secrets in `morphStorage` unless you add your own encryption/threat model.
 
-### 4. Native dialogs trust local desktop helpers
+### 4. Native dialogs use platform APIs
 
-On Linux, `morphDialog` launches `zenity` via `execvp` (argv, no shell), which avoids shell injection from dialog text/options (`runtime/cpp/core/dialog_native.h`).
+On Linux, `morphDialog` launches `zenity` via `execvp` (argv, no shell), which avoids shell injection from dialog text/options (`runtime/cpp/core/dialog_native_linux.h`). macOS and Windows call AppKit and Win32 directly, so no helper or shell is involved.
 
-- Caveat: helper resolution uses `PATH`; in hostile local environments, PATH hijacking is a general risk.
+- Caveat: Linux helper resolution uses `PATH`; in hostile local environments, PATH hijacking is a general risk.
 - Dialogs return user-selected paths/values; the app must still validate and authorize how those paths are used.
 
 ### 5. Build/download supply chain surface
@@ -69,7 +69,7 @@ The future package/plugin ecosystem introduces additional trust boundaries (regi
 Current code/docs already include some guardrails:
 
 - **API name/shape checks:** browser globals with incompatible contracts are rejected (`mx-js-global`), and Morph-native APIs use explicit validated surfaces (`morphStorage`, `morphDialog`, etc.).
-- **No-shell dialog launch on Linux:** `morphDialog` uses direct process exec (`execvp`) instead of shell evaluation.
+- **No-shell dialog launch:** `morphDialog` uses direct process exec (`execvp`) on Linux and native OS APIs on macOS/Windows instead of shell evaluation.
 - **Storage path sanitization:** app IDs are cleaned to safe filename characters before storage path construction.
 - **Storage safety basics:** atomic writes, 1 MiB cap, and corrupt-file fallback to empty store.
 - **Build-time CSS fetch uses argv curl invocation:** remote CSS/font fetches are passed as command args (not shell-interpolated strings).

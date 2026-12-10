@@ -21,7 +21,10 @@ fn is_hashed_file(name: &str) -> bool {
     if name == "CMakeLists.txt" {
         return true;
     }
-    matches!(Path::new(name).extension().and_then(|ext| ext.to_str()), Some("cpp" | "h" | "hpp"))
+    matches!(
+        Path::new(name).extension().and_then(|ext| ext.to_str()),
+        Some("cpp" | "h" | "hpp" | "mm")
+    )
 }
 
 /// Hash of the dev runtime sources: sorted `rel-path + NUL + contents`
@@ -169,6 +172,7 @@ mod tests {
         assert!(is_hashed_file("main.cpp"));
         assert!(is_hashed_file("node.h"));
         assert!(is_hashed_file("types.hpp"));
+        assert!(is_hashed_file("dialog_macos.mm"));
         assert!(is_hashed_file("CMakeLists.txt"));
         assert!(!is_hashed_file("build"));
         assert!(!is_hashed_file("README.md"));

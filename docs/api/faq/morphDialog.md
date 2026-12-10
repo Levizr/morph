@@ -1,12 +1,18 @@
 # morphDialog FAQ
 
-## Why is `morphDialog` only supported on Linux today?
+## Which platforms support `morphDialog`?
 
-The first native dialog backend shipped for Linux using `zenity`. It is a real native desktop backend, not an HTML modal.
+Linux, macOS, and Windows all have native backends:
 
-macOS and Windows backends are not implemented yet. On those platforms, `morphDialog.isAvailable()` returns `false`, file/prompt calls return `""`, and message/confirm calls return `false` — the documented fallback. **We are working on native backends for macOS and Windows; support will come to other OSes as soon as those backends land.**
+| Platform | Backend |
+|---|---|
+| Linux | `zenity` on `PATH`, with `DISPLAY` or `WAYLAND_DISPLAY` |
+| macOS | AppKit `NSOpenPanel`, `NSSavePanel`, and `NSAlert` |
+| Windows | Win32 common file dialogs, `MessageBox`, and a native prompt dialog |
 
-Until then, check availability before showing UI:
+`isAvailable()` is `false` before the first app window installs the backend, in headless builds, and on Linux when `zenity` or a display is missing. The documented fallback still applies in those cases.
+
+Check availability before showing UI when your app may run in one of those environments:
 
 ```tsx
 import { morphDialog } from 'morph'
@@ -56,7 +62,7 @@ Unknown keys, computed keys, spreads, and non-object arguments fail `morph check
 
 ## Can dialog text inject shell commands?
 
-The Linux backend launches `zenity` directly with `execvp` (argument vector), never through a shell. Titles, filters, paths, and defaults cannot inject shell syntax. This matches the documented security model.
+No. The Linux backend launches `zenity` directly with `execvp` (argument vector), never through a shell. Titles, filters, paths, and defaults cannot inject shell syntax. The macOS and Windows backends call AppKit and Win32 directly, so no shell or command string is involved there either. This matches the documented security model.
 
 ## Do I need to import it?
 
@@ -74,7 +80,7 @@ No, not reliably. The backend installs with the first app window; calls before t
 
 ## What if `zenity` is not installed?
 
-On Linux, `morphDialog.isAvailable()` returns `false` when the backend helper is missing. Calls then use the documented fallback (`""` for paths/prompts, `false` for message/confirm). Install or package `zenity` if dialogs are required.
+On Linux, `morphDialog.isAvailable()` returns `false` when the backend helper is missing. Calls then use the documented fallback (`""` for paths/prompts, `false` for message/confirm). Install or package `zenity` if dialogs are required. macOS and Windows need no external helper.
 
 ## Can I select multiple files at once?
 
@@ -91,10 +97,12 @@ morphDialog.showOpen({
 })
 ```
 
+Separate multiple patterns with spaces. macOS and Windows also accept semicolons or commas. `*` and `*.*` mean all files. Linux forwards the filter text to `zenity` (space-separated patterns); macOS maps patterns to allowed file extensions; Windows converts them to a wildcard filter.
+
 ## Do dialogs require permissions?
 
 Not in the browser-permission sense. They are native OS dialogs and inherit normal desktop behavior of the platform backend.
 
 ## What's next?
 
-Native macOS and Windows backends are planned. Once available, the same API should keep working with the documented fallback behavior on any platform where a backend is missing.
+The remaining native-module work is menus, tray icons, notifications, and the async static-class dialog proposal. The blocking `morphDialog` surface stays compatible across Linux, macOS, and Windows.

@@ -31,7 +31,7 @@ Tray.setMenu([{ label: "Show", onClick: () => mainWin.show() }])
 
 ### `Dialog`
 
-**Shipped in [Part 6D](../../future/javascript/coverage.md#6d--native-dialogs) as `morphDialog`** — a `'morph'` runtime export with synchronous `showOpen`/`showSave`/`showMessage`/`showConfirm`/`showPrompt` methods, a Linux `zenity` backend, and a documented fallback on macOS/Windows. The async static-class shape below remains the longer-term proposal; blocking native dialogs were simpler and shipped first as a distinct, honest API.
+**Shipped in [Part 6D](../../future/javascript/coverage.md#6d--native-dialogs) as `morphDialog`** — a `'morph'` runtime export with synchronous `showOpen`/`showSave`/`showMessage`/`showConfirm`/`showPrompt` methods, native Linux (`zenity`), macOS (AppKit), and Windows (Win32) backends, and a documented headless fallback. The async static-class shape below remains the longer-term proposal; blocking native dialogs were simpler and shipped first as a distinct, honest API.
 
 ```ts
 const file = await Dialog.showOpen({ filters: [{ name: "Images", exts: ["png", "jpg"] }] })
@@ -57,7 +57,7 @@ n.show()
 
 Partial coverage here would be worse than none — an app with dialogs but no menus still can't ship. So the commitment is the full set, in dependency order (each step independently shippable, none useful half-done):
 
-1. **`Dialog` first** — ✅ Linux `morphDialog` shipped in Part 6D (synchronous file/message/confirm/prompt, validated options). Remaining: macOS and Windows backends, plus the async static-class proposal if blocking proves insufficient.
+1. **`Dialog` first** — ✅ `morphDialog` shipped in Part 6D (synchronous file/message/confirm/prompt, validated options) on Linux, macOS, and Windows. Remaining: the async static-class proposal if blocking proves insufficient.
 2. **`Menu` second** — app menu bar + context menus. Most visible value; every commercial app needs File/Edit/View before anything else.
 3. **`Notification` third** — class lifecycle (show/close/click-action), grouping + actions per OS convention. Background apps are pointless without a way to tap the user on the shoulder.
 4. **`Tray` last** — singleton with icon + menu, depending on [Desktop Integration](../windows/desktop-integration.md) (single-instance + login-item are what make tray-first apps real).
@@ -68,13 +68,13 @@ Full scope per module (not just the happy path): disabled states + separators + 
 
 | Module | State |
 |---|---|
-| `Dialog` | ✅ Linux `morphDialog` (file/message/confirm/prompt) shipped in Part 6D; macOS/Windows backends still missing |
+| `Dialog` | ✅ `morphDialog` (file/message/confirm/prompt) shipped in Part 6D on Linux, macOS, and Windows; headless/before-first-window calls use the documented fallback |
 | `Menu` / `Tray` / `Notification` | ❌ Nothing in the runtime (grep confirms no widget/class exists) |
 | `morph check` stub tags | ⚠️ `input` / `select` / `textarea` flagged as registered-but-unimplemented; native modules aren't registered at all |
 
 ## Open questions
 
-- **Beyond GLFW** — Menu/Tray/Dialog need OS APIs (native dialogs, tray icons) that GLFW doesn't provide. Windowing itself ships on all three desktops ([Platforms](../shipped/platform.md)); what these modules need is an OS-API layer *above* it.
+- **Beyond GLFW** — Menu/Tray need OS APIs (native menus, tray icons) that GLFW doesn't provide. Windowing itself ships on all three desktops ([Platforms](../shipped/platform.md)); `morphDialog` already sits on that OS-API layer with AppKit and Win32 backends.
 - **Async dialogs** — `Dialog.showOpen` returning a `Promise` fits the existing coroutine scheduler (`morph::Result<T>`), but blocking native dialogs run on which thread?
 - **Ordering** — build `Dialog` first (most self-contained, no persistent state) or `Menu` (most visible value)?
 
