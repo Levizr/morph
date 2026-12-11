@@ -162,6 +162,9 @@ EXPECTED_REJECTIONS = {
     "clipboard_bracket": {"mx-js-member"},
     "clipboard_arity": {"mx-js-syntax"},
     "clipboard_spread": {"mx-js-syntax"},
+    "clipboard_html_arity": {"mx-js-syntax"},
+    "clipboard_html_property": {"mx-js-member"},
+    "clipboard_html_spread": {"mx-js-syntax"},
     "clipboard_value": {"mx-js-member"},
     "clipboard_missing_import": {"mx-no-morph-import"},
     "animation_frame_arity": {"mx-js-syntax"},
@@ -2447,6 +2450,58 @@ case(
         console.log(morphClipboard.readText().toUpperCase())
       }
       return (<body><text>{probe()}</text><button onClick={copy}>copy</button></body>)
+    }
+    """,
+    imports="import { morphClipboard } from 'morph'",
+)
+case(
+    "clipboard_html_api",
+    """
+    function probe() {
+      const wrote = morphClipboard.writeHtml("<b>hello</b>")
+      const html = morphClipboard.readHtml()
+      const has = morphClipboard.hasHtml()
+      const text = morphClipboard.readText().toUpperCase()
+      const size = morphClipboard.readHtml().length
+      return String(wrote) + html + String(has) + text + String(size)
+    }
+    export default function App() {
+      const copy = () => {
+        morphClipboard.writeHtml("<i>clicked</i>")
+        console.log(morphClipboard.readHtml(), String(morphClipboard.hasHtml()))
+      }
+      return (<body><text>{probe()}</text><button onClick={copy}>copy</button></body>)
+    }
+    """,
+    imports="import { morphClipboard } from 'morph'",
+)
+case(
+    "clipboard_html_arity",
+    """
+    export default function App() {
+      const ok = morphClipboard.writeHtml()
+      return (<body><text>{ok}</text></body>)
+    }
+    """,
+    imports="import { morphClipboard } from 'morph'",
+)
+case(
+    "clipboard_html_property",
+    """
+    export default function App() {
+      const reader = morphClipboard.readHtml
+      return (<body><text>{reader()}</text></body>)
+    }
+    """,
+    imports="import { morphClipboard } from 'morph'",
+)
+case(
+    "clipboard_html_spread",
+    """
+    export default function App() {
+      const parts = ["<b>x</b>"]
+      const ok = morphClipboard.writeHtml(...parts)
+      return (<body><text>{ok}</text></body>)
     }
     """,
     imports="import { morphClipboard } from 'morph'",

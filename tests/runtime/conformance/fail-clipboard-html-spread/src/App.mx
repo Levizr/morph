@@ -1,0 +1,8 @@
+import { morphClipboard } from 'morph'
+export const windowConfig = { title: "fail-clipboard-html-spread", width: 800, height: 600 }
+
+export default function App() {
+  const parts = ["<b>x</b>"]
+  const ok = morphClipboard.writeHtml(...parts)
+  return (<body><text>{ok}</text></body>)
+}

@@ -10909,12 +10909,13 @@ const STORAGE_NAMESPACE: NamespaceSpec = NamespaceSpec {
     option_keys: &[],
 };
 
-const CLIPBOARD_METHODS: &[(&str, usize)] = &[("readText", 0), ("writeText", 1)];
+const CLIPBOARD_METHODS: &[(&str, usize)] =
+    &[("readText", 0), ("writeText", 1), ("readHtml", 0), ("writeHtml", 1), ("hasHtml", 0)];
 
 const CLIPBOARD_NAMESPACE: NamespaceSpec = NamespaceSpec {
     name: "morphClipboard",
     methods: CLIPBOARD_METHODS,
-    method_list: "readText or writeText",
+    method_list: "readText, writeText, readHtml, writeHtml, or hasHtml",
     option_keys: &[],
 };
 
@@ -16665,6 +16666,30 @@ mod tests {
             );
             let errs = check(&imported, "App.mx");
             assert!(codes(&errs).contains(&code), "imported {name}: {errs:?}");
+        }
+    }
+
+    #[test]
+    fn clipboard_html_methods_are_accepted() {
+        let accepted = "import { morphClipboard } from 'morph'\nexport default function App() {\n  const wrote = morphClipboard.writeHtml(\"<b>x</b>\")\n  const html = morphClipboard.readHtml()\n  const has = morphClipboard.hasHtml()\n  return (<div>{String(wrote) + html + String(has)}</div>)\n}\n";
+        let errs = check(accepted, "App.mx");
+        assert!(
+            !codes(&errs).contains(&"mx-js-member") && !codes(&errs).contains(&"mx-js-syntax"),
+            "{errs:?}"
+        );
+
+        let bad = [
+            ("morphClipboard.writeHtml()", "mx-js-syntax"),
+            ("morphClipboard.readHtml(\"x\")", "mx-js-syntax"),
+            ("morphClipboard.hasHtml(\"x\")", "mx-js-syntax"),
+            ("morphClipboard.readHtml", "mx-js-member"),
+        ];
+        for (call, code) in bad {
+            let content = format!(
+                "import {{ morphClipboard }} from 'morph'\nexport default function App() {{ return (<div>{{{call}}}</div>) }}\n"
+            );
+            let errs = check(&content, "App.mx");
+            assert!(codes(&errs).contains(&code), "{call}: {errs:?}");
         }
     }
 

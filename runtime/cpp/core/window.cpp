@@ -34,6 +34,9 @@
 #include <wayland-client.h>
 #endif
 #endif
+// Included after GLFW's native headers so a Wayland-enabled build sees both
+// the X11 and Wayland native declarations (glfw3native.h is include-guarded).
+#include "clipboard_native.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -135,36 +138,12 @@ static void ungrabPointerForDrag()
 #endif
 }
 // Node currently :active (pressed) — cleared on release / tree rebuild
-// Any live GLFWwindow, kept so widgets can reach the OS clipboard without
-// depending on GLFW themselves.
-static GLFWwindow* s_clipboardWindow = nullptr;
-
-static bool clipboardWrite(const std::string& text)
-{
-    if (!s_clipboardWindow)
-    {
-        return false;
-    }
-    glfwSetClipboardString(s_clipboardWindow, text.c_str());
-    return true;
-}
-
-static std::string clipboardRead()
-{
-    if (!s_clipboardWindow)
-    {
-        return std::string();
-    }
-    const char* text = glfwGetClipboardString(s_clipboardWindow);
-    return text ? std::string(text) : std::string();
-}
-
 // Used by MorphWindow::render()'s non-dirty path before its (later) definition.
 static void clearAllDirty(MorphNode *n);
 
 namespace morph {
 void installClipboardBackend() {
-    clipboard_detail::set_backend({clipboardWrite, clipboardRead});
+    clipboard_native::install();
 }
 #ifdef MORPH_FEATURE_DIALOG
 void installDialogBackend() {
@@ -811,7 +790,6 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
         glfwSetWindowPosCallback(m_handle, windowPosCb);
 #endif
         glfwSetWindowFocusCallback(m_handle, windowFocusCb);
-        s_clipboardWindow = m_handle;
         morph::installClipboardBackend();
 #ifdef MORPH_FEATURE_DIALOG
         morph::installDialogBackend();
@@ -897,11 +875,6 @@ void MorphWindow::setConstraints(int minWidth, int minHeight, int maxWidth, int 
 MorphWindow::~MorphWindow()
 {
     stopCompositor();
-    // The clipboard window is a non-owning handle: creating a popup
-    // repoints it, so a close must not leave it dangling at the dead
-    // window (clipboard degrades to no-op until a live window exists).
-    if (s_clipboardWindow == m_handle)
-        s_clipboardWindow = nullptr;
     if (m_handle)
     {
         // The renderer's GL names live in this window's context only —

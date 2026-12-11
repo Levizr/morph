@@ -59,7 +59,7 @@ export default function App() {
 |---|---|
 | `document` / `window` queries | Morph layout, state, and refs |
 | `localStorage` / `sessionStorage` | [`morphStorage`](../api/morphStorage.md) for synchronous per-app persistence; `morphShared` for in-memory state |
-| `navigator.clipboard` | [`morphClipboard`](../api/morphClipboard.md) for synchronous OS clipboard text |
+| `navigator.clipboard` | [`morphClipboard`](../api/morphClipboard.md) for synchronous OS clipboard text and HTML |
 | `alert` / `prompt` / `confirm` | [`morphDialog`](../api/morphDialog.md) for native message, confirm, prompt, and file dialogs; a Morph component with `morphState` for in-page UI |
 | `location` / `history` | Morph windows and routing |
 | `navigator` / `screen` | window size from `windowConfig` / runtime info |
@@ -111,7 +111,7 @@ Do not disable this rule. These globals cannot exist in the binary.
 - [`morphStorage`](../api/morphStorage.md) — the native replacement for
   `localStorage` persistence
 - [`morphClipboard`](../api/morphClipboard.md) — the native replacement for
-  `navigator.clipboard` text access
+  `navigator.clipboard` text and HTML access
 - [`requestAnimationFrame`](../api/requestAnimationFrame.md) — next-frame
   callbacks with browser-compatible names
 - [JavaScript Global Helpers](../api/javascriptGlobals.md) — `isNaN`,

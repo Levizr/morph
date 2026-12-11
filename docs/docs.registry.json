@@ -858,7 +858,7 @@
           "morph javascript globals",
           "morph api overview"
         ],
-        "lastUpdated": "2026-11-23",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-09-16",
         "priority": "0.9",
         "changefreq": "monthly"
@@ -882,7 +882,7 @@
           "morph javascript globals vs browser",
           "morphState vs useState"
         ],
-        "lastUpdated": "2026-11-23",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-11-19",
         "priority": 0.8,
         "changefreq": "monthly"
@@ -989,7 +989,7 @@
         "file": "api/morphClipboard",
         "status": "production",
         "author": "PIYUSH",
-        "description": "morphClipboard API: synchronous OS clipboard text access imported from 'morph', with readText and writeText; method-only, permission-free, and text-only, with empty/false results when no window is available.",
+        "description": "morphClipboard API: synchronous OS clipboard text and HTML access imported from 'morph', with readText/writeText, readHtml/writeHtml, and hasHtml; method-only, permission-free, with empty/false results when no window is available.",
         "keywords": [
           "morphClipboard api",
           "morph clipboard",
@@ -997,9 +997,12 @@
           "morph copy paste",
           "morph native clipboard",
           "morph read clipboard",
-          "morph write clipboard"
+          "morph write clipboard",
+          "morph rich text clipboard",
+          "morph read html clipboard",
+          "morph write html clipboard"
         ],
-        "lastUpdated": "2026-11-19",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-11-19",
         "priority": 0.9,
         "changefreq": "monthly"
@@ -1239,13 +1242,13 @@
         "file": "api/faq/morphClipboard",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Frequently asked questions about morphClipboard: synchronous access, missing-window fallback, copy/paste patterns, rich-content limits, and untrusted clipboard text.",
+        "description": "Frequently asked questions about morphClipboard: synchronous text and HTML access, missing-window and Wayland fallbacks, copy/paste patterns, and untrusted clipboard content.",
         "keywords": [
           "morphClipboard faq",
           "morph clipboard",
           "morph copy paste"
         ],
-        "lastUpdated": "2026-12-06",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-12-06",
         "priority": "0.9",
         "changefreq": "monthly"
@@ -1368,7 +1371,7 @@
           "morph native cpp",
           "morph ffi free cpp"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-08-18",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -2610,7 +2613,7 @@
           "morph document is not defined",
           "morph localStorage window"
         ],
-        "lastUpdated": "2026-11-19",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-09-21",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -3516,7 +3519,7 @@
           "morph keyboard input",
           "morph input field"
         ],
-        "lastUpdated": "2026-12-08",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"

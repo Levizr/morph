@@ -10,6 +10,9 @@ export const windowConfig = { title: "pass-js-6b", width: 640, height: 480 }
 const initial = morphClipboard.readText()
 console.log("clipboard-initial", initial === "")
 console.log("clipboard-initial-write", morphClipboard.writeText("hello") === false)
+console.log("clipboard-html-initial", morphClipboard.readHtml() === "")
+console.log("clipboard-html-initial-has", morphClipboard.hasHtml() === false)
+console.log("clipboard-html-initial-write", morphClipboard.writeHtml("<b>hello</b>") === false)
 
 // Coercion: WebIDL `writeText` converts its argument with String().
 console.log("clipboard-number", morphClipboard.writeText(42) === false)
@@ -30,12 +33,22 @@ export default function App() {
     console.log("clipboard-number-roundtrip", morphClipboard.readText())
   }
 
+  const roundtripHtml = () => {
+    const wrote = morphClipboard.writeHtml("<p>Hello <b>world</b></p>")
+    const html = morphClipboard.readHtml()
+    const has = morphClipboard.hasHtml()
+    const text = morphClipboard.readText()
+    console.log("clipboard-html-roundtrip", wrote, html, has, text)
+    setStatus(wrote ? text : "unavailable")
+  }
+
   return (
     <body>
       <text>clipboard {morphClipboard.readText().length} {status}</text>
       <text>{morphClipboard.readText().toUpperCase()}</text>
       <button onClick={roundtrip}>copy</button>
       <button onClick={saveNumber}>copy number</button>
+      <button onClick={roundtripHtml}>copy html</button>
     </body>
   )
 }

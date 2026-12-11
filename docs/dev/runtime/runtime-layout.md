@@ -11,7 +11,7 @@ runtime/cpp/
 ├── types/        JsValue + wrappers (JsNumber/JsString/JsArray/JsObject/JsBoolean),
 │                 morph::str helpers, vector/optional println formatters
 │                 → [JS Semantics](../morpher/js-semantics.md)
-├── core/         window, renderer, compositor, event, node, mat4, spsc_queue, clipboard
+├── core/         window, renderer, compositor, event, node, mat4, spsc_queue, clipboard + native backends
 │                 → [Rendering](rendering-deep-dive.md), [Layout & Style](layout-style-engine.md)
 ├── reactivity/   signals/state, effects, scheduler (coroutines: Task, Result<T>), channels
 │                 → [Reactivity Engine](reactivity-engine.md)

@@ -40,11 +40,11 @@ The text controls are registered and implemented, so users can type into them. K
 - **Keymap** — standard Linux/Windows editing shortcuts only, or configurable?
 - **Composition / IME** — CJK input needs an IME hook; out of scope initially?
 - **Focus ring** — CSS `:focus` pseudo-class is a natural pairing (currently unsupported)
-- **Clipboard** — X11 clipboard integration for Ctrl+C/V
+- **Clipboard** — native Ctrl+C/V across X11, Wayland, macOS, and Windows (shipped via `clipboard_native_*`); rich HTML clipboard primitives shipped through `morphClipboard`
 
 ## Beyond plain input: rich text (future, full support later)
 
-Plain fields cover forms; docs, notes, and chat need *rich* text — bold/italic, links, lists, inline images, and ideally markdown in/out. Full support means a `<richtext>` element with a document model (block + inline spans, not a string with aspirations), selection across blocks, IME-safe composition, and copy/paste that preserves structure (HTML on the clipboard, not flattened text). Explicitly *not* v1: collaborative editing — that's a server with opinions, and this is a text box. It builds on the shipped caret/selection/clipboard plumbing above; the new work is the document model and the clipboard fidelity.
+Plain fields cover forms; docs, notes, and chat need *rich* text — bold/italic, links, lists, inline images, and ideally markdown in/out. Full support means a `<richtext>` element with a document model (block + inline spans, not a string with aspirations), selection across blocks, IME-safe composition, and copy/paste that preserves structure (the HTML clipboard primitives through `morphClipboard` are already shipped; a rich editor still needs a document model). Explicitly *not* v1: collaborative editing — that's a server with opinions, and this is a text box. It builds on the shipped caret/selection/clipboard plumbing above; the new work is the document model and the clipboard fidelity.
 
 ## Build steps (remaining)
 

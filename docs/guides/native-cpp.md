@@ -245,7 +245,7 @@ int callJsxFromCpp(int x) {
 
 ## Clipboard
 
-Native code (and `<input>` copy/paste) uses the GLFW-backed clipboard API from `runtime/cpp/core/clipboard.h`:
+Native code (and `<input>` copy/paste) uses the clipboard API from `runtime/cpp/core/clipboard.h`:
 
 ```cpp
 #include "clipboard.h"
@@ -255,7 +255,14 @@ void copyGreeting() {
 }
 
 std::string paste = morph::getClipboard();
+
+// Rich text: HTML plus a derived plain-text companion.
+morph::setClipboardHtml("<p>Hello <b>world</b></p>");
+std::string html = morph::getClipboardHtml();
+bool rich = morph::hasClipboardHtml();
 ```
+
+The backend is installed by `window.cpp` when the first window is created. Platform code lives in `clipboard_native_linux.h` (X11 selection owner on its own connection/thread, Wayland `wl_data_source`), `clipboard_macos.mm` (`NSPasteboard`), and `clipboard_native_windows.h` (`CF_HTML`/`CF_UNICODETEXT`). `clipboard_html.h` holds the shared HTML-to-text conversion.
 
 ## Configuration
 

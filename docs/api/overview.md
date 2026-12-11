@@ -11,7 +11,7 @@ This section documents all core Morph APIs. Morph-owned APIs are imported from t
 | [`morphEvent`](morphEvent.md) | App-global fire-and-forget event channels (cross-window bus) | Module scope (top level) |
 | [`morphEffect`](morphEffect.md) | Side effects with cleanup | Inside component function |
 | [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (import from `'morph'`) |
-| [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text read/write | Anywhere (import from `'morph'`; needs a live window) |
+| [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text and HTML read/write | Anywhere (import from `'morph'`; needs a live window) |
 | [`requestAnimationFrame` / `cancelAnimationFrame`](requestAnimationFrame.md) | One-shot callback scheduling on the next native frame | Anywhere (native globals) |
 | [JS global helpers](javascriptGlobals.md) | `isNaN`, `isFinite`, URI/base64 helpers, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, `console.debug`/`assert` | Anywhere (native globals) |
 | [`morphDialog`](morphDialog.md) | Synchronous native file and message dialogs | Event handlers / effects (import from `'morph'`; needs a live window) |

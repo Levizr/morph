@@ -3850,8 +3850,10 @@ impl<'a> CppTranslator<'a> {
                         && self.builtin_name_unshadowed("morphClipboard")
                     {
                         match member.property.name.as_str() {
-                            "readText" => return Some("std::string".to_string()),
-                            "writeText" => return Some("bool".to_string()),
+                            "readText" | "readHtml" => return Some("std::string".to_string()),
+                            "writeText" | "writeHtml" | "hasHtml" => {
+                                return Some("bool".to_string());
+                            }
                             _ => {}
                         }
                     }
@@ -10295,20 +10297,27 @@ impl<'a> CppTranslator<'a> {
                     _ => None,
                 }
             }
-            ("morphClipboard", "readText" | "writeText") => {
+            ("morphClipboard", "readText" | "writeText" | "readHtml" | "writeHtml" | "hasHtml") => {
                 if spread_count > 0 || !self.builtin_name_unshadowed("morphClipboard") {
                     return None;
                 }
                 self.ctx.needed.insert("\"../../runtime/cpp/core/clipboard.h\"".to_string());
                 match method {
                     "readText" => Some("morph::getClipboard()".to_string()),
-                    "writeText" => {
+                    "readHtml" => Some("morph::getClipboardHtml()".to_string()),
+                    "hasHtml" => Some("morph::hasClipboardHtml()".to_string()),
+                    "writeText" | "writeHtml" => {
                         let value = fixed
                             .first()
                             .cloned()
                             .unwrap_or_else(|| "JsValue(JsUndefined{})".to_string());
                         self.ctx.need("JsValue");
-                        Some(format!("morph::setClipboard(morph::js_to_string(JsValue({value})))"))
+                        let call = if method == "writeText" {
+                            "morph::setClipboard"
+                        } else {
+                            "morph::setClipboardHtml"
+                        };
+                        Some(format!("{call}(morph::js_to_string(JsValue({value})))"))
                     }
                     _ => None,
                 }

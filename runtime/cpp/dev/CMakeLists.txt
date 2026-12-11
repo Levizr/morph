@@ -73,6 +73,7 @@ set(RUNTIME_SOURCES
 
 if(APPLE)
     list(APPEND RUNTIME_SOURCES ${RUNTIME_DIR}/core/dialog_macos.mm)
+    list(APPEND RUNTIME_SOURCES ${RUNTIME_DIR}/core/clipboard_macos.mm)
 endif()
 
 set(RENDERER_SOURCES

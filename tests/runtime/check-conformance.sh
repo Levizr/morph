@@ -291,6 +291,9 @@ run_fail fail-clipboard-property mx-js-member
 run_fail fail-clipboard-bracket mx-js-member
 run_fail fail-clipboard-arity mx-js-syntax
 run_fail fail-clipboard-spread mx-js-syntax
+run_fail fail-clipboard-html-arity mx-js-syntax
+run_fail fail-clipboard-html-property mx-js-member
+run_fail fail-clipboard-html-spread mx-js-syntax
 run_fail fail-clipboard-value mx-js-member
 run_fail fail-animation-frame-arity mx-js-syntax
 run_fail fail-animation-frame-spread mx-js-syntax

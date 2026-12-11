@@ -205,6 +205,10 @@ impl Compiler {
         if is_macos() && has("MORPH_FEATURE_DIALOG") {
             srcs.push(runtime_dir.join("core/dialog_macos.mm"));
         }
+        // macOS clipboard uses NSPasteboard from its own Objective-C++ TU.
+        if is_macos() {
+            srcs.push(runtime_dir.join("core/clipboard_macos.mm"));
+        }
         // Only include sources that actually exist (some may be optional)
         srcs.retain(|p| p.exists());
         srcs
@@ -479,6 +483,11 @@ impl Compiler {
                 "-ldl".into(),
                 "-lm".into(),
             ]);
+            // The native clipboard backend talks to Wayland directly when
+            // the project enables the Wayland window backend.
+            if opts.wayland {
+                cmd.push("-lwayland-client".into());
+            }
         }
 
         // Feature defines
