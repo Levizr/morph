@@ -1520,7 +1520,7 @@
         "file": "devtools/index",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to open and use Morph's built-in DevTools: press F12 in dev mode to inspect elements, profile rendering, watch network traffic, dock or undock the panel, and read app logs.",
+        "description": "How to open and use Morph's built-in DevTools in dev mode: F12 panel, F2 inspect mode, dock/undock layout, tabs, and the experimental logic build controls.",
         "keywords": [
           "morph devtools",
           "morph f12 inspector",
@@ -1531,9 +1531,11 @@
           "undock morph devtools",
           "resize morph devtools",
           "morph devtools responsive tabs",
-          "morph devtools overflow menu"
+          "morph devtools overflow menu",
+          "morph devtools build",
+          "morph manual logic build"
         ],
-        "lastUpdated": "2026-12-11",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-22",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1617,6 +1619,25 @@
         "publishedAt": "2026-08-22",
         "priority": 0.8,
         "changefreq": "weekly"
+      },
+      {
+        "title": "How to Control Logic Builds in Morph DevTools",
+        "sidebarTitle": "Build",
+        "slug": "devtools/build",
+        "file": "devtools/build",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "How to use the Morph DevTools Build tab and floating hammer button: manual vs auto logic builds, pending/failed status, and persisted build settings during morph dev.",
+        "keywords": [
+          "morph devtools build",
+          "morph manual logic build",
+          "morph auto build logic",
+          "morph dev hammer button"
+        ],
+        "lastUpdated": "2026-12-12",
+        "publishedAt": "2026-12-12",
+        "priority": 0.7,
+        "changefreq": "monthly"
       }
     ]
   },

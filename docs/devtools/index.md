@@ -30,6 +30,7 @@ Docked panels never cover app elements — the app's layout is constrained to th
 - Minimum docked size is 240×200; the app keeps at least 360px beside a right-docked panel and 200px above a bottom-docked one (very small windows favor the panel)
 - Panel content scrolls when it overflows — use the mouse wheel over the panel or drag the scrollbar
 - Dock mode, panel size, build-button position, and build settings persist in `.morph/devtools.json`
+- A floating hammer button gives quick access to manual logic builds (see [Build](build.md))
 
 ### Narrow or Short Panels
 
@@ -47,7 +48,7 @@ The undocked window keeps rendering the main app at its normal cadence, so inspe
 | **Rendering** | Frame stats, layout/paint diagnostics, live renderer switch | [Rendering](rendering.md) |
 | **Network** | Every `fetch()` request with status, timing, headers, body | [Network](network.md) |
 | **Logs** | App output with levels and timestamps | [Logs](logs.md) |
-| **Build** | Manual/auto C++ logic builds, status, and build controls | — |
+| **Build** | Manual/auto C++ logic builds, status, and build controls | [Build](build.md) |
 
 ## Hot Reload Behavior
 
