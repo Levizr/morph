@@ -543,7 +543,36 @@ Public API names follow [Name Follows Behavior](docs/api/naming.md):
 | Linter | `clang-tidy <file> -- -std=c++20` | `.clang-tidy` (optional) |
 | Build | `cmake -B build && cmake --build build` | `CMakeLists.txt` |
 
-### 5.3 Pre-commit Check
+### 5.3 Low-Memory / Low-End Machines
+
+Cargo compiles crates and links test binaries in parallel by default. On a
+machine with limited RAM this can exhaust memory and crash the desktop
+session. Check the budget first:
+
+```bash
+free -h
+```
+
+| Available memory | Test command |
+|------------------|--------------|
+| ≥ 16 GiB total **and** ≥ 8 GiB available | `cargo test --workspace` |
+| Anything less, or swap already in use | one crate at a time with `-j 1` |
+
+Sequential sweep — peak memory stays at one crate's test binaries:
+
+```bash
+for crate in morph-config morph-cache morph-parser morph-ir morph-codegen morph-build morpher morphc; do
+  cargo test -j 1 -p "$crate" || exit 1
+done
+```
+
+The same rule applies to clippy (`cargo clippy -j 1 -p <crate> --all-targets`,
+one crate at a time). On a low-memory machine, do not run the fixture sweep
+(`tests/runtime/run-selftests.sh`) concurrently with a cargo build. A
+`cargo test --workspace -j 1` is a middle ground, but per-crate runs keep fewer
+test binaries alive at once and are the safer choice.
+
+### 5.4 Pre-commit Check
 
 ```bash
 # Run before pushing
@@ -552,7 +581,10 @@ cargo clippy --all-targets --all-features -- -D warnings
 cd runtime/cpp && find . -name "*.h" -o -name "*.cpp" | grep -v vendor | xargs clang-format --dry-run --Werror
 ```
 
-### 5.4 Adding CI (`.github/workflows/lint.yml`)
+On low-memory machines, replace the clippy line with per-crate
+`cargo clippy -j 1 -p <crate> --all-targets -- -D warnings` runs (see §5.3).
+
+### 5.5 Adding CI (`.github/workflows/lint.yml`)
 
 ```yaml
 name: Lint
@@ -586,6 +618,7 @@ jobs:
 - [ ] `cargo fmt --all -- --check` passes
 - [ ] `cargo clippy --all-targets --all-features -- -D warnings` passes
 - [ ] `cargo test --all` passes
+- [ ] On low-memory machines (< 16 GiB RAM), tests/clippy ran sequentially per §5.3 (`-j 1`, one crate at a time)
 - [ ] Public APIs documented
 - [ ] No `unwrap()` / `expect()` in production paths
 - [ ] No unnecessary `.clone()` — use references

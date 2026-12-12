@@ -13,8 +13,26 @@
 
 ```bash
 cargo fmt --all
-cargo test --workspace
 ```
+
+**Check RAM before running tests.** `cargo test --workspace` compiles and links
+every crate and test binary in parallel; on a low-memory machine that can
+exhaust RAM and crash the session. Run `free -h` first (see
+[`CODING_STANDARDS.md` §5.3](./CODING_STANDARDS.md#53-low-memory--low-end-machines)):
+
+- **≥ 16 GiB total and ≥ 8 GiB available:** `cargo test --workspace` is fine.
+- **Less than that, or swap already in use:** run the workspace one crate at a
+  time with a single compile job, so peak memory stays at one test binary:
+
+  ```bash
+  for crate in morph-config morph-cache morph-parser morph-ir morph-codegen morph-build morpher morphc; do
+    cargo test -j 1 -p "$crate" || exit 1
+  done
+  ```
+
+  The single-crate form (`cargo test -j 1 -p morph-parser`) works too, and the
+  same `-j 1` rule applies to clippy. Do not run the fixture sweep concurrently
+  with a cargo build on a low-memory machine.
 
 - Rust must also pass `cargo clippy --all-targets --all-features -- -D warnings` (allow-list in workspace `Cargo.toml`).
 - C++ changes: `clang-format` clean per `.clang-format`; every fixture rebuild must compile (the C++ compiler is the linter — see §3).
