@@ -2,6 +2,10 @@
 
 `morphState` creates reactive state that triggers re-renders when updated.
 
+> Need an imperative handle to a native element (for example scroll metrics or `scrollTo`)? See [`morphRef`](../elements/refs.md).
+
+> Need an imperative handle to a native element (scroll position / `scrollTo` / `scrollBy` / `scrollIntoView`)? See [`morphRef`](../elements/refs.md).
+
 ## Basic Usage
 
 ```tsx

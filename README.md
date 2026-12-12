@@ -267,7 +267,7 @@ Contributions are very welcome — whether it's code, docs, bug reports, or idea
 
 **Easiest ways to get started:**
 
-1. Pick up one of the [needs-help areas](#current-status-v006) listed above
+1. Pick up one of the [needs-help areas](#current-status-v010) listed above
 2. Check for [open issues](https://github.com/levizr/morph/issues) labeled `good first issue`
 3. Improve documentation — the [docs](docs/) are always growing
 4. Report bugs or suggest features by opening an issue

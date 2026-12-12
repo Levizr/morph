@@ -4,20 +4,20 @@ Global flags: `morph --version` prints the CLI version; `morph -h` / `morph --he
 
 ## Direct File Morphing (No Project Required)
 
-Translate a `.ts` or `.js` file to C++ or Rust instantly:
+Translate a single `.ts` file to C++ or Rust instantly:
 
 ```bash
 morph app.ts              # → app.cpp (default target: C++)
 morph app.ts --to cpp     # → app.cpp (intent-based codegen)
 morph app.ts --to rust    # → app.rs (experimental)
-morph app.ts --to cpp --type strict    # respect TS annotations (default: --type infer)
+morph app.ts --to cpp --types strict   # respect TS annotations (default: infer)
 ```
 
-- Only `.ts` / `.js` files allowed (`.tsx`/`.jsx`/`.mx` rejected — use `morph build` for projects)
-- Output: `<basename>.cpp` or `<basename>.rs` with trailing newline
-- `--type infer` (default) ignores annotations and picks the cheapest native type from usage; `--type strict` keeps `number`/`string`/`boolean`/`any` as `Js*` wrappers (see [Native C++ Types](../javascript/native-types.md#how---type-picks-native-vs-wrapper))
-- Standalone: includes minimal shim (`morph::str`, `morph::dev_log`); runtime headers use absolute global paths so the file compiles from any directory
-- Top-level statements wrapped in `int main()` (async entry when top-level `await` is present); side-effectful `static auto x = f()` initializers move into `main` to preserve execution order
+- Only `.ts` files are accepted (`.tsx`/`.jsx`/`.mx` are rejected — use `morph build` / `morph run` for projects)
+- Output: `<basename>.cpp` or `<basename>.rs` with a trailing newline
+- `--types infer` (default) ignores annotations and picks the cheapest native type from usage; `--types strict` keeps `number`/`string`/`boolean`/`any` as `Js*` wrappers (see [Native C++ Types](../javascript/native-types.md#how---type-picks-native-vs-wrapper))
+- Standalone output includes the minimal shim it needs (`morph::str`, `morph::dev_log`); runtime headers use absolute global paths so the file compiles from any directory
+- Top-level statements are wrapped in `int main()` (async entry when top-level `await` is present); side-effectful `static auto x = f()` initializers move into `main` to preserve execution order
 
 ## Project Commands
 
@@ -84,7 +84,7 @@ morph dev [--entry src/App.mx]
 ### `morph build` — Compile Production Binary
 
 ```bash
-morph build [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [--no-upx]
+morph build [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [--no-upx] [--types infer|strict] [--upx-version VERSION] [--self-test]
 ```
 
 | Option | Description |
@@ -93,20 +93,33 @@ morph build [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [
 | `--output` | Output directory (default: config `output`, `.morph/bin/release`) |
 | `--static` | Statically link GLFW/FreeType/HarfBuzz (needs `.a` archives) |
 | `--upx` / `--no-upx` | Override UPX compression (default: config `build.upx`) |
+| `--upx-version` | Pin a UPX release (overrides `build.upx_version`) |
+| `--types` | Type resolution mode for translated logic: `infer` (default) or `strict` |
+| `--self-test` | Compile the headless runtime self-test (`binary --morph-self-test`) |
 
 - Parses `.mx`/`.tsx`/`.ts` → lightningcss → IR → `CppEmitter` (Tera templates) → `.morph/gen/entry.cpp` + `.morph/gen/src/app.cpp`
 - Fingerprinting: if `morph.config.json` + entry + runtime hash unchanged → "Up to date — nothing to compile"
-- Compiles with `g++-14 -std=c++23 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections`
+- Compiles with the configured C++ toolchain (`build.cxx`, then platform default) using `-std=c++23 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections`
 - Links runtime sources: core, render, reactivity, net, renderers (flash/forge)
-- UPX compression applied if available
+- UPX compression is applied when enabled and available
 
 ### `morph run` — Build and Run
 
 ```bash
-morph run [binary] [--entry src/App.mx] [--output bin/] [--static]
+morph run [binary] [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [--no-upx] [--types infer|strict] [--upx-version VERSION]
 ```
 
-If `binary` given, runs it directly. Otherwise builds first, then launches.
+If `binary` is given, Morph runs it directly. Otherwise it builds the project first, then launches the resulting binary.
+
+| Option | Description |
+|---|---|
+| `binary` | Existing binary to run (skips the build step) |
+| `--entry` | Override entry file |
+| `--output` | Output directory (default: config `output`, `.morph/bin/release`) |
+| `--static` | Statically link GLFW/FreeType/HarfBuzz (needs `.a` archives) |
+| `--upx` / `--no-upx` | Override UPX compression (default: config `build.upx`) |
+| `--upx-version` | Pin a UPX release (overrides `build.upx_version`) |
+| `--types` | Type resolution mode for translated logic: `infer` (default) or `strict` |
 
 ### `morph check` — Lint Source Files
 
@@ -114,9 +127,11 @@ If `binary` given, runs it directly. Otherwise builds first, then launches.
 morph check [PATH] [--entry src/App.mx] [--migrate]
 ```
 
-- `PATH`: file or directory to check (overrides config entry)
+- `PATH`: file or directory to check (overrides the config entry). When omitted, Morph checks the project entry graph.
+- `--entry`: override the entry file when checking a project
 - `--migrate`: auto-fix deprecated patterns (stub)
-- Walks `src/` for `.mx`/`.tsx`/`.ts`, runs `morph-parser::linter::check`
+- Lints `.ts` / `.tsx` / `.mx` source files and also checks local imported `.css` files
+- Runs framework lint rules, then a build preflight (IR/lowering) so issues that would fail `morph build` are reported by `morph check` too
 - Aggregates `LintError` (severity, code, message, suggestion, file, line, col)
 - Exit code `0` = clean, `1` = errors — CI-friendly
 

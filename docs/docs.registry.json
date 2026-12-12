@@ -17,7 +17,7 @@
           "morph native ui framework",
           "morph 162KB binary"
         ],
-        "lastUpdated": "2026-09-23",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-18",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -39,7 +39,7 @@
           "curl install morph",
           "cargo install morphc"
         ],
-        "lastUpdated": "2026-09-25",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-18",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -59,7 +59,7 @@
           "morph hello world",
           "morph dev first run"
         ],
-        "lastUpdated": "2026-09-05",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-18",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -81,7 +81,7 @@
           "morph import.meta.env",
           "morph env constants"
         ],
-        "lastUpdated": "2026-11-18",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-19",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -101,7 +101,7 @@
           "morph dist output",
           "morph project layout"
         ],
-        "lastUpdated": "2026-09-18",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-09-05",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -231,7 +231,7 @@
           "morph source to binary",
           "how morph works"
         ],
-        "lastUpdated": "2026-09-18",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -294,7 +294,7 @@
           "morph crate structure",
           "morph version system"
         ],
-        "lastUpdated": "2026-10-06",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-09-05",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -661,7 +661,7 @@
           "morph string enum",
           "morph numeric enum"
         ],
-        "lastUpdated": "2026-12-11",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -683,7 +683,7 @@
           "morph late-assigned local",
           "morph uninitialized let"
         ],
-        "lastUpdated": "2026-11-03",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1703,7 +1703,7 @@
           "morph update command",
           "morph command reference"
         ],
-        "lastUpdated": "2026-10-06",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-19",
         "priority": 0.8,
         "changefreq": "weekly"

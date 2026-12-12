@@ -12,7 +12,10 @@ All project settings live in `morph.config.json` at the project root.
   "window": {
     "width": 800,
     "height": 600,
-    "title": "Morph App"
+    "title": "Morph App",
+    "parent": "",
+    "modal": false,
+    "role": ""
   },
   "renderer": "flash",
   "types": "infer",
@@ -30,14 +33,19 @@ All project settings live in `morph.config.json` at the project root.
     "cflags": [],
     "ldflags": []
   },
+  "node_bridge": false,
   "build": {
     "wayland": false,
     "system_freetype": false,
     "upx": true,
     "upx_version": "",
+    "upx_flags": [],
     "cxx": "",
     "dev_cxx": "",
     "cmake": ""
+  },
+  "navigation": {
+    "cache": 0
   },
   "lint": {
     "disable": [],
@@ -61,7 +69,9 @@ All project settings live in `morph.config.json` at the project root.
 | `dependencies` | object | `{}` | Package dependencies (reserved for future package manager). |
 | `cpp_sources` | array | `[]` | C++ source files to include in the build. |
 | `native` | object | (see below) | Build options for imported C++ files. |
-| `build` | object | (see below) | Static linking and compression settings. |
+| `node_bridge` | bool | `false` | Enables the Node bridge integration for native/JS bridge workflows. |
+| `build` | object | (see below) | Compiler, linker, and packaging settings. |
+| `navigation` | object | (see below) | Navigation and page-cache behavior. |
 | `lint` | object | (see below) | Lint rule overrides for `.mx` / `.tsx` / `.ts` files. |
 
 ## `window`
@@ -71,6 +81,9 @@ All project settings live in `morph.config.json` at the project root.
 | `width` | int | `800` | Window width in CSS pixels. |
 | `height` | int | `600` | Window height in CSS pixels. |
 | `title` | string | `"Morph App"` | Window title bar text. |
+| `parent` | string | `""` | Owner window id/route, or `""` for an independent top-level window. `"auto"` means the most-recently-focused window. |
+| `modal` | bool | `false` | Makes the window modal. A modal window requires a resolvable parent. |
+| `role` | string | `""` | Presentation hint: `""` / `"default"`, `"dialog"`, or `"popup"`. Roles are hints only; behavior comes from `parent` + `modal`. |
 
 Window size limits (`minWidth`, `minHeight`, `maxWidth`, `maxHeight`) are not read from `morph.config.json` — set them via the `windowConfig` export or `<morph-window>` props instead (below).
 
@@ -165,8 +178,9 @@ Example:
 | `system_freetype` | bool | `false` | Use system `libfreetype.a` instead of the trimmed self-built copy. |
 | `upx` | bool | `true` | Compress the final binary with UPX. |
 | `upx_version` | string | `""` | Pin a specific UPX release (e.g. `"4.2.4"`). Empty uses system/default. |
+| `upx_flags` | string[] | `[]` | Extra UPX flags (e.g. `["--ultra-brute"]`). Empty = Morph's built-in default (`--lzma`). |
 | `cxx` | string | `""` | Compiler for production binaries (`morph build`). Empty = auto (`g++` on Linux, `clang++` on macOS). |
-| `dev_cxx` | string | `""` | Compiler for dev-mode hot-reload logic. Empty = auto (newest `clang++`, else `g++`). |
+| `dev_cxx` | string | `""` | Compiler for dev-mode hot-reload logic. Empty = auto (`g++` on Linux by default; falls back to an available compiler). |
 | `cmake` | string | `""` | CMake binary used to build the dev runtime. Empty = `"cmake"` on PATH. |
 
 ### Compilers
@@ -202,6 +216,22 @@ A configured path that doesn't exist falls back to the platform default with a w
 {
   "native": {
     "ldflags": ["-fuse-ld=mold"]
+  }
+}
+```
+
+## `navigation`
+
+Controls page caching for route-based navigation.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `cache` | number \| `"all"` | `0` | Page-cache policy: `0` disables caching, `N` keeps the last `N` pages (LRU), `"all"` keeps pages unbounded. Cached pages keep tree + state only; window chrome is always freed. |
+
+```json
+{
+  "navigation": {
+    "cache": 3
   }
 }
 ```

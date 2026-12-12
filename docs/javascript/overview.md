@@ -21,10 +21,18 @@ In **build mode**, the translated logic is compiled directly into the production
 Every `.mx` file starts by importing from `morph`:
 
 ```tsx
-import { CSS, morphState, morphEffect } from 'morph'
+import { CSS, morphState, morphEffect, morphRef } from 'morph'
+```
+
+Other common imports include `morphShared`, `morphEvent`, `morphRef`, `useWindow`, and runtime APIs such as `morphStorage` / `morphClipboard` / `morphDialog`:
+
+```tsx
+import { morphRef, morphShared, useWindow } from 'morph'
 ```
 
 This module is provided by `node_modules/morph/index.d.ts` — it ships with every `morph new` project and gives the editor autocomplete and type checking.
+
+Common APIs include `morphState`, `morphEffect`, `morphRef`, `morphShared`, `morphEvent`, `CSS`, window APIs, and platform helpers such as `morphStorage`, `morphClipboard`, and `morphDialog`.
 
 ## Supported TypeScript Surface
 

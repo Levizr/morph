@@ -94,8 +94,8 @@ See [Intent-Based Codegen](../guides/intent-based-codegen.md) for the full memor
 ## Dev Mode Detail
 
 ```
-┌──────────────┐      Unix Socket       ┌──────────────────┐
-│   morph     │  ◄──────────────────►  │   morph_devrt    │
+┌──────────────┐     loopback TCP       ┌──────────────────┐
+│   morph      │  ◄──────────────────►  │   morph_devrt    │
 │  (watcher)   │      JSON IR +         │  (always running)│
 │              │      logic.so path     │                  │
 └──────┬───────┘                        └────────┬─────────┘
@@ -128,9 +128,9 @@ See [Intent-Based Codegen](../guides/intent-based-codegen.md) for the full memor
                │
                ▼
 ┌──────────────────────────────────────┐
-│  Tera Templates (app_impl + entry)  │
-│  - window_code + keyframe_code       │
-│  - list_factory_code                 │
+│  C++ Codegen (Tera templates)        │
+│  - entry.cpp (event-loop skeleton)   │
+│  - src/app.cpp (state/routes/logic)  │
 │  - headers + defines                 │
 │  - premain_functions                 │
 │  - state_decls                       │
@@ -138,7 +138,7 @@ See [Intent-Based Codegen](../guides/intent-based-codegen.md) for the full memor
                │
                ▼
 ┌──────────────────────────────────────┐
-│  g++ -std=c++20 -O2                  │
+│  g++/clang++ -std=c++23 -O2          │
 │  -ffunction-sections                 │
 │  -fdata-sections                     │
 │  -Wl,--gc-sections                   │
