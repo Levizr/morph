@@ -17,8 +17,8 @@ Set the `renderer` key in `morph.config.json` (see [Configuration](../getting-st
 }
 ```
 
-- `"flash"` is the default and the recommended production renderer today
-- `"forge"` is shipped but opt-in — try it from the DevTools Rendering tab before committing
+- `"flash"` is the default renderer
+- `"forge"` is production-grade and selectable per app — try it from the DevTools Rendering tab, then set it in config when it fits your UI
 
 ## How Selection Works
 

@@ -8,8 +8,8 @@ The Rendering tab is a live profiler for Morph's render pipeline — per-frame c
 
 Shows the active renderer badge — **Flash** or **Forge** — with a segmented `Flash | Forge` toggle to switch renderers live while your app runs.
 
-- **flash** — lightweight direct renderer, full clear each frame. The production default.
-- **forge** — hybrid retained compositor with damage tracking. Opt-in per app via `"renderer": "forge"`; toggle it here for testing.
+- **flash** — lightweight direct renderer, full clear each frame. The default renderer.
+- **forge** — hybrid retained compositor with damage tracking. Production-grade and selectable per app via `"renderer": "forge"`; toggle it here to test before choosing.
 
 Production picks the renderer at compile time via the `"renderer"` [config key](../getting-started/configuration.md) (dead code eliminates the other one). Only the dev runtime compiles both, which is what makes the live switch possible.
 

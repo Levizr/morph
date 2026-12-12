@@ -5,13 +5,13 @@
 > **Note:** This is a future plan, not a commitment. The syntax and API shown here are proposals — they can be completely different when actually implemented.
 
 The `forge` renderer (retained FBO + damage tracking) is shipped and
-opt-in per app. This page documents the phases that turned it into a
+selectable per app. This page documents the phases that turned it into a
 production renderer: **content-keyed tile pool**, **per-node retained
 layers**, and **scroll-shift tile reuse**, plus the closing verification
 (benchmarks, examples, DevTools overlay). Full design:
 `help/renderer-flash-forge.md` and `help/hybrid-renderer.md`.
 
-> **Current status:** damage tracking + retained FBO work and are toggleable in dev (DevTools → Rendering). Scroll-shift reuses retained pixels via intra-FBO blit; retained layers auto-promote from transitions/color anims under an 8-layer / 4 MB budget. Idle frames skip present entirely. **`flash` remains the default renderer; `forge` is opt-in per app via `renderer: "forge"`.**
+> **Current status:** damage tracking + retained FBO work and are toggleable in dev (DevTools → Rendering). Scroll-shift reuses retained pixels via intra-FBO blit; retained layers auto-promote from transitions/color anims under an 8-layer / 4 MB budget. Idle frames skip present entirely. **`flash` remains the default renderer; `forge` is production-grade and selectable per app via `renderer: "forge"`.**
 
 ## The goal
 

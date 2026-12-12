@@ -1,6 +1,6 @@
 # Forge
 
-`forge` is Morph's hybrid retained compositor — a renderer that keeps pixels on the GPU between frames and repaints only what changed. It is **production opt-in**: per-window retained FBO + damage tracking, scroll-shift tile reuse, and retained layers for animated leaves are implemented; select it per app with `"renderer": "forge"`.
+`forge` is Morph's hybrid retained compositor — a renderer that keeps pixels on the GPU between frames and repaints only what changed. It is **production-grade**: per-window retained FBO + damage tracking, scroll-shift tile reuse, and retained layers for animated leaves are implemented. Select it per app with `"renderer": "forge"` (flash remains the default).
 
 ## How It Works
 
@@ -48,4 +48,4 @@ Retention isn't free: one window's worth of pixels must persist to repaint parti
 Nothing structural remains: benchmarks, examples, and the DevTools overlay
 are landed (see [Forge Renderer roadmap](../future/rendering/forge-tile-pool.md)).
 `flash` stays the default; pick `forge` per app when the UI is large and
-mostly stable.
+mostly stable, or when you want retained-rendering behavior in production.

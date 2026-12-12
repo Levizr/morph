@@ -62,7 +62,7 @@ All project settings live in `morph.config.json` at the project root.
 | `entry` | string | `"src/App.mx"` | Root `.mx` / `.tsx` / `.ts` file to compile. |
 | `output` | string | `".morph/bin/release"` | Directory for the compiled binary. The legacy default `".morph/output"` maps to `.morph/bin/release`. |
 | `window` | object | (see below) | Native window settings. |
-| `renderer` | string | `"flash"` | Renderer backend: `"flash"` (default, lightweight) or `"forge"` (retained surfaces, opt-in). |
+| `renderer` | string | `"flash"` | Renderer backend: `"flash"` (default, lightweight) or `"forge"` (production-grade retained compositor, selectable per app). |
 | `types` | string | `"infer"` | Type mode for translated logic, same as `morph --types`: `"infer"` (default, analyze code) or `"strict"` (respect annotations). CLI `--types` overrides it. |
 | `env` | object | `{}` | Build-time constants exposed as `import.meta.env.KEY`. Values must be strings; unknown keys evaluate to `undefined`. |
 | `runtime` | object | (see below) | Runtime type and version to download/use. |

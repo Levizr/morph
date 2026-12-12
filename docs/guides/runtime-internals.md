@@ -19,7 +19,7 @@ runtime/cpp/
 ├── renderers/              # Paint backends
 │   ├── renderer.h          # RenderMode {Flash, Forge}, activeRenderMode()
 │   ├── flash/flash.h       # Full clear + replay (default, ~22 MB @1080p)
-│   └── forge/              # Retained FBO + DamageSet (opt-in)
+│   └── forge/              # Retained FBO + DamageSet (selectable per app)
 ├── style/                  # CSS → GPU pipeline
 │   ├── style.h             # MorphStyle + feature-gated mixins
 │   └── features/           # flex, position, scroll, border, cursor, zindex,

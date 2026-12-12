@@ -1575,7 +1575,7 @@
           "morph repaint highlight",
           "morph flash forge switch"
         ],
-        "lastUpdated": "2026-10-06",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-22",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1659,7 +1659,7 @@
           "pick morph renderer",
           "morph flash vs forge"
         ],
-        "lastUpdated": "2026-10-06",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-22",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1691,15 +1691,16 @@
         "file": "rendering/forge",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How the forge renderer in Morph works: a hybrid retained compositor with damage tracking and a persistent FBO surface that repaints only what changed.",
+        "description": "How Morph Forge works: a production-grade retained compositor with per-window retained FBO, damage-limited raster, scroll-shift reuse, and DevTools toggles; selectable per app while flash remains the default.",
         "keywords": [
           "morph forge renderer",
           "morph damage tracking",
           "morph retained fbo",
           "morph compositor",
-          "morph forge opt-in"
+          "morph forge renderer",
+          "morph forge production"
         ],
-        "lastUpdated": "2026-10-06",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-22",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -2960,7 +2961,7 @@
           "morph current work",
           "morph roadmap now"
         ],
-        "lastUpdated": "2026-10-25",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-08-18",
         "priority": 0.7,
         "changefreq": "weekly"
@@ -4420,7 +4421,7 @@
           "morph valgrind",
           "morph sanitizers"
         ],
-        "lastUpdated": "2026-10-06",
+        "lastUpdated": "2026-12-12",
         "publishedAt": "2026-09-05",
         "priority": 0.7,
         "changefreq": "monthly"
