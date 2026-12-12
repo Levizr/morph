@@ -129,6 +129,25 @@ void process_tasks() {
     }
 }
 
+// ── Teardown (dev hot reload) ──
+
+void reset_tasks() {
+    std::vector<std::coroutine_handle<>> pending;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        pending.swap(s_pending);
+    }
+    for (auto h : pending) {
+        if (h) {
+            h.destroy();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_timer_mutex);
+        s_timers.clear();
+    }
+}
+
 // ── Timer API ──
 
 int set_timeout(std::function<void()> fn, int ms) {

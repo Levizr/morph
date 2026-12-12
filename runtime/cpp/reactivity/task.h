@@ -16,6 +16,10 @@ namespace morph {
 struct Task;
 void process_tasks();
 void schedule_coroutine(Task t) noexcept;
+// Drop every queued timer and destroy coroutines suspended on next_frame().
+// Only the dev runtime calls this when unloading a logic library: production
+// binaries keep one library for their lifetime, so their timers must survive.
+void reset_tasks();
 
 // True when a coroutine is waiting for the next frame.
 bool has_pending_tasks();

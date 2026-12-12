@@ -4817,6 +4817,16 @@ fn rename_symbols(src: &str, renames: &HashMap<String, String>, frame: &Instance
             let preceded_by_dot = i > 0 && bytes[i - 1] == b'.';
             if !preceded_by_dot {
                 if let Some(repl) = renames.get(word) {
+                    // `console.log(x)\nwin.title = …` relies on automatic
+                    // semicolon insertion, but `win` maps to a
+                    // parenthesized window expression. Without the guard
+                    // the substituted line starts with `(` and continues
+                    // the previous call instead of starting a statement.
+                    if (repl.starts_with('(') || repl.starts_with('['))
+                        && at_statement_line_start(&out)
+                    {
+                        out.push(';');
+                    }
                     out.push_str(repl);
                     i = j;
                     continue;
@@ -4830,6 +4840,36 @@ fn rename_symbols(src: &str, renames: &HashMap<String, String>, frame: &Instance
         i += c.len_utf8();
     }
     out
+}
+
+/// True when the cursor is at the start of a new line whose previous
+/// non-whitespace token can end a statement. Replacing an identifier there
+/// with a parenthesized expression would otherwise change ASI semantics:
+/// the line would continue the previous expression instead of starting a
+/// statement.
+fn at_statement_line_start(out: &str) -> bool {
+    // Only whitespace may sit between the last token and the cursor, and a
+    // newline must be part of it.
+    let mut saw_newline = false;
+    for ch in out.chars().rev() {
+        if ch == '\n' {
+            saw_newline = true;
+            break;
+        }
+        if !ch.is_whitespace() {
+            break;
+        }
+    }
+    if !saw_newline {
+        return false;
+    }
+    let Some(last) = out.trim_end().chars().last() else {
+        return true;
+    };
+    matches!(last, ';' | '{' | '}' | ')' | ']')
+        || last.is_alphanumeric()
+        || last == '_'
+        || last == '$'
 }
 
 /// Normalize a JSX event handler to the codegen contract: one `e` parameter
@@ -9133,6 +9173,23 @@ mod tests {
             rewrite_event_emits(with_event, &events),
             "const re = /é/;\nmorphEmit(\"evt_bus\", \"x\");"
         );
+    }
+
+    #[test]
+    fn window_rename_preserves_asi_statement_boundaries() {
+        let frame = InstanceFrame::root(PathBuf::new());
+        let renames =
+            HashMap::from([("win".to_string(), "(__morph_current_window())".to_string())]);
+        // Newline after a completed call: the original identifier starts a
+        // statement via ASI, and the parenthesized replacement must keep it
+        // separate instead of continuing the previous call.
+        let out = rename_symbols("console.log(\"bye\")\n  win.title = \"x\"", &renames, &frame);
+        assert!(out.contains(")\n  ;(__morph_current_window()).title"), "{out}");
+        // Same-line use and continuation inside a call stay untouched.
+        let inline = rename_symbols("const t = win.title", &renames, &frame);
+        assert_eq!(inline, "const t = (__morph_current_window()).title");
+        let in_call = rename_symbols("foo(\n  win.title\n)", &renames, &frame);
+        assert_eq!(in_call, "foo(\n  (__morph_current_window()).title\n)");
     }
 
     #[test]

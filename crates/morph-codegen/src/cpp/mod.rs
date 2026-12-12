@@ -1246,11 +1246,12 @@ const WINDOW_PLACEHOLDERS: &[&str] = &[
 
 /// Dev-mode placeholder resolution for the hot-reload logic TU.
 ///
-/// The dev runtime hosts a single window outside `WindowManager` and has
-/// no route manifest, so every window operation lowers to a harmless
-/// literal: creation/navigation resolve to an invalid WID or `false`,
-/// reads to empty values, writes to a no-op. The dev TU then compiles
-/// unchanged without the build TU's route table or window registry.
+/// The dev runtime hosts one entry window, registered under WID 0, and has
+/// no route manifest. `useWindow()` and title/closed reads/writes lower to
+/// the shared `WindowManager` so they behave like build mode for that
+/// window. Route-dependent operations stay harmless: creation/navigation
+/// resolve to an invalid WID or `false`. The dev TU then compiles unchanged
+/// without the build TU's route table.
 pub fn resolve_window_placeholders_dev(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut i = 0;
@@ -1266,21 +1267,48 @@ pub fn resolve_window_placeholders_dev(src: &str) -> String {
         };
         out.push_str(&rest[..pos]);
         let arg_start = i + pos + marker.len();
-        let Some((_, end)) = split_call_args(src, arg_start) else {
+        let Some((args, end)) = split_call_args(src, arg_start) else {
             // Malformed generated call: leave it intact so the compiler
             // reports the real location instead of a resolver guess.
             out.push_str(&rest[pos..]);
             break;
         };
-        out.push_str(match marker {
-            "__morph_new_window("
-            | "__morph_route_wid("
-            | "__morph_use_window("
-            | "__morph_current_window(" => "-1",
-            "__morph_win_navigate(" | "__morph_win_closed(" => "false",
-            "__morph_win_title(" => "std::string{}",
-            _ => "((void)0)",
-        });
+        let replacement = match marker {
+            // No route manifest in dev: `new Window` and route lookups
+            // resolve to an invalid WID and are safe no-ops.
+            "__morph_new_window(" | "__morph_route_wid(" => "-1".to_string(),
+            // Every handle in a single-window dev session names the entry
+            // window. Aliases/routes are ignored rather than rejected so the
+            // generated TU still compiles.
+            "__morph_use_window(" | "__morph_current_window(" => "0".to_string(),
+            "__morph_win_navigate(" => "false".to_string(),
+            "__morph_win_closed(" => {
+                format!("WindowManager::get().closed({})", args.first().map_or("", String::as_str))
+            }
+            "__morph_win_title(" => {
+                format!("WindowManager::get().title({})", args.first().map_or("", String::as_str))
+            }
+            "__morph_win_set_title(" => {
+                let wid = args.first().map_or("", String::as_str);
+                let title = args.get(1).map_or("\"\"", String::as_str);
+                format!("WindowManager::get().setTitle({wid}, {title})")
+            }
+            "__morph_open_browser(" => format!(
+                "WindowManager::get().openUrl({})",
+                args.first().map_or("\"\"", String::as_str)
+            ),
+            _ => "((void)0)".to_string(),
+        };
+        // Nested placeholders are legal: `new Window(...).title = "x"`
+        // lowers to a setter wrapping a creation call. Resolve the
+        // replacement's own arguments before splicing it in (matches the
+        // build resolver).
+        let replacement = if WINDOW_PLACEHOLDERS.iter().any(|marker| replacement.contains(marker)) {
+            resolve_window_placeholders_dev(&replacement)
+        } else {
+            replacement
+        };
+        out.push_str(&replacement);
         i = end;
     }
     out
@@ -4395,6 +4423,36 @@ mod tests {
                 "WindowManager::get().setTitle(WindowManager::get().widForAlias(\"main\"), \"hi\")"
             ),
             "{alias}"
+        );
+    }
+
+    #[test]
+    fn dev_window_placeholders_use_the_entry_window_registry() {
+        // Every handle names the single dev window; reads/writes and close
+        // handlers share `WindowManager` with build mode.
+        assert_eq!(resolve_window_placeholders_dev("__morph_use_window(\"main\")"), "0");
+        assert_eq!(
+            resolve_window_placeholders_dev("__morph_win_title(__morph_use_window(\"main\"))"),
+            "WindowManager::get().title(0)"
+        );
+        assert_eq!(
+            resolve_window_placeholders_dev(
+                "__morph_win_set_title(__morph_use_window(\"main\"), \"hi\")"
+            ),
+            "WindowManager::get().setTitle(0, \"hi\")"
+        );
+        assert_eq!(
+            resolve_window_placeholders_dev("__morph_win_closed(__morph_use_window(\"main\"))"),
+            "WindowManager::get().closed(0)"
+        );
+        // Route-dependent operations stay safe no-ops: dev has no manifest.
+        assert_eq!(
+            resolve_window_placeholders_dev("__morph_new_window(\"/settings\", JsObject{})"),
+            "-1"
+        );
+        assert_eq!(
+            resolve_window_placeholders_dev("__morph_win_navigate(0, \"/settings\")"),
+            "false"
         );
     }
 

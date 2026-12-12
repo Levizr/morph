@@ -29,6 +29,7 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
     }
 
     let config = morph_config::MorphConfig::from_file(&config_path)?;
+    crate::lint_config::validate(&config.lint)?;
     let entry_file = entry.unwrap_or_else(|| config.entry.clone());
 
     crate::logger::log_banner(&format!("Morph Dev — {}", config.name));
@@ -112,6 +113,7 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
             ldflags: config.native.ldflags.clone(),
         },
         logic: morph_build::logic::LogicSession::default(),
+        lint: config.lint.clone(),
         auto_build_logic: devtools_auto_build(&layout),
         logic_stale: false,
         runtime_hash,
@@ -123,6 +125,18 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
         "Logic builds",
         if cmd.auto_build_logic { "auto (saved)" } else { "manual" },
     );
+
+    // Same gate as `morph build`: dev must not compile source that build
+    // would reject. Reporting here beats a cryptic g++ error from a broken
+    // generated TU.
+    let lint_errors = crate::lint_gate::project_errors(&cmd.graph, &cmd.cwd, &cmd.lint)?;
+    if !lint_errors.is_empty() {
+        crate::lint_gate::report(&lint_errors);
+        anyhow::bail!(
+            "dev blocked by {} lint error(s) — run `morph check` for details",
+            lint_errors.len()
+        );
+    }
 
     crate::logger::log_step("Launching dev runtime");
     let (mut child, mut client) = launch_and_connect(&binary, &cwd)?;
@@ -319,6 +333,8 @@ struct Session {
     compiler: morph_build::Compiler,
     native: morph_build::NativeFlags,
     logic: morph_build::logic::LogicSession,
+    /// Project lint policy, applied by the shared build/dev gate.
+    lint: morph_config::LintConfig,
     /// Experimental: when false, reloads reuse the last logic library.
     auto_build_logic: bool,
     /// Logic inputs changed since the loaded library was compiled.
@@ -489,6 +505,25 @@ fn reload(
         }
         let _ = client.send_log("info", &format!("File changed: {rel}"));
         crate::logger::log_step(&format!("Change detected — recompiling {rel}"));
+    }
+    // Re-run the build lint gate on every reload. Invalid source keeps the
+    // last good tree alive instead of reaching the C++ compiler.
+    let lint_errors = match crate::lint_gate::project_errors(&cmd.graph, &cmd.cwd, &cmd.lint) {
+        Ok(errors) => errors,
+        Err(error) => {
+            let message = format!("{error:#}");
+            crate::logger::log_error(&message);
+            let _ = client.send_error(&message);
+            return;
+        }
+    };
+    if !lint_errors.is_empty() {
+        crate::lint_gate::report(&lint_errors);
+        let _ = client.send_error(&format!(
+            "{} lint error(s) — fix the source shown in the terminal",
+            lint_errors.len()
+        ));
+        return;
     }
     match build_windows(cmd) {
         Ok(windows) => match push_windows(cmd, client, &windows, allow_logic_compile) {

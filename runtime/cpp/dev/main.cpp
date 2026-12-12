@@ -26,8 +26,11 @@
 #include "../renderers/forge/forge.h"
 #include "../core/node.h"
 #include "../core/renderer.h"
+#include "../core/wake.h"
 #include "../render/gl_renderer.h"
 #include "../reactivity/signal.h"
+#include "../reactivity/task.h"
+#include "../reactivity/microtask.h"
 
 #include "dev_socket.h"
 #include "ir_deserializer.h"
@@ -80,6 +83,14 @@ static void close_logic() {
     if (g_logic_handle) {
         void (*cleanup)() = (void (*)())librarySym(g_logic_handle, "morph_logic_cleanup");
         if (cleanup) cleanup();
+        // Callbacks registered by the outgoing library point into code that
+        // is about to be unmapped. Drop them while the library is still
+        // loaded. (Production keeps one library for life, so it never needs
+        // this.)
+        morph::reset_tasks();
+        morph::clear_animation_frames();
+        morph::clear_microtasks();
+        WindowManager::get().clearCloseHandlers(0);
 #ifdef _WIN32
         FreeLibrary((HMODULE)g_logic_handle);
 #else
@@ -131,6 +142,9 @@ static void open_logic(const std::string& path, NodeRegistry& registry, SignalSt
         return;
     }
     init(registry, store);
+    // Module init is a task boundary: drain microtasks queued by top-level
+    // code before the first event-loop turn.
+    morph::run_microtasks();
     g_logic_handle = handle;
     devLogAdd(LOG_OK, "logic library loaded & initialized (registry has " +
               std::to_string(registry.size()) + " nodes)");
@@ -150,11 +164,12 @@ static void reinit_logic(NodeRegistry& registry, SignalStore& store) {
         (void (*)(NodeRegistry&, SignalStore&))librarySym(g_logic_handle, "morph_logic_rewire");
     if (rewire) {
         rewire(registry, store);
-        return;
+    } else {
+        void (*init)(NodeRegistry&, SignalStore&) =
+            (void (*)(NodeRegistry&, SignalStore&))librarySym(g_logic_handle, "morph_logic_init");
+        if (init) init(registry, store);
     }
-    void (*init)(NodeRegistry&, SignalStore&) =
-        (void (*)(NodeRegistry&, SignalStore&))librarySym(g_logic_handle, "morph_logic_init");
-    if (init) init(registry, store);
+    morph::run_microtasks();
 }
 
 static bool reload_logic(const std::string& path, NodeRegistry& registry, SignalStore& store) {
@@ -686,13 +701,6 @@ int main() {
 #endif
         }
     }
-    if (fileExists(logicSoPath.c_str())) {
-        open_logic(logicSoPath, registry, signalStore);
-    } else {
-        fprintf(stderr, "[morph] no logic library found at %s (interactivity disabled)\n",
-                logicSoPath.c_str());
-    }
-
     // ── Init GLFW and create window ────────────────────────
     glfwSetErrorCallback([](int code, const char* msg) {
         fprintf(stderr, "[morph] GLFW error %d: %s\n", code, msg);
@@ -710,6 +718,10 @@ int main() {
         return 1;
     }
 
+    // Worker threads (fetch replies, signals, timers) wake the event loop so
+    // dev mode does not have to poll for async work.
+    morph::set_wake_hook(&glfwPostEmptyEvent);
+
     {
     MorphWindow window(config.title, config.width, config.height, config.visible);
     if (!window.handle()) {
@@ -724,6 +736,22 @@ int main() {
     // the dev runtime has no generated main to rebind, so make the window's
     // context current before the first commit or every shader compile fails.
     glfwMakeContextCurrent(window.handle());
+
+    // The dev runtime hosts exactly one window. Register it under WID 0 so
+    // generated logic resolves `useWindow()` / title / closed / on('close')
+    // through the same `WindowManager` as build mode. The registry holds a
+    // non-owning alias: the stack object below owns the lifetime.
+    WindowManager::get().registerWindow(
+        0, std::shared_ptr<MorphWindow>(&window, [](MorphWindow*) {}));
+
+    // Logic loads after the window is registered so component bodies that
+    // read window state see the same values they would in a build.
+    if (fileExists(logicSoPath.c_str())) {
+        open_logic(logicSoPath, registry, signalStore);
+    } else {
+        fprintf(stderr, "[morph] no logic library found at %s (interactivity disabled)\n",
+                logicSoPath.c_str());
+    }
 
     // ── DevTools ─────────────────────────────────────────────
     DevTools devtools;
@@ -760,7 +788,7 @@ int main() {
     // ── Main loop ───────────────────────────────────────────
     auto lastFrameTime = std::chrono::steady_clock::now();
 
-    while (g_running && !window.shouldClose()) {
+    while (g_running && !window.shouldClose() && !WindowManager::get().closed(0)) {
         // Process all pending GLFW events (non-blocking)
         glfwPollEvents();
 
@@ -887,13 +915,18 @@ int main() {
 
             // Frame callbacks run before the frame commits, like requestAnimationFrame.
             morph::run_animation_frames();
-
-            // Run pending reactive effects
-            morph::run_pending_effects();
-
-            // Update main-thread animation state (time only; compositor interpolates)
-            if (rootNode) rootNode->update(dt);
         }
+
+        // Timer/async work runs on every turn, matching the production loop:
+        // a timer that fires while the app is hidden still updates state.
+        morph::process_tasks();
+
+        // Run pending reactive effects, then the microtask checkpoint.
+        morph::run_pending_effects();
+        morph::run_microtasks();
+
+        // Update main-thread animation state (time only; compositor interpolates)
+        if (appFrame && rootNode) rootNode->update(dt);
 
         // Commit frame — layout + paint + flatten + atomic swap
         if (appRunnable) {
@@ -938,11 +971,19 @@ int main() {
             }
         } else {
             // Hidden window — keep waking for the floating panel so its
-            // input, hover, and repaints never wait for an app event.
-            if (floatingPanel)
+            // input, hover, and repaints never wait for an app event, and
+            // keep timers/async work alive like the production loop.
+            if (floatingPanel) {
                 glfwWaitEventsTimeout(0.008);
-            else
+            } else if (morph::has_pending_tasks() || morph::has_pending_effects() ||
+                       morph::has_pending_microtasks() ||
+                       morph::next_timer_delay() >= 0.0) {
+                double wait = morph::next_timer_delay();
+                if (wait < 0.0 || wait > 0.05) wait = 0.05;
+                glfwWaitEventsTimeout(std::max(wait, 0.001));
+            } else {
                 glfwWaitEvents();
+            }
         }
 
         // Paint the undocked panel into its own window, throttled to ~60fps
@@ -964,13 +1005,17 @@ int main() {
     saveDevtoolsConfig(devtools, window.width(), window.height());
     destroyPanelWindow(window);
     window.stopCompositor();
+    // Drop the non-owning registry entry before the stack window is
+    // destroyed. `~WindowManager` (static teardown) then only sees empty
+    // state and owns the final glfwTerminate, exactly like build mode.
+    WindowManager::get().registerWindow(0, nullptr);
 
     // ~MorphWindow cleans up rootNode — don't double-delete
     // window destroyed here (before glfwTerminate)
     } // ~MorphWindow, ~DevTools
 
+    morph::set_wake_hook(nullptr);
     close_logic();
-    glfwTerminate();
     return 0;
 }
 

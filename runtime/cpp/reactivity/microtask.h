@@ -48,6 +48,18 @@ inline bool has_pending_microtasks()
     return !microtask_detail::queue().empty();
 }
 
+// Drop queued microtasks without running them. Dev hot reload uses this
+// before unloading a logic library so callbacks into the old code cannot
+// survive the swap; production never clears the queue.
+inline void clear_microtasks()
+{
+    std::vector<std::function<void()>> dropped;
+    {
+        std::lock_guard<std::mutex> lock(microtask_detail::queue_mutex());
+        dropped.swap(microtask_detail::queue());
+    }
+}
+
 // Drains until the queue is empty. A microtask that queues another
 // microtask runs it in the same checkpoint, matching the JavaScript
 // microtask checkpoint.

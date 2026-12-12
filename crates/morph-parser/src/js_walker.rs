@@ -1819,6 +1819,14 @@ impl<'src> MxWalker<'src> {
             if prop_name != "on" || obj_name.is_empty() {
                 continue;
             }
+            // `win.on('close', handler)` subscribes to a window lifecycle
+            // event: the first argument is the event-name string, and the
+            // morpher lowers the call to `WindowManager::onClose`. Morph
+            // event channels always take a single inline handler argument
+            // (`toastEvent.on((payload) => …)`).
+            if Self::is_window_close_sub(call) {
+                continue;
+            }
             let handler = call
                 .arguments
                 .first()
@@ -2019,7 +2027,10 @@ impl<'src> MxWalker<'src> {
                     return false;
                 };
                 if s.property.name.as_str() == "on" {
-                    return true;
+                    // `win.on('close', handler)` is a window lifecycle
+                    // subscription lowered by the morpher; only the
+                    // single-argument channel form is declarative setup.
+                    return !Self::is_window_close_sub(call);
                 }
                 // Only literal console.log calls are startup logs. A
                 // non-literal argument (`console.log(win)`) must stay in
@@ -2035,6 +2046,16 @@ impl<'src> MxWalker<'src> {
             }
             _ => false,
         }
+    }
+
+    /// `win.on('close', handler)` takes an event-name string plus a
+    /// handler; channel subscriptions take a single inline handler.
+    fn is_window_close_sub(call: &CallExpression<'_>) -> bool {
+        call.arguments.len() > 1
+            && matches!(
+                call.arguments.first().and_then(|a| a.as_expression()),
+                Some(Expression::StringLiteral(_))
+            )
     }
 
     /// True when a declarator is owned by the declarative collectors:
@@ -4044,6 +4065,27 @@ export default function App() {
         assert_eq!(c.event_subs.len(), 1);
         assert_eq!(c.event_subs[0].event, "toastEvent");
         assert!(c.event_subs[0].handler.contains("payload"));
+    }
+
+    #[test]
+    fn window_close_sub_is_not_a_morph_event() {
+        let src = r#"
+export default function App() {
+  const win = useWindow()
+  win.on('close', () => { win.title = "closed" })
+  return (<div/>)
+}
+"#;
+        let s = parse_mx_str(src, "test.mx").unwrap();
+        let c = &s.components[0];
+        assert!(c.event_subs.is_empty());
+        // It must still reach logic lowering instead of being dropped as
+        // declarative setup.
+        assert!(
+            c.body_stmts.iter().any(|stmt| stmt.contains("win.on('close'")),
+            "{:?}",
+            c.body_stmts
+        );
     }
 
     #[test]

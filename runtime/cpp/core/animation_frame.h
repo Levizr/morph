@@ -16,6 +16,9 @@ namespace morph
 int request_animation_frame_impl(std::function<void(double)> callback);
 void cancel_animation_frame(int handle);
 void run_animation_frames();
+// Drop every queued frame callback. Dev hot reload calls this before
+// unloading a logic library; production keeps its callbacks for life.
+void clear_animation_frames();
 
 // True when a frame callback is queued (possibly by a worker thread).
 bool has_pending_animation_frames();

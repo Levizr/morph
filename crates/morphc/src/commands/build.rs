@@ -107,58 +107,14 @@ pub(crate) fn run(
     // ── Lint gate: unresolved identifiers are hard errors ──
     // `morph check` reports them; `morph build` refuses to compile them.
     // Every module in the graph is checked (imports count as declared).
+    // `morph dev` runs the same gate via `crate::lint_gate`.
     {
-        let mut lint_errors = 0;
-        let report = |err: &morph_parser::LintError, mod_path: &Path| {
-            crate::logger::log_error(&format!(
-                "{}: {}: {} ({}:{})",
-                err.code,
-                err.message,
-                mod_path.display(),
-                err.line,
-                err.col
-            ));
-            if let Some(hint) = &err.suggestion {
-                crate::logger::log_dim(&format!("  hint: {hint}"));
-            }
-            if err.code.starts_with("mx-") && !err.message.contains("Learn more:") {
-                println!("  {}  {}", "Learn more:".dimmed(), morph_parser::docs_url(&err.code));
-            }
-        };
-        for mod_path in graph.all_paths() {
-            let content = match std::fs::read_to_string(mod_path) {
-                Ok(content) => content,
-                Err(e) => anyhow::bail!("reading {}: {e}", mod_path.display()),
-            };
-            let mut errors = morph_parser::linter::check_with_imports_and_enums(
-                &content,
-                &mod_path.display().to_string(),
-                &morph_parser::linter::imported_rest_signatures(&graph, mod_path),
-                &morph_parser::linter::imported_enum_exports(&graph, mod_path),
-                &morph_parser::linter::imported_class_exports(&graph, mod_path),
-            );
-            crate::lint_config::apply(&mut errors, &config.lint);
-            for err in errors {
-                if err.severity == "error" {
-                    lint_errors += 1;
-                    report(&err, mod_path);
-                }
-            }
-            // Imported stylesheets must resolve too — a missing file ships
-            // the app unstyled, so it blocks here exactly like in check.
-            let mut css_errors =
-                morph_parser::css_lint::check_css_imports(mod_path, &content, &cwd);
-            crate::lint_config::apply(&mut css_errors, &config.lint);
-            for err in css_errors {
-                if err.severity == "error" {
-                    lint_errors += 1;
-                    report(&err, mod_path);
-                }
-            }
-        }
-        if lint_errors > 0 {
+        let lint_errors = crate::lint_gate::project_errors(&graph, &cwd, &config.lint)?;
+        crate::lint_gate::report(&lint_errors);
+        if !lint_errors.is_empty() {
             anyhow::bail!(
-                "build blocked by {lint_errors} lint error(s) — run `morph check` for details"
+                "build blocked by {} lint error(s) — run `morph check` for details",
+                lint_errors.len()
             );
         }
     }

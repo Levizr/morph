@@ -13801,6 +13801,22 @@ mod tests {
     }
 
     #[test]
+    fn window_close_handler_keeps_statement_boundaries() {
+        let out = translate_stmts(
+            "(__morph_current_window()).on('close', () => {\n\
+             console.log(\"bye\");\n\
+             (__morph_current_window()).title = \"closing\";\n\
+             })",
+        );
+        assert!(out.contains("WindowManager::get().onClose("), "{out}");
+        assert!(out.contains("std::println(\"bye\");"), "{out}");
+        assert!(
+            out.contains("__morph_win_set_title(__morph_current_window(), \"closing\")"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn late_window_handles_keep_js_values_and_narrow_at_use_sites() {
         let out = translate_analyzed(
             "let win;\n\

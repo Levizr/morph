@@ -70,6 +70,11 @@ void cancel_animation_frame(int handle)
     }
 }
 
+void clear_animation_frames()
+{
+    s_requests.clear();
+}
+
 void run_animation_frames()
 {
     // Snapshot the requests scheduled before this frame. A callback that

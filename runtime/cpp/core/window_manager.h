@@ -342,6 +342,14 @@ public:
             m_closeHandlers[wid].push_back(std::move(fn));
     }
 
+    // Drop a window's close handlers without firing them. Dev calls this
+    // before unloading a hot-reloaded logic library: the callbacks point
+    // into the outgoing .so. Production keeps one library for life.
+    void clearCloseHandlers(WID wid)
+    {
+        m_closeHandlers.erase(wid);
+    }
+
     // Drop a window's mount, running its teardown (effect destruction)
     // first so no owned effect outlives its signals. Safe on empty.
     // Runs before tree deletion in every close path (explicit close,
