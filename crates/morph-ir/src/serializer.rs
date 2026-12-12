@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use crate::gradient::{GradientAxis, GradientPosition, IRGradient};
+use crate::gradient::{
+    CenterCoord, GradientAxis, GradientKind, GradientPosition, IRGradient, RadialShape, RadialSize,
+};
 use crate::style::Length;
 use crate::transforms::{LengthComp, LengthUnit, TransformOp};
 use crate::{IRAnimation, IRKeyframe, IRNode, IRStyle, IRWindow};
@@ -213,6 +215,7 @@ impl IRSerializer {
         out.insert("align_self".to_string(), Value::String(s.align_self.clone()));
         out.insert("flex_wrap".to_string(), Value::String(s.flex_wrap.clone()));
         out.insert("cursor".to_string(), Value::String(s.cursor.clone()));
+        out.insert("scroll_behavior_smooth".to_string(), Value::from(s.scroll_behavior_smooth));
         out.insert("list_style_type".to_string(), Value::String(s.list_style_type.clone()));
         out.insert("list_style_position".to_string(), Value::String(s.list_style_position.clone()));
         out.insert("scrollbar_width".to_string(), num(s.scrollbar_width));
@@ -398,6 +401,14 @@ impl IRSerializer {
     /// Serialize a background gradient for the dev socket.
     fn gradient(g: &IRGradient) -> Value {
         let mut out = Map::new();
+        out.insert(
+            "kind".to_string(),
+            num(match g.kind {
+                GradientKind::Linear => 0.0,
+                GradientKind::Radial => 1.0,
+                GradientKind::Conic => 2.0,
+            }),
+        );
         out.insert("repeating".to_string(), Value::from(g.repeating));
         match g.axis {
             GradientAxis::Bottom => {
@@ -411,6 +422,52 @@ impl IRSerializer {
                 out.insert("corner".to_string(), Value::Array(vec![num(x), num(y)]));
             }
         }
+        // Center and radial geometry are only meaningful for radial/conic,
+        // but always emitted so the dev runtime mirrors the production
+        // codegen exactly (kind/center/shape/size/from).
+        let coord = |c: CenterCoord| match c {
+            CenterCoord::Center => {
+                Value::Array(vec![num(50.0), Value::String("percent".to_string())])
+            }
+            CenterCoord::Percent(p) => {
+                Value::Array(vec![num(p), Value::String("percent".to_string())])
+            }
+            CenterCoord::Px(v) => Value::Array(vec![num(v), Value::String("px".to_string())]),
+        };
+        out.insert("center".to_string(), Value::Array(vec![coord(g.center.0), coord(g.center.1)]));
+        out.insert(
+            "radial_shape".to_string(),
+            num(match g.radial_shape {
+                RadialShape::Circle => 0.0,
+                RadialShape::Ellipse => 1.0,
+            }),
+        );
+        let radial_pos = |p: GradientPosition| match p {
+            GradientPosition::Percent(v) => {
+                Value::Array(vec![num(v), Value::String("percent".to_string())])
+            }
+            GradientPosition::Px(v) => Value::Array(vec![num(v), Value::String("px".to_string())]),
+        };
+        match g.radial_size {
+            RadialSize::ClosestSide => {
+                out.insert("radial_size".to_string(), num(0.0));
+            }
+            RadialSize::ClosestCorner => {
+                out.insert("radial_size".to_string(), num(1.0));
+            }
+            RadialSize::FarthestSide => {
+                out.insert("radial_size".to_string(), num(2.0));
+            }
+            RadialSize::FarthestCorner => {
+                out.insert("radial_size".to_string(), num(3.0));
+            }
+            RadialSize::Explicit { x, y } => {
+                out.insert("radial_size".to_string(), num(4.0));
+                out.insert("radial_x".to_string(), radial_pos(x));
+                out.insert("radial_y".to_string(), y.map_or(Value::Null, radial_pos));
+            }
+        }
+        out.insert("conic_from".to_string(), num(g.conic_from));
         out.insert(
             "stops".to_string(),
             Value::Array(
@@ -715,6 +772,9 @@ fn fallback_declared(style: &IRStyle) -> HashSet<&'static str> {
     if style.top.is_some() {
         keep.insert("top");
     }
+    if style.scroll_behavior_smooth {
+        keep.insert("scroll_behavior_smooth");
+    }
     keep
 }
 
@@ -822,6 +882,60 @@ mod tests {
         window.nodes[0].style.opacity = f32::INFINITY;
         let value = IRSerializer::to_dict(&[window], None);
         assert_eq!(value["windows"][0]["nodes"][0]["style"]["opacity"], Value::Null);
+    }
+
+    #[test]
+    fn gradient_serialization_carries_kind_and_geometry() {
+        use crate::gradient::parse_gradient;
+        let mut window = sample_window();
+        window.nodes[0].style.bg_gradient =
+            parse_gradient("conic-gradient(from 45deg at 30% 70%, red, blue)");
+        let value = IRSerializer::to_dict(&[window.clone()], None);
+        let grad = &value["windows"][0]["nodes"][0]["style"]["bg_gradient"];
+        assert_eq!(grad["kind"], Value::from(2.0f32));
+        assert_eq!(grad["repeating"], Value::from(false));
+        assert_eq!(grad["conic_from"], Value::from(45.0f32));
+        assert_eq!(
+            grad["center"],
+            Value::Array(vec![
+                Value::Array(vec![Value::from(30.0f32), Value::String("percent".to_string())]),
+                Value::Array(vec![Value::from(70.0f32), Value::String("percent".to_string())]),
+            ])
+        );
+
+        window.nodes[0].style.bg_gradient =
+            parse_gradient("radial-gradient(ellipse 40% 30% at center, red, blue)");
+        let value = IRSerializer::to_dict(&[window], None);
+        let grad = &value["windows"][0]["nodes"][0]["style"]["bg_gradient"];
+        assert_eq!(grad["kind"], Value::from(1.0f32));
+        assert_eq!(grad["radial_shape"], Value::from(1.0f32));
+        assert_eq!(grad["radial_size"], Value::from(4.0f32));
+        assert_eq!(
+            grad["radial_x"],
+            Value::Array(vec![Value::from(40.0f32), Value::String("percent".to_string())])
+        );
+        assert_eq!(
+            grad["radial_y"],
+            Value::Array(vec![Value::from(30.0f32), Value::String("percent".to_string())])
+        );
+    }
+
+    #[test]
+    fn scroll_behavior_and_shadow_flags_serialize() {
+        let mut window = sample_window();
+        window.nodes[0].style.scroll_behavior_smooth = true;
+        window.nodes[0].style.box_shadows = Some(vec![]);
+        let value = IRSerializer::to_dict(&[window.clone()], None);
+        let style = &value["windows"][0]["nodes"][0]["style"];
+        assert_eq!(style["scroll_behavior_smooth"], Value::from(true));
+        assert_eq!(style["box_shadow_set"], Value::from(true));
+        assert_eq!(style["box_shadows"], Value::Array(vec![]));
+
+        window.nodes[0].style.box_shadows = None;
+        let value = IRSerializer::to_dict(&[window], None);
+        let style = &value["windows"][0]["nodes"][0]["style"];
+        assert_eq!(style["box_shadow_set"], Value::from(false));
+        assert_eq!(style["box_shadows"], Value::Null);
     }
 
     #[test]

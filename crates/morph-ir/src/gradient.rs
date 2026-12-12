@@ -268,6 +268,10 @@ fn parse_stop_position(tok: &str, mode: StopPositions) -> Option<GradientPositio
             if let Some(n) = t.strip_suffix('%') {
                 return n.trim().parse::<f32>().ok().map(GradientPosition::Percent);
             }
+            // A unitless zero is a valid angle in CSS gradients.
+            if t == "0" || t == "0.0" {
+                return Some(GradientPosition::Percent(0.0));
+            }
             // Angles resolve to percent-of-turn, matching every other
             // Percent payload downstream (offsets divide by 100).
             parse_angle_deg(&t.to_lowercase()).map(|d| GradientPosition::Percent(d * 100.0 / 360.0))
@@ -656,6 +660,12 @@ mod tests {
         let g = parse_gradient("conic-gradient(red 0deg, blue 180deg)").expect("parses");
         assert_eq!(g.stops[0].position, Some(GradientPosition::Percent(0.0)));
         assert_eq!(g.stops[1].position, Some(GradientPosition::Percent(50.0)));
+        // A unitless zero is a valid angular position (Chrome accepts it).
+        let g =
+            parse_gradient("repeating-conic-gradient(from 0deg, red 0 15deg, blue 15deg 30deg)")
+                .expect("parses");
+        assert_eq!(g.stops[0].position, Some(GradientPosition::Percent(0.0)));
+        assert_eq!(g.stops[1].position, Some(GradientPosition::Percent(15.0 * 100.0 / 360.0)));
         // px has no meaning on a dial.
         assert!(parse_gradient("conic-gradient(red 10px, blue)").is_none());
     }

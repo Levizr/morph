@@ -163,11 +163,48 @@ static void setGradientFromJson(BgGradient& dst, const JsonValue& val) {
         return;
     }
     BgGradient g;
+    if (!val["kind"].isNull()) {
+        g.kind = val["kind"].asInt();
+        if (g.kind < 0 || g.kind > 2) g.kind = 0;
+    }
     if (!val["repeating"].isNull()) {
         g.repeating = val["repeating"].asBool();
     }
     if (!val["angle"].isNull()) {
         g.angleDeg = val["angle"].asFloat();
+    }
+    // Radial/conic center: [value, "percent"|"px"]. Center defaults to 50%.
+    const JsonValue& center = val["center"];
+    if (center.type() == JsonType::Array && center.size() >= 2) {
+        auto readCenter = [](const JsonValue& c, float& v, bool& px) {
+            if (c.type() != JsonType::Array || c.size() < 2) return;
+            v = c[0].asFloat();
+            px = c[1].asString() == "px";
+        };
+        readCenter(center[0], g.centerX, g.centerXPx);
+        readCenter(center[1], g.centerY, g.centerYPx);
+    }
+    if (!val["radial_shape"].isNull()) {
+        g.radialShape = val["radial_shape"].asInt();
+    }
+    if (!val["radial_size"].isNull()) {
+        g.radialSize = val["radial_size"].asInt();
+        g.radialExplicit = g.radialSize == 4;
+        if (g.radialExplicit) {
+            auto readRadius = [](const JsonValue& r, float& v, bool& pct) {
+                if (r.type() != JsonType::Array || r.size() < 2) return;
+                v = r[0].asFloat();
+                pct = r[1].asString() == "percent";
+            };
+            readRadius(val["radial_x"], g.radialRX, g.radialRXPct);
+            // A single explicit radius is a circle: y mirrors x.
+            g.radialRY = g.radialRX;
+            g.radialRYPct = g.radialRXPct;
+            readRadius(val["radial_y"], g.radialRY, g.radialRYPct);
+        }
+    }
+    if (!val["conic_from"].isNull()) {
+        g.conicFrom = val["conic_from"].asFloat();
     }
     const JsonValue& corner = val["corner"];
     if (corner.type() == JsonType::Array && corner.size() >= 2) {
@@ -221,6 +258,25 @@ static KeyframeProperty keyframePropFor(const std::string& cssProp) {
 #endif
 #if defined(MORPH_FEATURE_GRADIENT) && defined(MORPH_FEATURE_BORDER)
     if (cssProp == "border-image") return KeyframeProperty::BorderGradient;
+#endif
+#ifdef MORPH_FEATURE_SHADOW
+    if (cssProp == "box-shadow") return KeyframeProperty::BoxShadow;
+#endif
+#ifdef MORPH_FEATURE_GRID
+    if (cssProp == "grid-template-columns") return KeyframeProperty::GridTemplateColumns;
+    if (cssProp == "grid-template-rows") return KeyframeProperty::GridTemplateRows;
+    if (cssProp == "grid-auto-columns") return KeyframeProperty::GridAutoColumns;
+    if (cssProp == "grid-auto-rows") return KeyframeProperty::GridAutoRows;
+    if (cssProp == "grid-auto-flow") return KeyframeProperty::GridAutoFlow;
+    if (cssProp == "grid-template-areas") return KeyframeProperty::GridTemplateAreas;
+    if (cssProp == "grid-area") return KeyframeProperty::GridArea;
+    if (cssProp == "grid-column") return KeyframeProperty::GridColumn;
+    if (cssProp == "grid-row") return KeyframeProperty::GridRow;
+    if (cssProp == "align-content") return KeyframeProperty::AlignContent;
+    if (cssProp == "justify-items") return KeyframeProperty::JustifyItems;
+    if (cssProp == "justify-self") return KeyframeProperty::JustifySelf;
+    if (cssProp == "row-gap") return KeyframeProperty::RowGap;
+    if (cssProp == "column-gap") return KeyframeProperty::ColumnGap;
 #endif
     return KeyframeProperty::None;
 }
@@ -466,6 +522,10 @@ static void applyStyle(MorphStyle& s, const JsonValue& styleVal) {
         s.position = CSS::parsePosition(styleVal["position"].asString());
     if (!styleVal["cursor"].isNull())
         s.cursor = CSS::parseCursor(styleVal["cursor"].asString());
+#ifdef MORPH_FEATURE_SCROLL
+    if (!styleVal["scroll_behavior_smooth"].isNull())
+        s.scrollBehaviorSmooth = styleVal["scroll_behavior_smooth"].asBool();
+#endif
 #ifdef MORPH_FEATURE_LIST_ITEM
     if (!styleVal["list_style_type"].isNull())
         s.listStyleType = CSS::parseListStyleType(styleVal["list_style_type"].asString());
@@ -653,16 +713,22 @@ static void applyStyle(MorphStyle& s, const JsonValue& styleVal) {
                     s.borderGradientSet = true;
                 }
 #endif
-#ifdef MORPH_FEATURE_SHADOW
-                if (styleVal.has("box_shadows") && !styleVal["box_shadows"].isNull())
-                {
-                    setShadowsFromJson(s, styleVal["box_shadows"]);
-                    s.boxShadowSet = true;
-                }
-#endif
             }
         }
     }
+
+    // Box shadows are element-level, independent of border-image. The
+    // `box_shadow_set` flag distinguishes an explicit `none` from an
+    // undeclared shadow so variants can clear an inherited base shadow.
+#ifdef MORPH_FEATURE_SHADOW
+    if (styleVal.has("box_shadow_set") && styleVal["box_shadow_set"].asBool())
+    {
+        s.boxShadowSet = true;
+        s.boxShadowCount = 0;
+        if (!styleVal["box_shadows"].isNull())
+            setShadowsFromJson(s, styleVal["box_shadows"]);
+    }
+#endif
 
     if (!styleVal["border_image_slice"].isNull())
         s.borderImageSlice = styleVal["border_image_slice"].asFloat();
