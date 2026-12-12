@@ -58,6 +58,10 @@ The `runtime/cpp/dev/` directory is the part of the runtime that production bina
 | Crash right after swap, referencing focus/capture | Use-after-free of `s_focusedNode` / `s_mouseCapture` across the swap | `core/node.h` statics; the dtor clearing logic |
 | Styles update but logic doesn't (or vice versa) | IR pushed but logic `.so` failed to compile, or the reverse | `logic.rs` compile output — read the actual `g++` error, it is usually honest |
 
+## The JS surface dev shares with build
+
+Dev does not have a reduced "dev-only" JavaScript runtime. The logic library is compiled from the same IR, by the same `morpher` translator, against the same runtime headers and the dev `morph/api.h`. Math, `Number`/`String`/`Array`/`Object` methods, `JSON`, `Date`, `RegExp`, `Map`/`Set`, `URL`, the global helpers (`isNaN`, `isFinite`, `atob`/`btoa`, `structuredClone`, `crypto.randomUUID`, `queueMicrotask`), timers, `requestAnimationFrame`, `morphStorage`, `morphDialog`, `morphClipboard`, and `fetch` all execute in dev exactly as they do in a build. `tests/runtime/check-dev-js-parity.sh` boots both modes with the same app and diffs their marker output; it skips without a display.
+
 ## Verify by
 
 ```bash
@@ -67,6 +71,7 @@ rm -f .morph/bin/release/<name>*
 <repo>/target/debug/morph build --no-upx
 <binary> --morph-self-test     # must report 0 failures
 ./tests/runtime/run-selftests.sh   # the full fixture sweep, from the repo root
+DISPLAY=:0 ./tests/runtime/check-dev-js-parity.sh   # dev/build JS parity
 ```
 
 Dev-mode changes deserve the same sweep: edit, save, watch the window update, then run the self-tests. Hot reload that only works when nobody checks is not hot reload — it is a demo.

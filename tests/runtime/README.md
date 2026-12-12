@@ -39,6 +39,7 @@ Put a new fixture in the group matching what broke. A one-off repro goes in
 ./tests/runtime/check-forge-math.sh  # forge DamageSet/TilePool/scroll-shift unit tests (g++-14, headless)
 ./tests/runtime/bench-forge.sh     # forge damage-model benchmarks + TU-exclusion nm checks
 ./tests/runtime/check-forge-pixels.sh  # headless EGL raster verification: real renderNode culling, scroll-shift, exclusion (skips green without EGL)
+./tests/runtime/check-dev-js-parity.sh  # dev vs build JS globals/Math/Date/clipboard/rAF parity (skips without DISPLAY)
 ```
 
 Run both from the repo root. `run-selftests.sh` greps for `0 failures`; any
