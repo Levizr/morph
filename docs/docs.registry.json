@@ -1520,15 +1520,20 @@
         "file": "devtools/index",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to open and use Morph's built-in DevTools: press F12 in dev mode to inspect elements, profile rendering, watch network traffic, and read app logs.",
+        "description": "How to open and use Morph's built-in DevTools: press F12 in dev mode to inspect elements, profile rendering, watch network traffic, dock or undock the panel, and read app logs.",
         "keywords": [
           "morph devtools",
           "morph f12 inspector",
           "open morph devtools",
           "morph debug app",
-          "morph devtools overview"
+          "morph devtools overview",
+          "morph devtools dock bottom",
+          "undock morph devtools",
+          "resize morph devtools",
+          "morph devtools responsive tabs",
+          "morph devtools overflow menu"
         ],
-        "lastUpdated": "2026-09-05",
+        "lastUpdated": "2026-12-11",
         "publishedAt": "2026-08-22",
         "priority": 0.8,
         "changefreq": "weekly"

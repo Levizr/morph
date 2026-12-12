@@ -130,22 +130,31 @@ public:
         if (m_root) m_root->markDirty(SubtreeDirty);
     }
 
-    // Docked devtools: the panel occupies the right side of the window and the
-    // app's layout is constrained to the remaining content area, so the panel
-    // never covers app elements (browser-style docking).
+    // Docked devtools: the panel occupies the right side (or bottom edge) of
+    // the window and the app's layout is constrained to the remaining content
+    // area, so the panel never covers app elements (browser-style docking).
     void setDevtoolsWidth(float w) {
         m_devtoolsWidth = w < 0.0f ? 0.0f : w;
         m_pendingRender = true;
         if (m_root) m_root->markDirty(SubtreeDirty);
     }
+    void setDevtoolsHeight(float h) {
+        m_devtoolsHeight = h < 0.0f ? 0.0f : h;
+        m_pendingRender = true;
+        if (m_root) m_root->markDirty(SubtreeDirty);
+    }
     float devtoolsWidth() const { return m_devtoolsWidth; }
+    float devtoolsHeight() const { return m_devtoolsHeight; }
     // App content area (window minus the devtools strip). Clamped so the app
-    // never collapses to zero even if the user drags the panel very wide.
+    // never collapses to zero even if the user drags the panel very wide/tall.
     float contentWidth() const {
         float cw = (float)m_width - m_devtoolsWidth;
         return cw < 120.0f ? 120.0f : cw;
     }
-    float contentHeight() const { return (float)m_height; }
+    float contentHeight() const {
+        float ch = (float)m_height - m_devtoolsHeight;
+        return ch < 120.0f ? 120.0f : ch;
+    }
 
     // Single-threaded render (legacy / fallback)
     void render(std::function<void(GLRenderer &, DirtyStats &)> overlayFn = {});
@@ -210,6 +219,7 @@ private:
     bool m_prevHadDirty = true;
     bool m_pendingRender = true;
     float m_devtoolsWidth = 0.0f;
+    float m_devtoolsHeight = 0.0f;
     std::string m_shotPath;
     int m_shotFrames = 1;
     int m_shotTaken = 0;

@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <csignal>
 #include <chrono>
+#include <algorithm>
+#include <memory>
 #include <filesystem>
 #include <thread>
 #include <string>
@@ -172,6 +174,219 @@ static GLFWcursor* ewResizeCursor() {
     return s_ewCursor;
 }
 
+static GLFWcursor* s_nsCursor = nullptr;
+static GLFWcursor* nsResizeCursor() {
+    if (!s_nsCursor)
+        s_nsCursor = glfwCreateStandardCursor(GLFW_VRESIZE_CURSOR);
+    return s_nsCursor;
+}
+
+// ── Undocked DevTools window ───────────────────────────────────────────
+// A second top-level GLFW window (context shared with the main one) hosts
+// the panel when dock mode is Window, like Chrome's undocked DevTools.
+static GLFWwindow* s_panelWin = nullptr;
+static std::unique_ptr<GLRenderer> s_panelRenderer;
+static bool s_panelNeedsRender = true;
+static std::chrono::steady_clock::time_point s_lastPanelRender;
+static std::chrono::steady_clock::time_point s_lastAppRender;
+
+static void panelOrtho(float* m, float w, float h) {
+    std::memset(m, 0, sizeof(float) * 16);
+    m[0] = 2.0f / w;
+    m[5] = -2.0f / h;
+    m[10] = -1.0f;
+    m[12] = -1.0f;
+    m[13] = 1.0f;
+    m[15] = 1.0f;
+}
+
+static void saveDevtoolsConfig(DevTools& dt, int winW, int winH) {
+    dt.saveConfig((float)winW, (float)winH);
+}
+
+// Swap interval applies to the current context, so swap contexts around the
+// call instead of assuming the main window is current.
+static void setSwapInterval(GLFWwindow* target, int interval) {
+    if (!target) return;
+    GLFWwindow* prev = glfwGetCurrentContext();
+    glfwMakeContextCurrent(target);
+    glfwSwapInterval(interval);
+    glfwMakeContextCurrent(prev ? prev : target);
+}
+
+static void applyDevtoolsInsets(MorphWindow& window, DevTools& dt) {
+    float wantW = 0.0f, wantH = 0.0f;
+    if (dt.open && dt.dock() == DevTools::Dock::Right)
+        wantW = dt.panelWidth((float)window.width());
+    else if (dt.open && dt.dock() == DevTools::Dock::Bottom)
+        wantH = dt.panelHeight((float)window.height());
+    if (window.devtoolsWidth() != wantW) window.setDevtoolsWidth(wantW);
+    if (window.devtoolsHeight() != wantH) window.setDevtoolsHeight(wantH);
+}
+
+static void createPanelWindow(MorphWindow& mainWin, DevTools& dt) {
+    if (s_panelWin) return;
+    GLFWwindow* mainHandle = mainWin.handle();
+    if (!mainHandle) return;
+    const int w = std::max((int)DevTools::kMinPanelW, (int)dt.m_panelW);
+    const int h = std::max((int)DevTools::kMinPanelH, (int)dt.m_panelH);
+
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+#ifdef GLFW_WAYLAND_APP_ID
+    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "Morph DevTools");
+#endif
+    s_panelWin = glfwCreateWindow(w, h, "Morph DevTools", nullptr, mainHandle);
+    glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+    if (!s_panelWin) {
+        fprintf(stderr, "[morph] failed to create undocked DevTools window\n");
+        return;
+    }
+
+    int mx = 0, my = 0, mw = 0, mh = 0;
+    glfwGetWindowPos(mainHandle, &mx, &my);
+    glfwGetWindowSize(mainHandle, &mw, &mh);
+    if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND)
+        glfwSetWindowPos(s_panelWin, mx + mw + 12, my + 48);
+    glfwSetWindowSizeLimits(s_panelWin, (int)DevTools::kMinPanelW,
+                            (int)DevTools::kMinPanelH, GLFW_DONT_CARE,
+                            GLFW_DONT_CARE);
+
+    glfwSetKeyCallback(s_panelWin, [](GLFWwindow* win, int key, int, int action, int) {
+        (void)win;
+        if (!g_devtools || action != GLFW_PRESS) return;
+        if (key == GLFW_KEY_F12) g_devtools->toggle();
+        else if (key == GLFW_KEY_F2) g_devtools->toggleInspect();
+        else if (key == GLFW_KEY_ESCAPE) g_devtools->cancelInspect();
+    });
+    glfwSetMouseButtonCallback(s_panelWin, [](GLFWwindow* win, int btn, int act, int) {
+        if (!g_devtools || btn != GLFW_MOUSE_BUTTON_1) return;
+        double mxp = 0.0, myp = 0.0;
+        glfwGetCursorPos(win, &mxp, &myp);
+        int pw = 0, ph = 0;
+        glfwGetWindowSize(win, &pw, &ph);
+        g_devtools->mouseX = (float)mxp;
+        g_devtools->mouseY = (float)myp;
+        if (act == GLFW_PRESS) g_devtools->handleClick((float)mxp, (float)myp,
+                                                      (float)pw, (float)ph);
+        else g_devtools->endLogDrag();
+        s_panelNeedsRender = true;
+    });
+    glfwSetScrollCallback(s_panelWin, [](GLFWwindow* win, double, double dy) {
+        if (!g_devtools || !g_devtools->open) return;
+        double mxp = 0.0, myp = 0.0;
+        glfwGetCursorPos(win, &mxp, &myp);
+        g_devtools->mouseX = (float)mxp;
+        g_devtools->mouseY = (float)myp;
+        g_devtools->scroll((float)dy);
+        s_panelNeedsRender = true;
+    });
+    glfwSetCursorPosCallback(s_panelWin, [](GLFWwindow* win, double mxp, double myp) {
+        if (!g_devtools) return;
+        int pw = 0, ph = 0;
+        glfwGetWindowSize(win, &pw, &ph);
+        g_devtools->mouseX = (float)mxp;
+        g_devtools->mouseY = (float)myp;
+        g_devtools->handleCursorPos((float)mxp, (float)myp, (float)pw, (float)ph);
+        s_panelNeedsRender = true;
+    });
+
+    GLFWwindow* prev = glfwGetCurrentContext();
+    glfwMakeContextCurrent(s_panelWin);
+    // The main window already paces the process against the compositor; if
+    // the panel context also blocks on vsync, both swaps serialize and the
+    // app drops to half rate. Let the panel swap immediately instead.
+    glfwSwapInterval(0);
+    s_panelRenderer = std::make_unique<GLRenderer>();
+    glfwMakeContextCurrent(prev ? prev : mainHandle);
+    s_panelNeedsRender = true;
+}
+
+static void destroyPanelWindow(MorphWindow& mainWin) {
+    if (!s_panelWin) return;
+    GLFWwindow* prev = glfwGetCurrentContext();
+    glfwMakeContextCurrent(s_panelWin);
+    s_panelRenderer.reset();
+    glfwMakeContextCurrent(prev ? prev : mainWin.handle());
+    glfwDestroyWindow(s_panelWin);
+    s_panelWin = nullptr;
+    mainWin.notifyPendingRender();
+}
+
+// Keep the undocked window and the main-window insets in sync with the
+// DevTools state. Runs after glfwPollEvents so a panel-window menu click
+// never destroys its own GLFW window inside that window's callback.
+//
+// The panel window is created once and then hidden/shown instead of being
+// destroyed on every dock transition. Destroying a Wayland surface while its
+// configure/input events are still queued trips a libdecor assertion in
+// GLFW 3.4 (wl_display_dispatch_queue_pending -> abort).
+static void syncDevtools(MorphWindow& window, DevTools& dt) {
+    const bool wantPanel = dt.open && dt.dock() == DevTools::Dock::Window;
+    if (wantPanel && !s_panelWin) createPanelWindow(window, dt);
+    if (s_panelWin) {
+        if (glfwWindowShouldClose(s_panelWin)) {
+            glfwSetWindowShouldClose(s_panelWin, 0);
+            dt.close();
+        }
+        const bool shown =
+            glfwGetWindowAttrib(s_panelWin, GLFW_VISIBLE) == GLFW_TRUE;
+        const bool show = dt.open && dt.dock() == DevTools::Dock::Window;
+        if (show && !shown) {
+            glfwSetWindowSize(s_panelWin,
+                              std::max((int)DevTools::kMinPanelW, (int)dt.m_panelW),
+                              std::max((int)DevTools::kMinPanelH, (int)dt.m_panelH));
+            int mx = 0, my = 0, mw = 0, mh = 0;
+            glfwGetWindowPos(window.handle(), &mx, &my);
+            glfwGetWindowSize(window.handle(), &mw, &mh);
+            if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND)
+                glfwSetWindowPos(s_panelWin, mx + mw + 12, my + 48);
+            glfwShowWindow(s_panelWin);
+            // While the floating panel is open the whole loop must stay
+            // responsive even if the main window is covered or iconified.
+            // Compositor-throttled main-window swaps can otherwise stall
+            // panel input and animation; pace app frames ourselves instead.
+            setSwapInterval(window.handle(), 0);
+            s_panelNeedsRender = true;
+        } else if (!show && shown) {
+            glfwHideWindow(s_panelWin);
+            setSwapInterval(window.handle(), 1);
+            glfwSetCursor(window.handle(), nullptr);
+            window.notifyPendingRender();
+        }
+    }
+    applyDevtoolsInsets(window, dt);
+}
+
+static void renderPanelWindow(MorphWindow& mainWin, DevTools& dt) {
+    if (!s_panelWin || !s_panelRenderer || !dt.open) return;
+    int winW = 0, winH = 0;
+    glfwGetWindowSize(s_panelWin, &winW, &winH);
+    int fbW = 0, fbH = 0;
+    glfwGetFramebufferSize(s_panelWin, &fbW, &fbH);
+    if (winW <= 0 || winH <= 0 || fbW <= 0 || fbH <= 0) return;
+
+    // Keep docked geometry in step with OS resizing of the floating panel.
+    dt.m_panelW = (float)std::max(winW, (int)DevTools::kMinPanelW);
+    dt.m_panelH = (float)std::max(winH, (int)DevTools::kMinPanelH);
+
+    GLFWwindow* prev = glfwGetCurrentContext();
+    glfwMakeContextCurrent(s_panelWin);
+    glViewport(0, 0, fbW, fbH);
+    s_panelRenderer->setFBHeight(fbH);
+    float proj[16];
+    panelOrtho(proj, (float)winW, (float)winH);
+    s_panelRenderer->setClearColor(0.055f, 0.059f, 0.076f, 1.0f);
+    s_panelRenderer->clear();
+    s_panelRenderer->setProjection(proj);
+    dt.renderPanel(*s_panelRenderer, (float)winW, (float)winH);
+    s_panelRenderer->flush(proj);
+    glfwSwapBuffers(s_panelWin);
+    if (!glfwGetWindowAttrib(s_panelWin, GLFW_VISIBLE))
+        glfwShowWindow(s_panelWin); // first frame is already painted
+    glfwMakeContextCurrent(prev ? prev : mainWin.handle());
+    s_panelNeedsRender = false;
+}
+
 static void collectRepaint(MorphNode* n) {
     if (g_devtools) g_devtools->noteRepaint(n);
 }
@@ -180,9 +395,6 @@ static void keyCb(GLFWwindow* win, int key, int scancode, int action, int mods) 
     if (g_devtools && action == GLFW_PRESS) {
         if (key == GLFW_KEY_F12) {
             g_devtools->toggle();
-            auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win);
-            if (mwin)
-                mwin->setDevtoolsWidth(g_devtools->open ? g_devtools->m_panelW : 0.0f);
             return;
         }
         if (key == GLFW_KEY_F2 && g_devtools->open) { g_devtools->toggleInspect(); return; }
@@ -210,6 +422,19 @@ static void mouseCb(GLFWwindow* win, int btn, int act, int mods) {
             mwin->notifyPendingRender();
         return;
     }
+    // A resize drag owns the mouse until release, even when the pointer
+    // moves over the app area or past the panel's clamped edge. Handle it
+    // before the build control so its release cannot be swallowed.
+    if (g_devtools->m_resizing) {
+        if (act == GLFW_RELEASE) {
+            g_devtools->m_resizing = false;
+            glfwSetCursor(win, nullptr);
+            saveDevtoolsConfig(*g_devtools, w, h);
+        }
+        if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
+            mwin->notifyPendingRender();
+        return;
+    }
     // The floating build control lives outside the panel and must consume
     // clicks even when DevTools is closed.
     if (g_devtools->handleBuildButtonMouse((float)mx, (float)my, (float)w, (float)h,
@@ -218,25 +443,20 @@ static void mouseCb(GLFWwindow* win, int btn, int act, int mods) {
             mwin->notifyPendingRender();
         return;
     }
-    if (g_devtools->open) {
-        float px = (float)w - g_devtools->m_panelW;
-        // Resize handle strip (spans 8px across the panel's left edge)
-        if (mx >= px - 5.0f && mx <= px + 3.0f) {
-            if (act == GLFW_PRESS) {
-                g_devtools->m_resizing = true;
-                g_devtools->m_resizeGrabX = (float)mx;
-            } else if (act == GLFW_RELEASE) {
-                g_devtools->m_resizing = false;
-            }
-            return; // consumed by the resize handle
-        }
-        if (mx >= px) {
-            if (act == GLFW_PRESS)
+    if (g_devtools->open && g_devtools->dock() != DevTools::Dock::Window &&
+        (g_devtools->pointInPanel((float)mx, (float)my, (float)w, (float)h) ||
+         g_devtools->inResizeZone((float)mx, (float)my, (float)w, (float)h))) {
+        if (act == GLFW_PRESS) {
+            if (g_devtools->inResizeZone((float)mx, (float)my, (float)w, (float)h))
+                g_devtools->beginResize((float)mx, (float)my);
+            else
                 g_devtools->handleClick((float)mx, (float)my, (float)w, (float)h);
-            else if (act == GLFW_RELEASE)
-                g_devtools->endLogDrag();
-            return; // consumed by the panel
+        } else if (act == GLFW_RELEASE) {
+            g_devtools->endLogDrag();
         }
+        if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
+            mwin->notifyPendingRender();
+        return; // consumed by the panel
     }
     if (g_devtools->inspecting && act == GLFW_PRESS) {
         g_devtools->selectHovered();
@@ -246,13 +466,18 @@ static void mouseCb(GLFWwindow* win, int btn, int act, int mods) {
 }
 
 static void scrollCb(GLFWwindow* win, double dx, double dy) {
-    if (g_devtools && g_devtools->open) {
-        double mx;
-        glfwGetCursorPos(win, &mx, nullptr);
-        int w = 0;
-        glfwGetWindowSize(win, &w, nullptr);
-        if (mx >= w - g_devtools->m_panelW) {
+    if (g_devtools && g_devtools->open &&
+        g_devtools->dock() != DevTools::Dock::Window) {
+        double mx, my;
+        glfwGetCursorPos(win, &mx, &my);
+        int w = 0, h = 0;
+        glfwGetWindowSize(win, &w, &h);
+        if (g_devtools->pointInPanel((float)mx, (float)my, (float)w, (float)h)) {
+            g_devtools->mouseX = (float)mx;
+            g_devtools->mouseY = (float)my;
             g_devtools->scroll((float)dy);
+            if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
+                mwin->notifyPendingRender();
             return;
         }
     }
@@ -263,32 +488,35 @@ static void cursorCb(GLFWwindow* win, double mx, double my) {
     if (g_devtools) {
         int w = 0, h = 0;
         glfwGetWindowSize(win, &w, &h);
+        g_devtools->mouseX = (float)mx;
+        g_devtools->mouseY = (float)my;
         if (g_devtools->m_resizing) {
-            float pw = (float)w - (float)mx;
-            float maxPw = (float)w - 360.0f; // keep the app at least ~360px wide
-            if (pw < DevTools::kMinPanelW) pw = DevTools::kMinPanelW;
-            if (pw > maxPw) pw = maxPw;
-            if (pw != g_devtools->m_panelW) {
-                g_devtools->m_panelW = pw;
-                auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win);
-                if (mwin) mwin->setDevtoolsWidth(pw);
-            }
-            glfwSetCursor(win, ewResizeCursor());
+            g_devtools->dragResize((float)mx, (float)my, (float)w, (float)h);
+            glfwSetCursor(win, g_devtools->dock() == DevTools::Dock::Right
+                                  ? ewResizeCursor()
+                                  : nsResizeCursor());
+            if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
+                mwin->notifyPendingRender();
             return;
         }
         if (g_devtools->handleBuildButtonMove((float)mx, (float)my, (float)w, (float)h)) {
             if (auto* mwin = (MorphWindow*)glfwGetWindowUserPointer(win))
                 mwin->notifyPendingRender();
         }
-        if (g_devtools->open) {
-            float px = (float)w - g_devtools->m_panelW;
-            // Resize handle hover → horizontal-resize cursor
-            if (mx >= px - 5.0f && mx <= px + 3.0f) {
-                glfwSetCursor(win, ewResizeCursor());
+        if (g_devtools->open && g_devtools->dock() != DevTools::Dock::Window) {
+            if (g_devtools->inResizeZone((float)mx, (float)my, (float)w, (float)h)) {
+                glfwSetCursor(win, g_devtools->dock() == DevTools::Dock::Right
+                                      ? ewResizeCursor()
+                                      : nsResizeCursor());
                 return;
             }
-            if (mx >= px)
+            if (g_devtools->pointInPanel((float)mx, (float)my, (float)w, (float)h)) {
+                // The panel has no custom cursor states; clear a resize
+                // cursor left over from the divider so it never sticks.
+                glfwSetCursor(win, nullptr);
                 g_devtools->handleCursorPos((float)mx, (float)my, (float)w, (float)h);
+                return;
+            }
         }
     }
     MorphWindow::cursorPosCb(win, mx, my);
@@ -508,11 +736,18 @@ int main() {
                                 (float)window.width(), (float)window.height());
         }
     }
+    // Headless/automated UI checks can start with the panel already open
+    // without synthesising an F12 keypress.
+    if (std::getenv("MORPH_DEVTOOLS_OPEN") != nullptr) devtools.open = true;
     devtools.onBuildLogic = [&sock]() { sock.sendMessage("{\"__build_logic__\":true}"); };
     devtools.onSetAutoBuild = [&sock](bool enabled) {
         sock.sendMessage(enabled ? "{\"__auto_build_logic__\":true}"
                                  : "{\"__auto_build_logic__\":false}");
     };
+    devtools.onDockChanged = [&devtools, &window]() {
+        saveDevtoolsConfig(devtools, window.width(), window.height());
+    };
+    syncDevtools(window, devtools);
     g_repaintHook = collectRepaint;
     glfwSetKeyCallback(window.handle(), keyCb);
     glfwSetMouseButtonCallback(window.handle(), mouseCb);
@@ -528,6 +763,14 @@ int main() {
     while (g_running && !window.shouldClose()) {
         // Process all pending GLFW events (non-blocking)
         glfwPollEvents();
+
+        // Apply DevTools dock/window transitions after event callbacks so a
+        // menu click inside the floating panel never destroys its own window
+        // mid-callback.
+        syncDevtools(window, devtools);
+        const bool floatingPanel =
+            s_panelWin && devtools.open &&
+            devtools.dock() == DevTools::Dock::Window;
 
         // Check for new IR from socket
         std::string msg;
@@ -613,23 +856,47 @@ int main() {
             sock.acceptClient();
         }
 
-        // Delta time for animations
+        const bool iconified =
+            glfwGetWindowAttrib(window.handle(), GLFW_ICONIFIED) == GLFW_TRUE;
+        const bool appRunnable = window.isVisible() && !iconified;
         auto now = std::chrono::steady_clock::now();
+        // Floating DevTools: pace app logic and animation at 60fps even
+        // though the loop wakes more often to service the panel. A hidden
+        // app is not advanced, matching the old blocking-wait behavior.
+        bool appFrame = true;
+        float appWait = 0.002f;
+        if (floatingPanel) {
+            constexpr float kAppStep = 1.0f / 60.0f;
+            const float sinceApp =
+                std::chrono::duration<float>(now - s_lastAppRender).count();
+            appFrame = appRunnable && sinceApp >= kAppStep;
+            // Sleep only up to the next frame slot. Without this the loop
+            // overshoots the slot by a whole wake interval (18ms frames);
+            // the cap still keeps panel input and repaints responsive.
+            appWait = std::clamp(kAppStep - sinceApp, 0.0005f, 0.004f);
+        }
+
+        // Delta time for animations. Only advance this clock on frames the
+        // app actually updates: accumulating the skipped wake-ups is what
+        // keeps CSS animations running at wall-clock speed while paced.
         float dt = std::chrono::duration<float>(now - lastFrameTime).count();
         if (dt > 0.1f) dt = 0.1f; // cap to prevent spiral of death
-        lastFrameTime = now;
 
-        // Frame callbacks run before the frame commits, like requestAnimationFrame.
-        morph::run_animation_frames();
+        if (appFrame) {
+            lastFrameTime = now;
 
-        // Run pending reactive effects
-        morph::run_pending_effects();
+            // Frame callbacks run before the frame commits, like requestAnimationFrame.
+            morph::run_animation_frames();
 
-        // Update main-thread animation state (only tracks time, compositor interpolates)
-        if (rootNode) rootNode->update(dt);
+            // Run pending reactive effects
+            morph::run_pending_effects();
+
+            // Update main-thread animation state (time only; compositor interpolates)
+            if (rootNode) rootNode->update(dt);
+        }
 
         // Commit frame — layout + paint + flatten + atomic swap
-        if (window.isVisible()) {
+        if (appRunnable) {
             // Track mouse for devtools inspect
             if (devtools.inspecting) {
                 double mx, my;
@@ -639,12 +906,17 @@ int main() {
                 devtools.updateHover(rootNode);
             }
             // Skip idle frames entirely (no layout, paint, flatten, or GL
-            // work) unless something changed or the devtools panel is open.
-            // The devtools overlay is drawn outside the app tree, so it can't
-            // rely on dirty flags to trigger repaints.
+            // work) unless something changed or DevTools is open. The panel
+            // is drawn outside the app tree, so it can't rely on dirty flags
+            // to trigger repaints. Keep the main window rendering even while
+            // the panel is undocked: inspect hover lives in this window, and
+            // the FPS readout must sample the same cadence as docked mode.
             bool debugRender = devtools.open || devtools.wantsFrame() ||
                                window.hasPendingRender();
-            if (debugRender) {
+            // The floating panel clears the main swap interval so a covered
+            // main window can never stall the loop; appFrame keeps the
+            // manual 60fps pacing.
+            if (debugRender && appFrame) {
                 window.commitFrame();
                 window.renderFrame([&](GLRenderer& r, DirtyStats&) {
                     devtools.render(r, (float)window.width(), (float)window.height(),
@@ -653,6 +925,11 @@ int main() {
                         forge::drawDamageOverlay(window, r);
                     }
                 });
+                s_lastAppRender = now;
+            } else if (debugRender) {
+                // Waiting for the next app frame slot; sleep until the slot
+                // (bounded above) so pacing does not add a full wake interval.
+                glfwWaitEventsTimeout(appWait);
             } else {
                 // Visible but nothing to draw — nap briefly instead of
                 // busy-spinning a whole core (which starves g++ during hot
@@ -660,11 +937,32 @@ int main() {
                 glfwWaitEventsTimeout(0.004);
             }
         } else {
-            // Hidden window — no point spinning, wait for events
-            glfwWaitEvents();
+            // Hidden window — keep waking for the floating panel so its
+            // input, hover, and repaints never wait for an app event.
+            if (floatingPanel)
+                glfwWaitEventsTimeout(0.008);
+            else
+                glfwWaitEvents();
+        }
+
+        // Paint the undocked panel into its own window, throttled to ~60fps
+        // so an idle app doesn't spin the main loop at hundreds of frames.
+        if (s_panelWin && devtools.open &&
+            devtools.dock() == DevTools::Dock::Window) {
+            const auto panelNow = std::chrono::steady_clock::now();
+            const float since =
+                std::chrono::duration<float>(panelNow - s_lastPanelRender).count();
+            if (s_panelNeedsRender || since >= 1.0f / 60.0f) {
+                renderPanelWindow(window, devtools);
+                s_lastPanelRender = panelNow;
+            }
         }
     }
 
+    // Persist the final panel size: the undocked window is resized by the OS,
+    // so the dock-resize path may never have written it.
+    saveDevtoolsConfig(devtools, window.width(), window.height());
+    destroyPanelWindow(window);
     window.stopCompositor();
 
     // ~MorphWindow cleans up rootNode — don't double-delete

@@ -29,6 +29,12 @@ inline const float* inspRadii(float r)
 }
 
 struct DevTools {
+    // Browser-style docking. Right and bottom dock into the main window and
+    // shrink the app viewport; Window renders the panel into its own GLFW
+    // window (the dev driver owns that window).
+    enum class Dock { Right, Bottom, Window };
+    Dock m_dock = Dock::Right;
+
     bool open = false;
     bool inspecting = false;
     MorphNode* hoveredNode = nullptr;
@@ -37,6 +43,10 @@ struct DevTools {
     int m_activeTab = 0; // 0 = Elements, 1 = Rendering, 2 = Network, 3 = Logs, 4 = Build
     DirtyStats m_lastStats;
     int m_frameCount = 0;
+
+    // Called after a dock change or close from inside the panel, so the dev
+    // driver can create/destroy the undocked window and refresh insets.
+    std::function<void()> onDockChanged;
 
     // ── Experimental manual logic builds ──
     // The dev driver reuses the compiled logic library for non-logic edits by
@@ -71,11 +81,27 @@ struct DevTools {
     std::string m_configPath;
 
     static constexpr float kMinPanelW = 240.0f;
+    static constexpr float kMinPanelH = 200.0f;
     float m_panelW = 320.0f;
+    float m_panelH = 380.0f;
+
+    // ── Panel geometry (recomputed for every render/hit test) ──
+    float m_panelX = 0.0f, m_panelY = 0.0f;
+    float m_panelWActual = 320.0f, m_panelHActual = 0.0f;
+    float m_mainWinW = 800.0f, m_mainWinH = 600.0f;
+    // Visible slice of the tab strip. Tabs that don't fit are listed in the
+    // overflow menu instead of always showing all five there.
+    static constexpr int kTabCount = 5;
+    int m_tabStart = 0;
+    int m_tabCount = kTabCount;
+    bool m_tabOverflow = false;
+    bool m_tabMenuOpen = false;
+    bool m_panelMenuOpen = false;
 
     // ── Panel resize drag ──
     bool m_resizing = false;
     float m_resizeGrabX = 0.0f;
+    float m_resizeGrabY = 0.0f;
 
     // ── Frame timing (FPS) ──
     std::chrono::steady_clock::time_point m_lastFrameNow;
@@ -100,6 +126,12 @@ struct DevTools {
     };
     ScrollState m_logScroll;
     ScrollState m_netScroll;
+    // Elements / Rendering / Build use the panel scroll. The inner list tabs
+    // (Network, Logs) keep their own scroll state above.
+    ScrollState m_tabScroll[5];
+    ScrollState* m_dragScroll = nullptr;
+    float m_dragTop = 0.0f;
+    float m_dragViewH = 0.0f;
 
     // ── Network detail view ──
     int m_selectedNetId = 0;   // id of the entry shown in the detail view (0 = list)
@@ -111,20 +143,182 @@ struct DevTools {
 
     // ── Layout geometry (shared by draw + click handling) ──
     static constexpr float kHeaderH = 54.0f;
+    static constexpr float kCompactHeaderH = 40.0f;
     static constexpr float kTabY = 56.0f;
-    static constexpr float kTabH = 30.0f;
-    static constexpr float kContentY = 92.0f;
-    // Build tab geometry (shared by draw + click handling).
-    static constexpr float kBuildStatusY = kContentY + 24.0f;
-    static constexpr float kBuildBtnY = kContentY + 108.0f;
-    static constexpr float kBuildAutoY = kContentY + 158.0f;
+    static constexpr float kCompactTabY = 42.0f;
+    static constexpr float kTabH = 38.0f;
+    static constexpr float kContentY = 100.0f;
+    static constexpr float kCompactContentY = 84.0f;
+    // Build tab geometry (shared by draw + click handling). Offsets are
+    // relative to the scrolled content origin.
+    static constexpr float kBuildStatusY = 24.0f;
+    static constexpr float kBuildBtnY = 108.0f;
+    static constexpr float kBuildAutoY = 158.0f;
+
+    // Rendering tab: the inspector toggles live after the SAVINGS card and
+    // scroll with the rest of the content (they used to be pinned to the
+    // window bottom, which overlapped cards in short panels).
+    static constexpr float kRenderingToggleY = 603.0f;
+
+    static float renderingToggleOffset() { return kRenderingToggleY; }
 
     void toggle() {
         open = !open;
         if (!open) {
             inspecting = false;
             hoveredNode = nullptr;
+            m_tabMenuOpen = false;
+            m_panelMenuOpen = false;
         }
+        if (onDockChanged) onDockChanged();
+    }
+
+    void close() {
+        open = false;
+        inspecting = false;
+        hoveredNode = nullptr;
+        m_tabMenuOpen = false;
+        m_panelMenuOpen = false;
+        if (onDockChanged) onDockChanged();
+    }
+
+    void setDock(Dock dock) {
+        if (m_dock == dock) return;
+        m_dock = dock;
+        m_tabMenuOpen = false;
+        m_panelMenuOpen = false;
+        if (onDockChanged) onDockChanged();
+    }
+
+    Dock dock() const { return m_dock; }
+
+    // Effective docked size. The panel yields before the app drops below
+    // 120px, so a shrinking window can never draw the panel at a negative x
+    // or y (the old right-only code did exactly that).
+    float panelWidth(float winW) const {
+        if (m_dock != Dock::Right) return winW;
+        const float maxW = std::max(120.0f, winW - 120.0f);
+        return std::min(m_panelW, maxW);
+    }
+
+    float panelHeight(float winH) const {
+        if (m_dock != Dock::Bottom) return winH;
+        const float maxH = std::max(120.0f, winH - 120.0f);
+        return std::min(m_panelH, maxH);
+    }
+
+    // Panel rect in the target window's coordinates. Window mode is always
+    // the full undocked window; main-window callers get w == 0.
+    void panelBounds(float winW, float winH, float& x, float& y, float& w,
+                     float& h) const {
+        if (m_dock == Dock::Right) {
+            w = panelWidth(winW);
+            h = winH;
+            x = winW - w;
+            y = 0.0f;
+        } else if (m_dock == Dock::Bottom) {
+            w = winW;
+            h = panelHeight(winH);
+            x = 0.0f;
+            y = winH - h;
+        } else {
+            w = winW;
+            h = winH;
+            x = 0.0f;
+            y = 0.0f;
+        }
+    }
+
+    void updatePanelRect(float winW, float winH) {
+        panelBounds(winW, winH, m_panelX, m_panelY, m_panelWActual, m_panelHActual);
+    }
+
+    bool pointInPanel(float mx, float my, float winW, float winH) const {
+        if (!open || m_dock == Dock::Window) return false;
+        float x, y, w, h;
+        panelBounds(winW, winH, x, y, w, h);
+        return mx >= x && mx <= x + w && my >= y && my <= y + h;
+    }
+
+    // The 8px grab strip on the docked edge (left for right-dock, top for
+    // bottom-dock). Undocked windows use the OS resize border instead.
+    bool inResizeZone(float mx, float my, float winW, float winH) const {
+        if (!open || m_dock == Dock::Window) return false;
+        float x, y, w, h;
+        panelBounds(winW, winH, x, y, w, h);
+        if (m_dock == Dock::Right)
+            return mx >= x - 5.0f && mx <= x + 3.0f && my >= y && my <= y + h;
+        return my >= y - 5.0f && my <= y + 3.0f && mx >= x && mx <= x + w;
+    }
+
+    void beginResize(float mx, float my) {
+        if (!open || m_dock == Dock::Window) return;
+        m_resizing = true;
+        m_resizeGrabX = mx;
+        m_resizeGrabY = my;
+    }
+
+    // Keep at least 360px of app beside a right-docked panel and 200px
+    // above a bottom-docked panel, but never shrink the panel below its
+    // own minimum (tiny windows then favor the panel, as before).
+    void dragResize(float mx, float my, float winW, float winH) {
+        if (!m_resizing) return;
+        if (m_dock == Dock::Right) {
+            const float maxW = std::max(kMinPanelW, winW - 360.0f);
+            m_panelW = std::min(std::max(winW - mx, kMinPanelW), maxW);
+        } else if (m_dock == Dock::Bottom) {
+            const float maxH = std::max(kMinPanelH, winH - 200.0f);
+            m_panelH = std::min(std::max(winH - my, kMinPanelH), maxH);
+        }
+    }
+
+    // Short bottom-docked or undocked panels trade the subtitle for content
+    // room instead of letting the fixed header eat the viewport.
+    bool compactHeader() const {
+        return m_panelHActual > 0.0f && m_panelHActual < 260.0f;
+    }
+    float headerH() const { return compactHeader() ? kCompactHeaderH : kHeaderH; }
+
+    float contentY() const {
+        return m_panelY + (compactHeader() ? kCompactContentY : kContentY);
+    }
+    float contentBottom() const { return m_panelY + m_panelHActual - 8.0f; }
+    float contentViewH() const {
+        const float h = contentBottom() - contentY();
+        return h > 0.0f ? h : 0.0f;
+    }
+    float tabsY() const {
+        return m_panelY + (compactHeader() ? kCompactTabY : kTabY);
+    }
+
+    bool innerScrollTab() const { return m_activeTab == 2 || m_activeTab == 3; }
+
+    ScrollState& activeScroll() {
+        if (m_activeTab == 2) return m_netScroll;
+        if (m_activeTab == 3) return m_logScroll;
+        return m_tabScroll[m_activeTab];
+    }
+
+    float activeScrollTop() const {
+        if (m_activeTab == 2 || m_activeTab == 3) return logViewTop();
+        return contentY();
+    }
+
+    float activeScrollViewH() const {
+        if (m_activeTab == 2 || m_activeTab == 3)
+            return std::max(0.0f, contentBottom() - logViewTop());
+        return contentViewH();
+    }
+
+    float contentScroll() const {
+        if (innerScrollTab()) return 0.0f;
+        return m_tabScroll[m_activeTab].scroll;
+    }
+
+    void clampScroll(ScrollState& ss) {
+        const float maxScroll = std::max(0.0f, ss.contentH - ss.viewH);
+        if (ss.scroll < 0.0f) ss.scroll = 0.0f;
+        if (ss.scroll > maxScroll) ss.scroll = maxScroll;
     }
 
     void toggleInspect() {
@@ -186,17 +380,24 @@ struct DevTools {
     }
 
     float availableRight(float winW) const {
-        return open ? winW - m_panelW : winW;
+        if (!open || m_dock == Dock::Window) return winW;
+        return m_dock == Dock::Right ? winW - panelWidth(winW) : winW;
+    }
+
+    float availableBottom(float winH) const {
+        if (!open || m_dock != Dock::Bottom) return winH;
+        return winH - panelHeight(winH);
     }
 
     // Collapsed icon square. Stored positions are clamped so a resized window
     // or an open DevTools panel can never hide the control off-screen.
     void buildIconRect(float winW, float winH, float& x, float& y) const {
         float right = availableRight(winW);
+        float bottom = availableBottom(winH);
         float sx = buildX < 0.0f ? right - kBuildSize - kBuildMargin : buildX;
-        float sy = buildY < 0.0f ? winH - kBuildSize - kBuildMargin : buildY;
+        float sy = buildY < 0.0f ? bottom - kBuildSize - kBuildMargin : buildY;
         float maxX = std::max(8.0f, right - kBuildSize - 8.0f);
-        float maxY = std::max(8.0f, winH - kBuildSize - 8.0f);
+        float maxY = std::max(8.0f, bottom - kBuildSize - 8.0f);
         x = std::min(std::max(sx, 8.0f), maxX);
         y = std::min(std::max(sy, 8.0f), maxY);
     }
@@ -225,8 +426,9 @@ struct DevTools {
             float nx = mx - m_buildGrabX;
             float ny = my - m_buildGrabY;
             float right = availableRight(winW);
+            float bottom = availableBottom(winH);
             float maxX = std::max(8.0f, right - kBuildSize - 8.0f);
-            float maxY = std::max(8.0f, winH - kBuildSize - 8.0f);
+            float maxY = std::max(8.0f, bottom - kBuildSize - 8.0f);
             nx = std::min(std::max(nx, 8.0f), maxX);
             ny = std::min(std::max(ny, 8.0f), maxY);
             if (std::fabs(mx - m_buildPressX) > 4.0f ||
@@ -311,6 +513,20 @@ struct DevTools {
             JsonValue root = JsonValue::parse(text);
             if (root.has("auto_build_logic"))
                 autoBuildLogic = root["auto_build_logic"].asBool();
+            if (root.has("dock")) {
+                const std::string dock = root["dock"].asString();
+                if (dock == "bottom") m_dock = Dock::Bottom;
+                else if (dock == "window") m_dock = Dock::Window;
+                else m_dock = Dock::Right;
+            }
+            if (root.has("panel_width")) {
+                const float w = root["panel_width"].asFloat();
+                if (w >= kMinPanelW) m_panelW = w;
+            }
+            if (root.has("panel_height")) {
+                const float h = root["panel_height"].asFloat();
+                if (h >= kMinPanelH) m_panelH = h;
+            }
             if (root.has("build_button")) {
                 const JsonValue& b = root["build_button"];
                 if (b.has("x")) buildX = b["x"].asFloat();
@@ -340,9 +556,15 @@ struct DevTools {
             std::filesystem::create_directories(path.parent_path(), ec);
         std::ofstream f(m_configPath, std::ios::trunc);
         if (!f.good()) return;
+        const char* dock = m_dock == Dock::Bottom ? "bottom"
+                           : m_dock == Dock::Window ? "window"
+                                                    : "right";
         f << "{\n"
-          << "  \"version\": 1,\n"
+          << "  \"version\": 2,\n"
           << "  \"auto_build_logic\": " << (autoBuildLogic ? "true" : "false") << ",\n"
+          << "  \"dock\": \"" << dock << "\",\n"
+          << "  \"panel_width\": " << m_panelW << ",\n"
+          << "  \"panel_height\": " << m_panelH << ",\n"
           << "  \"build_button\": { \"x\": " << ix << ", \"y\": " << iy << " },\n"
           << "  \"window\": { \"width\": " << winW << ", \"height\": " << winH << " }\n"
           << "}\n";
@@ -366,56 +588,56 @@ struct DevTools {
 
     void scroll(float dy) {
         if (!open) return;
-        if (m_activeTab != 2 && m_activeTab != 3) return;
-        ScrollState& ss = (m_activeTab == 3) ? m_logScroll : m_netScroll;
+        ScrollState& ss = activeScroll();
         ss.scroll -= dy * 36.0f;
-        float maxScroll = std::max(0.0f, ss.contentH - ss.viewH);
-        if (ss.scroll < 0.0f) ss.scroll = 0.0f;
-        if (ss.scroll > maxScroll) ss.scroll = maxScroll;
+        clampScroll(ss);
     }
 
-    void beginScrollDrag(float mx, float my, float winW, float winH, ScrollState& ss) {
+    void beginScrollDrag(float mx, float my) {
+        ScrollState& ss = activeScroll();
         if (!open || ss.contentH <= ss.viewH) return;
-        float px = winW - m_panelW;
-        float trackX = px + m_panelW - 10.0f;
-        float top = logViewTop();
-        float viewH = winH - 8.0f - top;
-        float thumbH = std::max(24.0f, (viewH / ss.contentH) * viewH);
-        float maxScroll = ss.contentH - viewH;
-        float thumbY = top + (ss.scroll / maxScroll) * (viewH - thumbH);
+        const float trackX = m_panelX + m_panelWActual - 10.0f;
+        const float top = activeScrollTop();
+        const float viewH = activeScrollViewH();
+        const float thumbH = std::max(24.0f, (viewH / ss.contentH) * viewH);
+        const float maxScroll = ss.contentH - viewH;
+        const float thumbY = top + (ss.scroll / maxScroll) * (viewH - thumbH);
         if (mx < trackX || mx > trackX + 6.0f || my < top || my > top + viewH) return;
-        if (my >= thumbY && my <= thumbY + thumbH)
-            ss.dragGrabY = my - thumbY;
-        else
-            ss.dragGrabY = thumbH * 0.5f;
+        ss.dragGrabY = (my >= thumbY && my <= thumbY + thumbH)
+                           ? my - thumbY
+                           : thumbH * 0.5f;
         ss.dragging = true;
-        dragScroll(my, winH, ss);
+        m_dragScroll = &ss;
+        m_dragTop = top;
+        m_dragViewH = viewH;
+        dragScroll(my);
     }
 
-    void dragScroll(float my, float winH, ScrollState& ss) {
-        if (!ss.dragging) return;
-        float top = logViewTop();
-        float viewH = winH - 8.0f - top;
-        float thumbH = std::max(24.0f, (viewH / ss.contentH) * viewH);
-        float maxScroll = ss.contentH - viewH;
+    void dragScroll(float my) {
+        if (m_dragScroll == nullptr || !m_dragScroll->dragging) return;
+        ScrollState& ss = *m_dragScroll;
+        const float viewH = m_dragViewH;
+        if (viewH <= 0.0f || ss.contentH <= viewH) return;
+        const float thumbH = std::max(24.0f, (viewH / ss.contentH) * viewH);
+        const float maxScroll = ss.contentH - viewH;
         float thumbY = my - ss.dragGrabY;
-        if (thumbY < top) thumbY = top;
-        if (thumbY > top + viewH - thumbH) thumbY = top + viewH - thumbH;
-        ss.scroll = (thumbY - top) / (viewH - thumbH) * maxScroll;
-        if (ss.scroll < 0.0f) ss.scroll = 0.0f;
-        if (ss.scroll > maxScroll) ss.scroll = maxScroll;
+        if (thumbY < m_dragTop) thumbY = m_dragTop;
+        if (thumbY > m_dragTop + viewH - thumbH) thumbY = m_dragTop + viewH - thumbH;
+        ss.scroll = (thumbY - m_dragTop) / (viewH - thumbH) * maxScroll;
+        clampScroll(ss);
     }
 
     void endLogDrag() {
+        for (ScrollState& state : m_tabScroll) state.dragging = false;
         m_logScroll.dragging = false;
         m_netScroll.dragging = false;
+        m_dragScroll = nullptr;
     }
 
     void handleCursorPos(float mx, float my, float winW, float winH) {
-        if (m_activeTab == 2 && m_netScroll.dragging)
-            dragScroll(my, winH, m_netScroll);
-        else if (m_activeTab == 3 && m_logScroll.dragging)
-            dragScroll(my, winH, m_logScroll);
+        (void)winW;
+        (void)winH;
+        if (m_dragScroll != nullptr && m_dragScroll->dragging) dragScroll(my);
     }
 
     void updateHover(MorphNode* root) {
@@ -426,35 +648,159 @@ struct DevTools {
         hoveredNode = root->hitTest(mouseX, mouseY);
     }
 
+    // 3-dot button in the header opens the panel/dock menu.
+    void headerMenuRect(float& x, float& y, float& s) const {
+        s = compactHeader() ? 24.0f : 26.0f;
+        x = m_panelX + m_panelWActual - 12.0f - s;
+        y = m_panelY + (compactHeader() ? 8.0f : 14.0f);
+    }
+
+    // 3-dot button at the right edge of the tab strip opens the tab menu.
+    // Only drawn while at least one tab is hidden.
+    void tabMenuButtonRect(float& x, float& y, float& w, float& h) const {
+        w = 30.0f;
+        h = kTabH;
+        x = m_panelX + m_panelWActual - 10.0f - w;
+        y = tabsY();
+    }
+
+    // Visible pill strip. When overflow is active the strip yields room for
+    // the 3-dot button; otherwise the pills span the full panel width.
+    void tabStripRects(float& stripX, float& stripW, float& menuX) const {
+        stripX = m_panelX + 10.0f;
+        const float total = m_panelWActual - 20.0f;
+        stripW = m_tabOverflow ? total - 34.0f : total;
+        menuX = stripX + total - 30.0f;
+    }
+
+    void panelMenuLayout(float& x, float& y, float& w, float& h) const {
+        w = 214.0f;
+        const float itemH = 28.0f;
+        h = itemH * 4.0f + 10.0f;
+        x = m_panelX + m_panelWActual - 12.0f - w;
+        y = m_panelY + headerH() + 6.0f;
+        if (y + h > m_panelY + m_panelHActual - 4.0f)
+            y = m_panelY + headerH() - h - 6.0f;
+        if (y < m_panelY + 4.0f) y = m_panelY + 4.0f;
+    }
+
+    void tabMenuLayout(float& x, float& y, float& w, float& h) const {
+        w = 168.0f;
+        const float itemH = 28.0f;
+        const int hidden = 5 - m_tabCount;
+        h = itemH * (float)hidden + 8.0f;
+        x = m_panelX + m_panelWActual - 10.0f - w;
+        y = tabsY() + kTabH + 6.0f;
+        if (y + h > m_panelY + m_panelHActual - 4.0f)
+            y = tabsY() - h - 6.0f;
+        if (y < m_panelY + 4.0f) y = m_panelY + 4.0f;
+    }
+
+    bool handleContextMenus(float mx, float my) {
+        if (m_panelMenuOpen) {
+            float x, y, w, h;
+            panelMenuLayout(x, y, w, h);
+            if (mx >= x && mx <= x + w && my >= y && my <= y + h) {
+                const int idx = (int)((my - y - 5.0f) / 28.0f);
+                if (idx >= 0 && idx < 4) {
+                    if (idx == 0) setDock(Dock::Right);
+                    else if (idx == 1) setDock(Dock::Bottom);
+                    else if (idx == 2) setDock(Dock::Window);
+                    else close();
+                }
+                m_panelMenuOpen = false;
+                return true;
+            }
+            m_panelMenuOpen = false;
+            return true; // outside click dismisses, never falls through
+        }
+        if (m_tabMenuOpen) {
+            float x, y, w, h;
+            tabMenuLayout(x, y, w, h);
+            if (mx >= x && mx <= x + w && my >= y && my <= y + h) {
+                const int row = (int)((my - y - 4.0f) / 28.0f);
+                int seen = 0;
+                int target = -1;
+                for (int i = 0; i < kTabCount; ++i) {
+                    if (i >= m_tabStart && i < m_tabStart + m_tabCount) continue;
+                    if (seen == row) target = i;
+                    ++seen;
+                }
+                if (target >= 0) m_activeTab = target;
+                m_tabMenuOpen = false;
+                return true;
+            }
+            m_tabMenuOpen = false;
+            return true;
+        }
+        return false;
+    }
+
     bool handleClick(float mx, float my, float winW, float winH) {
         if (!open) return false;
-        float pw = m_panelW, px = winW - pw;
+        updatePanelRect(winW, winH);
+        if (handleContextMenus(mx, my)) return true;
 
-        // ── Segmented tab control ──
-        if (my >= kTabY && my <= kTabY + kTabH) {
-            float cX = px + 10, cW = pw - 20, segW = cW / 5.0f;
-            if (mx >= cX && mx <= cX + cW) {
-                int idx = (int)((mx - cX) / segW);
-                if (idx < 0) idx = 0;
-                if (idx > 4) idx = 4;
-                m_activeTab = idx;
+        // ── Header 3-dot menu ──
+        float hx, hy, hs;
+        headerMenuRect(hx, hy, hs);
+        if (mx >= hx && mx <= hx + hs && my >= hy && my <= hy + hs) {
+            m_panelMenuOpen = !m_panelMenuOpen;
+            m_tabMenuOpen = false;
+            return true;
+        }
+
+        // ── Tabs / overflow control ──
+        if (my >= tabsY() && my <= tabsY() + kTabH) {
+            float stripX, stripW, menuX;
+            tabStripRects(stripX, stripW, menuX);
+            if (m_tabOverflow) {
+                float mx0, my0, mw, mh;
+                tabMenuButtonRect(mx0, my0, mw, mh);
+                if (mx >= mx0 && mx <= mx0 + mw) {
+                    m_tabMenuOpen = !m_tabMenuOpen;
+                    m_panelMenuOpen = false;
+                    return true;
+                }
+            }
+            if (mx >= stripX && mx <= stripX + stripW && m_tabCount > 0) {
+                if (m_tabOverflow && m_tabCount == 1) {
+                    m_tabMenuOpen = true;
+                } else {
+                    const float segW = (stripW - 6.0f) / (float)m_tabCount;
+                    int idx = (int)((mx - stripX - 3.0f) / segW);
+                    if (idx < 0) idx = 0;
+                    if (idx > m_tabCount - 1) idx = m_tabCount - 1;
+                    m_activeTab = m_tabStart + idx;
+                    m_tabMenuOpen = false;
+                }
                 return true;
             }
             return false;
         }
 
+        const float pw = m_panelWActual;
+        const float px = m_panelX;
+        const float top = contentY();
+        const float bottom = contentBottom();
+        if (my < top || my > bottom) return false;
+
+        const float scroll = contentScroll();
+        const float y0 = top - scroll;
+
         if (m_activeTab == 0) {
             // Inspect button
-            float bx = px + 10, by = kContentY, bw = pw - 20, bh = 34.0f;
-            if (mx >= bx && mx <= bx + bw && my >= by && my <= by + bh) {
+            float bx = px + 10, by = y0, bw = pw - 20, bh = 34.0f;
+            if (mx >= bx && mx <= bx + bw && my >= by && my <= by + bh && my >= top) {
                 toggleInspect();
                 return true;
             }
             // Clear selection button (badge row of selected node)
             if (selectedNode) {
-                float badgeY = kContentY + 42.0f + 22.0f;
+                float badgeY = y0 + 42.0f + 22.0f;
                 float cx = px + pw - 44.0f, cw = 24.0f, ch = 22.0f;
-                if (mx >= cx && mx <= cx + cw && my >= badgeY && my <= badgeY + ch) {
+                if (mx >= cx && mx <= cx + cw && my >= badgeY && my <= badgeY + ch &&
+                    my >= top) {
                     clearSelection();
                     return true;
                 }
@@ -462,23 +808,23 @@ struct DevTools {
         } else if (m_activeTab == 1) {
 #ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
             // Flash | Forge segmented renderer switch
-            float segY = kContentY + 52.0f;
+            float segY = y0 + 52.0f;
             float cW = pw - 20, half = (cW - 6.0f) * 0.5f;
-            if (my >= segY && my <= segY + 28.0f && mx >= px + 10 && mx <= px + 10 + cW) {
+            if (my >= segY && my <= segY + 28.0f && mx >= px + 10 &&
+                mx <= px + 10 + cW && my >= top) {
                 RenderMode m = (mx < px + 10 + 3.0f + half) ? RenderMode::Flash : RenderMode::Forge;
                 setRenderMode(m);
                 return true;
             }
 #endif
-            // Show damage toggle switch
-            float dy = winH - 78.0f;
-            if (mx >= px + 10 && mx <= px + pw - 10 && my >= dy && my <= dy + 30.0f) {
+            float toggleY = y0 + renderingToggleOffset();
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= toggleY &&
+                my <= toggleY + 30.0f && my >= top) {
                 m_showDamage = !m_showDamage;
                 return true;
             }
-            // Highlight repaints toggle switch
-            float ty = winH - 46.0f;
-            if (mx >= px + 10 && mx <= px + pw - 10 && my >= ty && my <= ty + 30.0f) {
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= toggleY + 28.0f &&
+                my <= toggleY + 58.0f && my >= top) {
                 m_highlightRepaints = !m_highlightRepaints;
                 if (!m_highlightRepaints) m_repaintTimers.clear();
                 return true;
@@ -486,64 +832,67 @@ struct DevTools {
         } else if (m_activeTab == 2) {
             if (netDetailOpen()) {
                 // Back button
-                if (mx >= px + 10 && mx <= px + 74 && my >= kContentY && my <= kContentY + 22) {
+                if (mx >= px + 10 && mx <= px + 74 && my >= top && my <= top + 22) {
                     m_selectedNetId = 0;
                     m_netScroll.scroll = 0.0f;
                     return true;
                 }
-                // Scrollbar drag
-                beginScrollDrag(mx, my, winW, winH, m_netScroll);
+                beginScrollDrag(mx, my);
                 if (m_netScroll.dragging) return true;
             } else {
                 // Clear requests button
                 float cbx = px + pw - 78.0f, cw = 66.0f, ch = 22.0f;
-                if (mx >= cbx && mx <= cbx + cw && my >= kContentY && my <= kContentY + ch) {
+                if (mx >= cbx && mx <= cbx + cw && my >= top && my <= top + ch) {
                     devNetClear();
                     m_netScroll.scroll = 0.0f;
                     return true;
                 }
                 // Row click → open detail view
-                float top = logViewTop();
+                float listTop = logViewTop();
                 float rowH = 24.0f;
-                if (my >= top && my <= winH - 8.0f && mx >= px + 8 && mx <= px + pw - 14.0f) {
+                if (my >= listTop && my <= bottom && mx >= px + 8 &&
+                    mx <= px + pw - 14.0f) {
                     auto entries = devNetSnapshot();
-                    int idx = (int)((my - top + m_netScroll.scroll) / rowH);
+                    int idx = (int)((my - listTop + m_netScroll.scroll) / rowH);
                     if (idx >= 0 && idx < (int)entries.size()) {
                         m_selectedNetId = entries[idx].id;
                         m_netScroll.scroll = 0.0f;
                         return true;
                     }
                 }
-                // Scrollbar drag
-                beginScrollDrag(mx, my, winW, winH, m_netScroll);
+                beginScrollDrag(mx, my);
                 if (m_netScroll.dragging) return true;
             }
         } else if (m_activeTab == 3) {
             // Clear logs button
             float cbx = px + pw - 78.0f, cw = 66.0f, ch = 22.0f;
-            if (mx >= cbx && mx <= cbx + cw && my >= kContentY && my <= kContentY + ch) {
+            if (mx >= cbx && mx <= cbx + cw && my >= top && my <= top + ch) {
                 devLogClear();
                 m_logScroll.scroll = 0.0f;
                 return true;
             }
-            // Scrollbar drag
-            beginScrollDrag(mx, my, winW, winH, m_logScroll);
+            beginScrollDrag(mx, my);
             if (m_logScroll.dragging) return true;
         } else if (m_activeTab == 4) {
             // Primary "Build logic" button
-            if (mx >= px + 10 && mx <= px + pw - 10 && my >= kBuildBtnY &&
-                my <= kBuildBtnY + 42.0f) {
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= y0 + 108.0f &&
+                my <= y0 + 150.0f && my >= top) {
                 requestBuild();
                 return true;
             }
             // Auto-build switch row
-            if (mx >= px + 10 && mx <= px + pw - 10 && my >= kBuildAutoY &&
-                my <= kBuildAutoY + 64.0f) {
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= y0 + 158.0f &&
+                my <= y0 + 222.0f && my >= top) {
                 autoBuildLogic = !autoBuildLogic;
                 if (onSetAutoBuild) onSetAutoBuild(autoBuildLogic);
                 saveConfig(winW, winH);
                 return true;
             }
+        }
+
+        if (!innerScrollTab()) {
+            beginScrollDrag(mx, my);
+            if (activeScroll().dragging) return true;
         }
         return false;
     }
@@ -551,6 +900,8 @@ struct DevTools {
     void render(GLRenderer& r, float winW, float winH, DirtyStats& ds) {
         m_frameCount++;
         m_lastStats = ds;
+        m_mainWinW = winW;
+        m_mainWinH = winH;
 
         // ── Frame timing ──
         auto now = std::chrono::steady_clock::now();
@@ -623,6 +974,14 @@ struct DevTools {
         if (selectedNode)
             drawOverlay(r, selectedNode);
 
+        // Undocked panels render in their own window via renderPanel().
+        if (m_dock != Dock::Window) drawPanel(r, winW, winH);
+    }
+
+    /// Draw only the panel into its own window (no app overlays, toast, or
+    /// floating build control). Called with that window's GL context current.
+    void renderPanel(GLRenderer& r, float winW, float winH) {
+        if (!open) return;
         drawPanel(r, winW, winH);
     }
 
@@ -831,98 +1190,390 @@ private:
         }
     }
 
+    void drawPanelScrollbar(GLRenderer& r, ScrollState& ss) {
+        const float top = contentY();
+        const float viewH = contentViewH();
+        if (ss.contentH <= viewH || viewH <= 0.0f) return;
+        const float trackX = m_panelX + m_panelWActual - 10.0f;
+        float trackBg[4] = {0.055f, 0.061f, 0.082f, 1.0f};
+        float thumbCol[4] = {0.35f, 0.37f, 0.45f, 1.0f};
+        r.drawRect(trackX, top, 6.0f, viewH, trackBg);
+        const float thumbH = std::max(24.0f, (viewH / ss.contentH) * viewH);
+        const float maxScroll = ss.contentH - viewH;
+        const float thumbY =
+            top + (maxScroll > 0.0f ? (ss.scroll / maxScroll) * (viewH - thumbH) : 0.0f);
+        r.drawRoundedRect(trackX, thumbY, 6.0f, thumbH, inspRadii(3.0), thumbCol);
+    }
+
     void drawPanel(GLRenderer& r, float winW, float winH) {
-        float pw = m_panelW, px = winW - pw;
+        updatePanelRect(winW, winH);
+        const float px = m_panelX;
+        const float py = m_panelY;
+        const float pw = m_panelWActual;
+        const float ph = m_panelHActual;
 
         // ── Panel background (opaque — the docked panel covers the app strip) ──
         float panelBg[4] = {0.055f, 0.059f, 0.076f, 1.0f};
-        r.drawRect(px, 0, pw, winH, panelBg);
+        r.drawRect(px, py, pw, ph, panelBg);
         float divider[4] = {0.13f, 0.14f, 0.18f, 1.0f};
-        r.drawRect(px, 0, 1, winH, divider);
-
-        // ── Resize handle (left edge) ──
-        float handleCol[4];
-        float handleLine[4] = {0.486f, 0.416f, 0.961f, 1.0f};
-        if (m_resizing) {
-            handleCol[0] = 0.486f; handleCol[1] = 0.416f; handleCol[2] = 0.961f; handleCol[3] = 1.0f;
+        if (m_dock == Dock::Bottom) {
+            r.drawRect(px, py, pw, 1.0f, divider);
         } else {
-            handleCol[0] = 0.19f; handleCol[1] = 0.21f; handleCol[2] = 0.28f; handleCol[3] = 1.0f;
+            r.drawRect(px, py, 1.0f, ph, divider);
         }
-        r.drawRect(px - 3, 0, 3, winH, handleCol);
-        r.drawRect(px - 3, 0, 1, winH, handleLine);
+
+        // ── Resize handle (left edge when right-docked, top edge when
+        // bottom-docked). Undocked windows resize through the OS chrome.
+        if (m_dock != Dock::Window) {
+            float handleCol[4];
+            float handleLine[4] = {0.486f, 0.416f, 0.961f, 1.0f};
+            if (m_resizing) {
+                handleCol[0] = 0.486f; handleCol[1] = 0.416f;
+                handleCol[2] = 0.961f; handleCol[3] = 1.0f;
+            } else {
+                handleCol[0] = 0.19f; handleCol[1] = 0.21f;
+                handleCol[2] = 0.28f; handleCol[3] = 1.0f;
+            }
+            if (m_dock == Dock::Right) {
+                r.drawRect(px - 3, py, 3, ph, handleCol);
+                r.drawRect(px - 3, py, 1, ph, handleLine);
+            } else {
+                r.drawRect(px, py - 3, pw, 3, handleCol);
+                r.drawRect(px, py - 3, pw, 1, handleLine);
+            }
+        }
 
         drawHeader(r, px, pw);
         drawTabs(r, px, pw);
 
-        if (m_activeTab == 0)
-            drawElementsTab(r, px, kContentY, pw);
-        else if (m_activeTab == 1)
-            drawRenderingTab(r, px, kContentY, pw, winH);
-        else if (m_activeTab == 2)
-            drawNetworkTab(r, px, kContentY, pw, winH);
-        else if (m_activeTab == 3)
-            drawLogsTab(r, px, kContentY, pw, winH);
-        else
-            drawBuildTab(r, px, kContentY, pw);
+        const float top = contentY();
+        const float bottom = contentBottom();
+        const float listBottom = py + ph;
+
+        if (innerScrollTab()) {
+            if (m_activeTab == 2)
+                drawNetworkTab(r, px, top, pw, listBottom);
+            else
+                drawLogsTab(r, px, top, pw, listBottom);
+        } else {
+            ScrollState& ss = m_tabScroll[m_activeTab];
+            ss.viewH = contentViewH();
+            const float y0 = top - ss.scroll;
+            r.beginClip(px, top, pw, ss.viewH);
+            float contentH = 0.0f;
+            if (m_activeTab == 0)
+                contentH = drawElementsTab(r, px, y0, pw);
+            else if (m_activeTab == 1)
+                contentH = drawRenderingTab(r, px, y0, pw);
+            else
+                contentH = drawBuildTab(r, px, y0, pw);
+            r.endClip();
+            ss.contentH = contentH;
+            if (ss.contentH <= ss.viewH) ss.scroll = 0.0f;
+            clampScroll(ss);
+            drawPanelScrollbar(r, ss);
+        }
+
+        // Menus paint above content, in this order so the header menu wins.
+        if (m_tabMenuOpen && m_tabOverflow) drawTabMenu(r);
+        if (m_panelMenuOpen) drawPanelMenu(r);
+        (void)bottom;
     }
 
-    // ── Branded header: logo mark + morph wordmark ──
+    void drawDots(GLRenderer& r, float cx, float cy, float color[4], bool vertical) {
+        for (int i = -1; i <= 1; ++i) {
+            const float x = vertical ? cx - 1.5f : cx + (float)i * 5.0f - 1.5f;
+            const float y = vertical ? cy + (float)i * 5.0f - 1.5f : cy - 1.5f;
+            r.drawRoundedRect(x, y, 3.0f, 3.0f, inspRadii(1.5f), color);
+        }
+    }
+
+    // ── Branded header: logo mark + morph wordmark + panel menu ──
     void drawHeader(GLRenderer& r, float px, float pw) {
+        const float py = m_panelY;
+        const bool compact = compactHeader();
+        const float hh = headerH();
         // Accent stripe along the top
         float stripe[4] = {0.486f, 0.416f, 0.961f, 1.0f};
-        r.drawRect(px, 0, pw, 3, stripe);
+        r.drawRect(px, py, pw, 3, stripe);
 
         float headerBg[4] = {0.086f, 0.094f, 0.122f, 1.0f};
-        r.drawRect(px, 3, pw, kHeaderH - 3, headerBg);
+        r.drawRect(px, py + 3, pw, hh - 3, headerBg);
 
-        // Logo mark
-        float logoBg[4] = {0.486f, 0.416f, 0.961f, 1.0f};
-        r.drawRoundedRect(px + 12, 11, 28, 28, inspRadii(8), logoBg);
-        float mw = r.measureTextWidth("m", 17.0f, CSS::FontWeight::Bold);
         float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        drawTextAt(r, "m", px + 12 + (28.0f - mw) * 0.5f, 15.0f, white, 17.0f, CSS::FontWeight::Bold);
+        if (compact) {
+            // Short panel: compact mark and single-line wordmark.
+            float logoBg[4] = {0.486f, 0.416f, 0.961f, 1.0f};
+            r.drawRoundedRect(px + 12, py + 9, 22, 22, inspRadii(6), logoBg);
+            float mw = r.measureTextWidth("m", 14.0f, CSS::FontWeight::Bold);
+            drawTextAt(r, "m", px + 12 + (22.0f - mw) * 0.5f, py + 14.0f, white,
+                       14.0f, CSS::FontWeight::Bold);
+            if (pw >= 220.0f) {
+                float word[4] = {0.94f, 0.95f, 0.98f, 1.0f};
+                drawTextAt(r, "morph", px + 42, py + 11.0f, word, 15.0f,
+                           CSS::FontWeight::Bold);
+            }
+        } else {
+            // Logo mark
+            float logoBg[4] = {0.486f, 0.416f, 0.961f, 1.0f};
+            r.drawRoundedRect(px + 12, py + 11, 28, 28, inspRadii(8), logoBg);
+            float mw = r.measureTextWidth("m", 17.0f, CSS::FontWeight::Bold);
+            drawTextAt(r, "m", px + 12 + (28.0f - mw) * 0.5f, py + 15.0f, white,
+                       17.0f, CSS::FontWeight::Bold);
 
-        // Wordmark + subtitle
-        float word[4] = {0.94f, 0.95f, 0.98f, 1.0f};
-        drawTextAt(r, "morph", px + 50, 9.0f, word, 17.0f, CSS::FontWeight::Bold);
-        float sub[4] = {0.49f, 0.52f, 0.62f, 1.0f};
-        drawTextAt(r, "DEVELOPER TOOLS", px + 51, 31.0f, sub, 9.0f, CSS::FontWeight::Bold);
+            // Wordmark needs room; below ~300px the logo and controls are enough.
+            if (pw >= 300.0f) {
+                float word[4] = {0.94f, 0.95f, 0.98f, 1.0f};
+                drawTextAt(r, "morph", px + 50, py + 9.0f, word, 17.0f,
+                           CSS::FontWeight::Bold);
+                float sub[4] = {0.49f, 0.52f, 0.62f, 1.0f};
+                drawTextAt(r, "DEVELOPER TOOLS", px + 51, py + 31.0f, sub, 9.0f,
+                           CSS::FontWeight::Bold);
+            }
+        }
 
-        // F12 key-cap chip
-        float chipBg[4] = {0.12f, 0.13f, 0.17f, 1.0f};
-        float chipBorder[4] = {0.18f, 0.20f, 0.26f, 1.0f};
-        r.drawBorderedRoundedRect(px + pw - 58, 13, 44, 22, inspRadii(6), chipBg, 1.0f, chipBorder);
-        float chipCol[4] = {0.55f, 0.58f, 0.68f, 1.0f};
-        drawTextAt(r, "F12", px + pw - 53, 17.0f, chipCol, 10.0f, CSS::FontWeight::Bold);
+        // Panel / dock menu button.
+        float hx, hy, hs;
+        headerMenuRect(hx, hy, hs);
+        bool hover = mouseX >= hx && mouseX <= hx + hs && mouseY >= hy && mouseY <= hy + hs;
+        if (m_panelMenuOpen || hover) {
+            float bg[4] = {1.0f, 1.0f, 1.0f, m_panelMenuOpen ? 0.11f : 0.06f};
+            r.drawRoundedRect(hx, hy, hs, hs, inspRadii(6), bg);
+        }
+        float dots[4] = {0.68f, 0.70f, 0.78f, 1.0f};
+        drawDots(r, hx + hs * 0.5f, hy + hs * 0.5f, dots, true);
     }
 
-    // ── Segmented pill tab control ──
+    // Self-drawn 14x14 icons — no image assets. The caller passes the
+    // top-left of the icon box and the color; strokes are built from the
+    // same rounded-rect primitives as the rest of the panel.
+    static void drawTabIcon(GLRenderer& r, int idx, float x, float y,
+                            float col[4]) {
+        switch (idx) {
+            case 0: // Elements — selection box with corner handles.
+                r.drawRect(x + 3.0f, y + 3.0f, 8.0f, 1.2f, col);
+                r.drawRect(x + 3.0f, y + 10.4f, 8.0f, 1.2f, col);
+                r.drawRect(x + 3.0f, y + 3.0f, 1.2f, 8.6f, col);
+                r.drawRect(x + 9.8f, y + 3.0f, 1.2f, 8.6f, col);
+                r.drawRoundedRect(x + 1.4f, y + 1.4f, 3.0f, 3.0f, inspRadii(1.0f), col);
+                r.drawRoundedRect(x + 9.6f, y + 1.4f, 3.0f, 3.0f, inspRadii(1.0f), col);
+                r.drawRoundedRect(x + 1.4f, y + 9.6f, 3.0f, 3.0f, inspRadii(1.0f), col);
+                r.drawRoundedRect(x + 9.6f, y + 9.6f, 3.0f, 3.0f, inspRadii(1.0f), col);
+                break;
+            case 1: // Rendering — stepped play glyph.
+                r.drawRoundedRect(x + 3.0f, y + 2.4f, 2.6f, 9.2f, inspRadii(1.0f), col);
+                r.drawRoundedRect(x + 5.7f, y + 4.1f, 2.6f, 5.8f, inspRadii(1.0f), col);
+                r.drawRoundedRect(x + 8.4f, y + 5.7f, 2.4f, 2.6f, inspRadii(1.0f), col);
+                break;
+            case 2: // Network — traffic bars.
+                r.drawRoundedRect(x + 2.4f, y + 8.0f, 2.6f, 4.0f, inspRadii(1.0f), col);
+                r.drawRoundedRect(x + 5.9f, y + 5.2f, 2.6f, 6.8f, inspRadii(1.0f), col);
+                r.drawRoundedRect(x + 9.4f, y + 2.4f, 2.6f, 9.6f, inspRadii(1.0f), col);
+                break;
+            case 3: // Logs — bulleted lines.
+                for (int i = 0; i < 3; ++i) {
+                    r.drawRoundedRect(x + 2.0f, y + 2.6f + (float)i * 4.0f, 2.4f,
+                                      2.4f, inspRadii(1.2f), col);
+                    r.drawRoundedRect(x + 6.2f, y + 3.1f + (float)i * 4.0f,
+                                      7.0f - (float)i * 1.6f, 1.4f,
+                                      inspRadii(0.7f), col);
+                }
+                break;
+            case 4: // Build — compact hammer.
+                r.drawRoundedRect(x + 2.0f, y + 2.2f, 10.0f, 4.2f,
+                                  inspRadii(1.4f), col);
+                r.drawRoundedRect(x + 5.8f, y + 6.4f, 2.8f, 7.0f,
+                                  inspRadii(1.2f), col);
+                break;
+            case 5: // Dock right.
+            {
+                float none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                r.drawBorderedRoundedRect(x + 2.0f, y + 2.0f, 10.0f, 10.0f,
+                                          inspRadii(2.0f), none, 1.1f, col);
+                r.drawRoundedRect(x + 8.0f, y + 3.0f, 3.0f, 8.0f,
+                                  inspRadii(1.0f), col);
+                break;
+            }
+            case 6: // Dock bottom.
+            {
+                float none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                r.drawBorderedRoundedRect(x + 2.0f, y + 2.0f, 10.0f, 10.0f,
+                                          inspRadii(2.0f), none, 1.1f, col);
+                r.drawRoundedRect(x + 3.0f, y + 8.0f, 8.0f, 3.0f,
+                                  inspRadii(1.0f), col);
+                break;
+            }
+            case 7: // Undock to window.
+            {
+                float none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                r.drawBorderedRoundedRect(x + 1.5f, y + 1.5f, 8.0f, 8.0f,
+                                          inspRadii(1.6f), none, 1.1f, col);
+                r.drawRoundedRect(x + 5.0f, y + 5.0f, 7.5f, 7.5f,
+                                  inspRadii(1.6f), col);
+                break;
+            }
+            case 8: // Close — stop square.
+                r.drawRoundedRect(x + 2.5f, y + 2.5f, 9.0f, 9.0f,
+                                  inspRadii(2.0f), col);
+                break;
+        }
+    }
+
+    // ── Segmented pill tabs with browser-style overflow ──
     void drawTabs(GLRenderer& r, float px, float pw) {
-        float containerW = pw - 20.0f, segW = (containerW - 6.0f) / 5.0f;
+        const float py = tabsY();
+        const float containerW = pw - 20.0f;
         float containerBg[4] = {0.043f, 0.047f, 0.063f, 1.0f};
-        r.drawRoundedRect(px + 10, kTabY, containerW, kTabH, inspRadii(8), containerBg);
+        r.drawRoundedRect(px + 10, py, containerW, kTabH, inspRadii(9), containerBg);
 
         const char* labels[5] = {"Elements", "Render", "Network", "Logs", "Build"};
-        for (int i = 0; i < 5; i++) {
-            float pillX = px + 10 + 3 + segW * i;
+        float textW[5];
+        float maxNatural = 0.0f;
+        for (int i = 0; i < kTabCount; ++i) {
+            textW[i] = r.measureTextWidth(labels[i], 10.0f, CSS::FontWeight::Bold);
+            maxNatural = std::max(maxNatural, std::max(textW[i], 14.0f) + 10.0f);
+        }
+
+        // Keep every tab while even the tight icon-over-label slices fit;
+        // otherwise show a window of tabs around the active one and put the
+        // rest in the 3-dot menu.
+        const float needAll = maxNatural * (float)kTabCount + 6.0f;
+        int start = 0;
+        int count = kTabCount;
+        bool overflow = false;
+        if (needAll > containerW) {
+            overflow = true;
+            const float tabSpace = containerW - 34.0f;
+            for (int k = kTabCount; k >= 1; --k) {
+                const int st = std::clamp(m_activeTab - k / 2, 0, kTabCount - k);
+                float maxVisible = 0.0f;
+                for (int v = 0; v < k; ++v) {
+                    const int i = st + v;
+                    maxVisible = std::max(maxVisible,
+                                          std::max(textW[i], 14.0f) + 10.0f);
+                }
+                const float segW = (tabSpace - 6.0f) / (float)k;
+                if (segW >= maxVisible || k == 1) {
+                    start = st;
+                    count = k;
+                    break;
+                }
+            }
+        }
+        m_tabStart = start;
+        m_tabCount = count;
+        m_tabOverflow = overflow;
+        if (!overflow) m_tabMenuOpen = false;
+
+        float stripX, stripW, menuX;
+        tabStripRects(stripX, stripW, menuX);
+        const float segW = (stripW - 6.0f) / (float)m_tabCount;
+        for (int v = 0; v < m_tabCount; ++v) {
+            const int i = m_tabStart + v;
+            const float pillX = stripX + 3.0f + segW * (float)v;
             if (m_activeTab == i) {
                 float pill[4] = {0.486f, 0.416f, 0.961f, 1.0f};
-                r.drawRoundedRect(pillX, kTabY + 3, segW, kTabH - 6, inspRadii(6), pill);
+                r.drawRoundedRect(pillX, py + 3, segW, kTabH - 6, inspRadii(6), pill);
             }
-            float tw = r.measureTextWidth(labels[i], 11.0f, CSS::FontWeight::Bold);
             float col[4];
             if (m_activeTab == i) {
                 col[0] = 1.0f; col[1] = 1.0f; col[2] = 1.0f; col[3] = 1.0f;
             } else {
                 col[0] = 0.50f; col[1] = 0.53f; col[2] = 0.64f; col[3] = 1.0f;
             }
-            drawTextAt(r, labels[i], pillX + (segW - tw) * 0.5f, kTabY + 5.0f,
-                       col, 11.0f, CSS::FontWeight::Bold);
+            const float tw = textW[i];
+            const bool sideBySide = segW >= tw + 22.0f;
+            if (sideBySide) {
+                const float contentW = 14.0f + 4.0f + tw;
+                const float iconX = pillX + (segW - contentW) * 0.5f;
+                drawTabIcon(r, i, iconX, py + (kTabH - 14.0f) * 0.5f, col);
+                drawTextAt(r, labels[i], iconX + 18.0f, py + (kTabH - 12.0f) * 0.5f,
+                           col, 10.0f, CSS::FontWeight::Bold);
+            } else {
+                drawTabIcon(r, i, pillX + (segW - 14.0f) * 0.5f, py + 6.0f, col);
+                drawTextAt(r, labels[i], pillX + (segW - tw) * 0.5f, py + 22.0f,
+                           col, 10.0f, CSS::FontWeight::Bold);
+            }
+        }
+
+        if (!m_tabOverflow) return;
+
+        // Overflow button: only present while at least one tab is hidden.
+        float bx, by, bw, bh;
+        tabMenuButtonRect(bx, by, bw, bh);
+        bool hover = mouseX >= bx && mouseX <= bx + bw && mouseY >= by && mouseY <= by + bh;
+        if (m_tabMenuOpen || hover) {
+            float bg[4] = {1.0f, 1.0f, 1.0f, m_tabMenuOpen ? 0.12f : 0.06f};
+            r.drawRoundedRect(bx + 3.0f, by + 5.0f, bw - 6.0f, bh - 10.0f, inspRadii(6), bg);
+        }
+        float dots[4] = {0.66f, 0.69f, 0.78f, 1.0f};
+        drawDots(r, bx + bw * 0.5f, by + bh * 0.5f, dots, true);
+    }
+
+    void drawMenuShell(GLRenderer& r, float x, float y, float w, float h) {
+        float shadow[4] = {0.0f, 0.0f, 0.0f, 0.30f};
+        r.drawRoundedRect(x + 1.0f, y + 4.0f, w, h, inspRadii(9), shadow);
+        float bg[4] = {0.075f, 0.082f, 0.108f, 0.99f};
+        float border[4] = {0.18f, 0.20f, 0.26f, 1.0f};
+        r.drawBorderedRoundedRect(x, y, w, h, inspRadii(9), bg, 1.0f, border);
+    }
+
+    void drawMenuRow(GLRenderer& r, float x, float y, float w, float h,
+                     const char* label, bool active, bool danger = false,
+                     int icon = -1) {
+        bool hover = mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h;
+        if (hover) {
+            float bg[4] = {1.0f, 1.0f, 1.0f, 0.07f};
+            r.drawRoundedRect(x + 4.0f, y + 2.0f, w - 8.0f, h - 4.0f, inspRadii(5), bg);
+        }
+        float col[4] = {0.80f, 0.82f, 0.89f, 1.0f};
+        if (danger) { col[0] = 0.95f; col[1] = 0.42f; col[2] = 0.36f; }
+        else if (active) { col[0] = 0.78f; col[1] = 0.74f; col[2] = 1.0f; }
+        if (icon >= 0) {
+            // Center the 14px glyph in the 28px row.
+            drawTabIcon(r, icon, x + 12.0f, y + (h - 14.0f) * 0.5f, col);
+        }
+        drawTextAt(r, label, x + (icon >= 0 ? 34.0f : 14.0f), y + 7.0f, col, 11.0f,
+                   active ? CSS::FontWeight::Bold : CSS::FontWeight::Normal);
+        if (active) {
+            float mark[4] = {0.486f, 0.416f, 0.961f, 1.0f};
+            r.drawRoundedRect(x + w - 20.0f, y + h * 0.5f - 2.0f, 8.0f, 4.0f,
+                              inspRadii(2.0f), mark);
+        }
+    }
+
+    void drawTabMenu(GLRenderer& r) {
+        if (!m_tabOverflow) return;
+        float x, y, w, h;
+        tabMenuLayout(x, y, w, h);
+        drawMenuShell(r, x, y, w, h);
+        const char* labels[5] = {"Elements", "Render", "Network", "Logs", "Build"};
+        int row = 0;
+        for (int i = 0; i < kTabCount; ++i) {
+            if (i >= m_tabStart && i < m_tabStart + m_tabCount) continue;
+            drawMenuRow(r, x, y + 4.0f + 28.0f * (float)row, w, 28.0f, labels[i],
+                        m_activeTab == i, false, i);
+            ++row;
+        }
+    }
+
+    void drawPanelMenu(GLRenderer& r) {
+        float x, y, w, h;
+        panelMenuLayout(x, y, w, h);
+        drawMenuShell(r, x, y, w, h);
+        const char* labels[4] = {"Dock right", "Dock bottom", "Undock to window",
+                                 "Close DevTools"};
+        for (int i = 0; i < 4; ++i) {
+            bool active = (i == 0 && m_dock == Dock::Right) ||
+                          (i == 1 && m_dock == Dock::Bottom) ||
+                          (i == 2 && m_dock == Dock::Window);
+            drawMenuRow(r, x, y + 5.0f + 28.0f * i, w, 28.0f, labels[i], active,
+                        i == 3, 5 + i);
         }
     }
 
     // ── Experimental logic build tab ──
-    void drawBuildTab(GLRenderer& r, float px, float y0, float pw) {
+    float drawBuildTab(GLRenderer& r, float px, float y0, float pw) {
         float cardX = px + 10, cardW = pw - 20;
         drawSectionLabel(r, px + 22, y0, "LOGIC BUILD");
 
@@ -937,7 +1588,7 @@ private:
         drawTextAt(r, tag, tagX + 7.0f, y0 - 3.0f, tagCol, tagSize, CSS::FontWeight::Bold);
 
         // Status card
-        drawCard(r, cardX, kBuildStatusY, cardW, 76);
+        drawCard(r, cardX, y0 + kBuildStatusY, cardW, 76);
         float green[4] = {0.12f, 0.79f, 0.54f, 1.0f};
         float amber[4] = {0.95f, 0.70f, 0.20f, 1.0f};
         float red[4] = {0.95f, 0.36f, 0.30f, 1.0f};
@@ -951,14 +1602,14 @@ private:
                            : logicFailed ? red
                            : logicStale ? amber
                                         : green;
-        drawRow(r, px + 22, kBuildStatusY + 10, "Status", status, statusCol);
-        drawRow(r, px + 22, kBuildStatusY + 29, "Mode",
+        drawRow(r, px + 22, y0 + kBuildStatusY + 10, "Status", status, statusCol);
+        drawRow(r, px + 22, y0 + kBuildStatusY + 29, "Mode",
                 autoBuildLogic ? "auto" : "manual", dim);
-        drawTextAt(r, "CSS and layout reload instantly.", px + 22, kBuildStatusY + 50,
-                   dim, 9.5f, CSS::FontWeight::Normal);
+        drawTextAt(r, "CSS and layout reload instantly.", px + 22,
+                   y0 + kBuildStatusY + 50, dim, 9.5f, CSS::FontWeight::Normal);
 
         // Primary build button
-        float by = kBuildBtnY;
+        float by = y0 + kBuildBtnY;
         float btnBg[4];
         float btnBorder[4];
         if (logicBuilding) {
@@ -994,7 +1645,7 @@ private:
         }
 
         // Auto-build card
-        float ay = kBuildAutoY;
+        float ay = y0 + kBuildAutoY;
         drawCard(r, cardX, ay, cardW, 64);
         float lbl[4] = {0.85f, 0.87f, 0.92f, 1.0f};
         drawTextAt(r, "Auto-build logic", px + 22, ay + 9, lbl, 11.0f, CSS::FontWeight::Bold);
@@ -1015,13 +1666,16 @@ private:
             "Logic and markup changes apply after a build.";
         auto lines = wrapLogText(r, note, cardW - 24.0f, 9.5f);
         float body[4] = {0.46f, 0.49f, 0.59f, 1.0f};
-        for (size_t i = 0; i < lines.size() && i < 6; i++) {
+        const size_t shown = std::min<size_t>(lines.size(), 6);
+        for (size_t i = 0; i < shown; i++) {
             drawTextAt(r, lines[i], px + 22, ny + (float)i * 13.0f, body, 9.5f,
                        CSS::FontWeight::Normal);
         }
+        const float savedY = ny + (float)std::max<size_t>(shown, 1) * 13.0f + 4.0f;
         float saved[4] = {0.38f, 0.41f, 0.50f, 1.0f};
-        drawTextAt(r, "Settings persist in .morph/devtools.json", px + 22,
-                   ny + 6.0f * 13.0f + 4.0f, saved, 8.5f, CSS::FontWeight::Normal);
+        drawTextAt(r, "Settings persist in .morph/devtools.json", px + 22, savedY,
+                   saved, 8.5f, CSS::FontWeight::Normal);
+        return savedY + 16.0f - y0;
     }
 
     // Floating manual-build control (drawn even with the panel closed).
@@ -1135,7 +1789,7 @@ private:
         r.drawRoundedRect(x + 5.5f, y + 7, 4, 12, inspRadii(2.0f), handle);
     }
 
-    void drawElementsTab(GLRenderer& r, float px, float y0, float pw) {
+    float drawElementsTab(GLRenderer& r, float px, float y0, float pw) {
         // ── Primary inspect button ──
         float btnBg[4], btnCol[4];
         if (inspecting) {
@@ -1162,9 +1816,11 @@ private:
             drawTextAt(r, "to inspect it live", px + 22, cy + 31, hintCol, 11.0f, CSS::FontWeight::Normal);
             drawTextAt(r, "Click to lock the selection", px + 22, cy + 48, hintCol, 11.0f, CSS::FontWeight::Normal);
         }
+        const float infoH = (selectedNode || hoveredNode) ? 435.0f : 76.0f;
+        return 42.0f + infoH + 8.0f;
     }
 
-    void drawRenderingTab(GLRenderer& r, float px, float y0, float pw, float winH) {
+    float drawRenderingTab(GLRenderer& r, float px, float y0, float pw) {
         auto& ds = m_lastStats;
         char buf[160];
         float cardX = px + 10, cardW = pw - 20;
@@ -1233,7 +1889,7 @@ private:
         drawCard(r, cardX, y, cardW, cardH);
         drawSectionLabel(r, px + 22, y + 6, "FORGE");
         ry = y + 26.0f;
-        float winArea = (px + pw) * winH;
+        const float winArea = m_mainWinW * m_mainWinH;
         float dmgPct = winArea > 0.0f ? (ds.damageArea * 100.0f / winArea) : 0.0f;
         snprintf(buf, sizeof(buf), "%d px (%.1f%%)", ds.damageArea, dmgPct);
         drawRow(r, px + 22, ry, "Damage", buf, ds.damageArea > 0 ? red : green); ry += 17.0f;
@@ -1263,14 +1919,18 @@ private:
         snprintf(buf, sizeof(buf), "%.0f%%", paintSavings);
         drawRow(r, px + 22, ry, "Paint saved", buf, paintSavings > 50 ? green : red);
 
-        // ── Footer toggles ──
-        float ty = winH - 78.0f;
+        y += cardH + 8.0f;
+
+        // ── Inspector toggles (scroll with the content; previously pinned
+        // to the window bottom and overlapping the cards above) ──
+        const float ty = y;
         drawCard(r, cardX, ty, cardW, 62);
         float lbl[4] = {0.80f, 0.82f, 0.89f, 1.0f};
         drawTextAt(r, "Show damage", px + 22, ty + 8.0f, lbl, 11.0f, CSS::FontWeight::Normal);
         drawSwitch(r, px + pw - 58.0f, ty + 6.0f, m_showDamage);
         drawTextAt(r, "Highlight repaints", px + 22, ty + 36.0f, lbl, 11.0f, CSS::FontWeight::Normal);
         drawSwitch(r, px + pw - 58.0f, ty + 34.0f, m_highlightRepaints);
+        return ty + 62.0f + 8.0f - y0;
     }
 
     void drawRendererCard(GLRenderer& r, float px, float y0, float pw) {
@@ -1343,12 +2003,14 @@ private:
     }
 
     float logViewTop() const {
+        // Panel-relative: contentY() already accounts for bottom docking and
+        // the undocked window origin.
         if (m_activeTab == 2) {
             // Network list starts below toolbar+summary card; detail view
             // starts below its toolbar row.
-            return netDetailOpen() ? (kContentY + 30.0f) : (kContentY + 56.0f);
+            return netDetailOpen() ? (contentY() + 30.0f) : (contentY() + 56.0f);
         }
-        return kContentY + 30.0f;
+        return contentY() + 30.0f;
     }
 
     bool netDetailOpen() const { return m_selectedNetId != 0; }
