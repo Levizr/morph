@@ -60,6 +60,8 @@ The philosophy: stay native whenever provably safe. `std::string` instead of `Js
 
 Returned scalars stay on the stack — no `unique_ptr` for an `int` going home to its caller. That restraint is the whole aesthetic: smart pointers only where semantically required, never as decoration.
 
+A binding can also be captured by a closure created *inside its own initializer*: `const id = setInterval(() => clearInterval(id), 100)`. Copying the still-empty `shared_ptr` into that callback would freeze a null handle, and capturing the stack variable by reference would dangle once the enclosing function returns. The analyzer records these self-capturing initializers (`self_captured_inits`), and the emitter publishes the binding through a heap cell first: the callback captures the cell's owner by value, while the binding becomes a reference into the cell that the post-initializer assignment fills. This is what keeps `clearInterval(id)` pointing at the real timer handle in both build and dev.
+
 **Step 5 — Linkage/decoration.** `static` at file scope, `const`-folding for `Js*` scalars, and the verdict recorded in `ctx.var_types` so later references stay consistent.
 
 ## The fixpoints, demystified

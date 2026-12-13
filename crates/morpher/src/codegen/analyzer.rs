@@ -177,6 +177,15 @@ pub struct EscapeAnalyzer {
     /// closure is invisible and the closure captures nothing
     /// (docs/dev/bugs#4). Consulted only by the capture gate.
     arrow_scope_names: Vec<HashSet<String>>,
+    /// Initializer spans whose closure reads the binding being initialized
+    /// (`const id = setInterval(() => clearInterval(id), n)`). The emitter
+    /// must publish such a binding through a heap cell before running the
+    /// initializer, or the callback would capture an empty shared_ptr.
+    self_captured_inits: HashSet<u32>,
+    /// Declarations whose initializer is currently being analyzed, outermost
+    /// first. A capture of any of these names inside a nested function is a
+    /// self-capture of that declaration.
+    declaring_inits: Vec<(String, u32)>,
     narrow_splits: Vec<NarrowSplit>,
     last_reads: HashMap<String, HashMap<String, u32>>,
 }
@@ -278,6 +287,8 @@ impl EscapeAnalyzer {
             branch_depth: 0,
             func_depth: 0,
             arrow_scope_names: Vec::new(),
+            self_captured_inits: HashSet::new(),
+            declaring_inits: Vec::new(),
             narrow_splits: Vec::new(),
             last_reads: HashMap::new(),
         }
@@ -315,6 +326,7 @@ impl EscapeAnalyzer {
             async_functions: self.async_functions.clone(),
             comparison_signatures: self.comparison_signatures.iter().cloned().collect(),
             closure_captures: self.closure_vars.clone(),
+            self_captured_inits: self.self_captured_inits.clone(),
             narrow_splits: self.narrow_splits.clone(),
             last_read_spans: self.last_reads.clone(),
         }
@@ -1106,9 +1118,10 @@ impl EscapeAnalyzer {
 
     fn analyze_variable_declaration(&mut self, d: &VariableDeclaration) {
         for decl in &d.declarations {
-            if let Some(init) = &decl.init {
-                self.analyze_expression(init);
-            }
+            // Declarations are in scope inside their own initializer (JS
+            // TDZ aside), so register the binding first. A closure created
+            // by the initializer that reads it is then recognized as a
+            // capture and the binding is boxed with shared ownership.
             match &decl.id {
                 BindingPattern::BindingIdentifier(id) => {
                     self.analyze_identifier_declaration(
@@ -1123,6 +1136,11 @@ impl EscapeAnalyzer {
                             self.widens.insert(id.name.to_string(), WidenedType::ToJsLateValue);
                         }
                     }
+                    if let Some(init) = &decl.init {
+                        self.declaring_inits.push((id.name.to_string(), init.span().start));
+                        self.analyze_expression(init);
+                        self.declaring_inits.pop();
+                    }
                 }
                 pattern => {
                     self.analyze_destructured_pattern(
@@ -1131,6 +1149,9 @@ impl EscapeAnalyzer {
                         self.current_scope_depth == 0,
                         d.kind == VariableDeclarationKind::Let,
                     );
+                    if let Some(init) = &decl.init {
+                        self.analyze_expression(init);
+                    }
                 }
             }
         }
@@ -1775,6 +1796,7 @@ impl EscapeAnalyzer {
                 .entry(self.current_function.clone().unwrap_or_default())
                 .or_default()
                 .insert(var.clone());
+            self.note_self_capture(var);
         }
         self.arrow_scope_names.pop();
 
@@ -1787,6 +1809,19 @@ impl EscapeAnalyzer {
     }
 
     fn analyze_function_expression(&mut self, f: &Function) {
+        // Function expressions may outlive the expression that created
+        // them, so reads of enclosing bindings are closure captures just
+        // like arrow reads.
+        let mut captured = HashSet::new();
+        self.find_captured_vars_in_function_body(f, &mut captured);
+        for var in &captured {
+            self.mark_escape(var, EscapeKind::ClosureCapture);
+            self.closure_vars
+                .entry(self.current_function.clone().unwrap_or_default())
+                .or_default()
+                .insert(var.clone());
+            self.note_self_capture(var);
+        }
         self.analyze_function(f);
     }
 
@@ -2495,6 +2530,16 @@ impl EscapeAnalyzer {
             || self.arrow_scope_names.iter().any(|scope| scope.contains(name))
     }
 
+    /// Record that a closure inside one or more active initializers reads
+    /// the binding that initializer is defining.
+    fn note_self_capture(&mut self, name: &str) {
+        for (declared, span) in &self.declaring_inits {
+            if declared == name {
+                self.self_captured_inits.insert(*span);
+            }
+        }
+    }
+
     fn current_site(&self) -> StmtSite {
         StmtSite {
             index: self.statement_index,
@@ -2673,6 +2718,9 @@ pub struct AnalysisResult {
     pub async_functions: HashSet<String>,
     pub comparison_signatures: Vec<ComparisonSignature>,
     pub closure_captures: HashMap<String, HashSet<String>>,
+    /// Initializer span starts whose nested closure captures the binding
+    /// being initialized.
+    pub self_captured_inits: HashSet<u32>,
     pub narrow_splits: Vec<NarrowSplit>,
     pub last_read_spans: HashMap<String, HashMap<String, u32>>,
 }
@@ -2731,6 +2779,36 @@ mod tests {
             "    return () => clearInterval(id);\n}\n",
         ));
         assert_eq!(result.escapes.get("id"), Some(&EscapeKind::ClosureCapture));
+    }
+
+    #[test]
+    fn function_body_self_referencing_timer_handle_is_captured() {
+        // Regression: a `const` declared in a plain function body is in
+        // scope inside its own initializer. The timer callback reads the
+        // handle, so the binding must be boxed with shared ownership and
+        // the emitter is told that the initializer self-captures.
+        let result = analyze_source(concat!(
+            "function start() {\n",
+            "    let ticks = 0;\n",
+            "    const interval = setInterval(() => {\n",
+            "        ticks++;\n",
+            "        if (ticks >= 2) {\n",
+            "            clearInterval(interval);\n",
+            "        }\n",
+            "    }, 100);\n}\n",
+        ));
+        assert_eq!(result.escapes.get("interval"), Some(&EscapeKind::ClosureCapture));
+        assert!(
+            result.closure_captures.get("start").is_some_and(|vars| vars.contains("interval")),
+            "captures: {:?}",
+            result.closure_captures
+        );
+        assert_eq!(
+            result.self_captured_inits.len(),
+            1,
+            "self captures: {:?}",
+            result.self_captured_inits
+        );
     }
 
     #[test]

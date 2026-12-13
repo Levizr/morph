@@ -95,6 +95,11 @@ pub struct Ctx {
     pub contextual_param_types: HashMap<u32, String>,
     pub shared_ptr_vars: HashSet<String>,
     pub unique_ptr_vars: HashSet<String>,
+    /// Shared bindings currently being initialized through a heap cell,
+    /// mapped to an owning cell variable. Initializer closures capture the
+    /// cell (not the still-empty shared_ptr) by value so the cell outlives
+    /// the frame; the binding itself is a reference into that cell.
+    pub deferred_shared_boxes: HashMap<String, String>,
     pub fn_expr_depth: usize,
     pub fn_body_depth: usize,
     pub arrow_depth: usize,
@@ -159,6 +164,7 @@ impl Default for Ctx {
             contextual_param_types: HashMap::new(),
             shared_ptr_vars: HashSet::new(),
             unique_ptr_vars: HashSet::new(),
+            deferred_shared_boxes: HashMap::new(),
             fn_expr_depth: 0,
             fn_body_depth: 0,
             arrow_depth: 0,
@@ -211,6 +217,7 @@ impl Ctx {
             contextual_param_types: self.contextual_param_types.clone(),
             shared_ptr_vars: self.shared_ptr_vars.clone(),
             unique_ptr_vars: self.unique_ptr_vars.clone(),
+            deferred_shared_boxes: self.deferred_shared_boxes.clone(),
             fn_expr_depth: self.fn_expr_depth,
             fn_body_depth: self.fn_body_depth,
             arrow_depth: self.arrow_depth,
@@ -260,6 +267,9 @@ impl Ctx {
         }
         for v in child.unique_ptr_vars {
             self.unique_ptr_vars.insert(v);
+        }
+        for (k, v) in child.deferred_shared_boxes {
+            self.deferred_shared_boxes.insert(k, v);
         }
         for v in child.async_fns {
             self.async_fns.insert(v);

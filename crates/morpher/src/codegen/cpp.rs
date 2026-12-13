@@ -3418,6 +3418,45 @@ impl<'a> CppTranslator<'a> {
         kind: &str,
     ) -> Option<String> {
         let storage = self.declarator_storage(d, name);
+        let self_captured = d.init.as_ref().map(|init| init.span().start).is_some_and(|span| {
+            self.analysis
+                .as_ref()
+                .is_some_and(|analysis| analysis.self_captured_inits.contains(&span))
+        }) && storage.alloc_type.starts_with("std::shared_ptr<");
+        if self_captured {
+            // `const id = setInterval(() => clearInterval(id), n)` reads the
+            // binding from inside its own initializer. Publish the boxed
+            // binding through a heap cell first: the callback captures the
+            // cell by value (it outlives the frame), and the assignment
+            // below fills it before any timer can fire.
+            self.ctx.need("std::shared_ptr");
+            self.ctx.need("std::make_shared");
+            self.ctx.var_types.insert(name.to_string(), storage.alloc_type.clone());
+            self.ctx.shared_ptr_vars.insert(name.to_string());
+            let serial = self.destructure_count;
+            self.destructure_count += 1;
+            let cell = format!("__morph_box_{serial}");
+            let previous_box =
+                self.ctx.deferred_shared_boxes.insert(name.to_string(), cell.clone());
+            let init_code = self.declarator_init_code(d, &storage).unwrap_or_default();
+            match previous_box {
+                Some(previous) => {
+                    self.ctx.deferred_shared_boxes.insert(name.to_string(), previous);
+                }
+                None => {
+                    self.ctx.deferred_shared_boxes.remove(name);
+                }
+            }
+            self.apply_declarator_storage(d, name, &storage);
+            let indent = self.indent();
+            let prefix = if self.ctx.indent_level == 0 { "static " } else { "" };
+            return Some(format!(
+                "{indent}{prefix}auto {cell} = std::make_shared<{}>();\n\
+                 {indent}{prefix}{}& {name} = *{cell};\n\
+                 {indent}{name} = {init_code};",
+                storage.alloc_type, storage.alloc_type
+            ));
+        }
         let init_code = self.declarator_init_code(d, &storage).unwrap_or_default();
         self.apply_declarator_storage(d, name, &storage);
 
@@ -13023,12 +13062,17 @@ impl<'a> CppTranslator<'a> {
             .unwrap_or_default()
             .into_iter()
             .filter(|var| self.ctx.shared_ptr_vars.contains(var))
+            // A binding being initialized through a heap cell is still
+            // empty here; capture the cell's shared owner instead, so the
+            // callback keeps the cell alive and sees the later assignment.
+            .map(|var| self.ctx.deferred_shared_boxes.get(&var).cloned().unwrap_or(var))
             .filter(|var| !Self::params_bind_name(params, var))
             .collect();
         if capture_arguments && !Self::params_bind_name(params, "arguments") {
             held.push("arguments".to_string());
         }
         held.sort();
+        held.dedup();
         if held.is_empty() {
             return "[&]".to_string();
         }

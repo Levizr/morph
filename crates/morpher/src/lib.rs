@@ -581,6 +581,41 @@ mod tests {
     }
 
     #[test]
+    fn self_referencing_timer_handle_uses_heap_cell_and_shared_capture() {
+        // `const interval = setInterval(() => clearInterval(interval), n)`
+        // reads the handle from its own initializer. The binding must live
+        // in a heap cell captured by the callback, not a stack reference
+        // that dangles once the enclosing function returns.
+        let out = translate_snippet(
+            "function start() {\n  const interval = setInterval(() => {\n    clearInterval(interval);\n  }, 100);\n}\n",
+            "snippet.ts",
+            TranslateOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            out.body.contains("auto __morph_box_0 = std::make_shared<std::shared_ptr<int64_t>>();"),
+            "handle lives in a heap cell: {}",
+            out.body
+        );
+        assert!(
+            out.body.contains("std::shared_ptr<int64_t>& interval = *__morph_box_0;"),
+            "binding names the cell: {}",
+            out.body
+        );
+        assert!(
+            out.body.contains("interval = std::make_shared<int64_t>(morph::set_interval("),
+            "handle is assigned after the cell exists: {}",
+            out.body
+        );
+        assert!(out.body.contains("[&, __morph_box_0]"), "callback owns the cell: {}", out.body);
+        assert!(
+            out.body.contains("morph::clear_timer((*interval))"),
+            "callback clears the assigned handle: {}",
+            out.body
+        );
+    }
+
+    #[test]
     fn effect_cleanup_with_early_bare_return_uses_cleanup_return_type() {
         // Void-or-cleanup effect shape: a bare early `return;` plus a
         // returned cleanup closure. Inferred `auto` cannot unify `void` with

@@ -3,7 +3,8 @@
 # same JavaScript surface as a production build. The app below exercises Math,
 # Number globals, String/Array/Object, JSON, Date, RegExp, Map/Set, URL,
 # atob/btoa/structuredClone/crypto, storage, dialogs, clipboard,
-# requestAnimationFrame, timers, and JSX expressions.
+# requestAnimationFrame, timers (including a self-cancelling interval), and
+# JSX expressions.
 #
 # Both modes print the same marker lines; the script diffs them. Skips when
 # no DISPLAY is available (headless CI) or when MORPH_TEST_DEV_JS=0.
@@ -81,6 +82,15 @@ export default function App() {
     })
     const cancelled = requestAnimationFrame(() => console.log("RAF-CANCELLED-RAN"))
     cancelAnimationFrame(cancelled)
+    let intervalTicks = 0
+    const interval = setInterval(() => {
+      intervalTicks++
+      console.log("INTERVAL", intervalTicks)
+      if (intervalTicks >= 2) {
+        clearInterval(interval)
+        console.log("INTERVAL-STOPPED")
+      }
+    }, 40)
     setTimeout(() => {
       console.log("CLIP-READ", morphClipboard.readText())
       console.log("PARITY-END")
@@ -101,6 +111,10 @@ export default function App() {
 MX
 
 cd "$WORK"
+# Force the X11 backend on both sides: under native Wayland the dev host's
+# clipboard init differs from a production build, which makes the CLIP-*
+# markers incomparable. X11 behaves identically in both modes.
+export MORPH_GLFW_X11=1
 "$MORPH" build --no-upx >build.log 2>&1 || {
     tail -n 25 build.log
     echo "✗ dev-js-parity: build failed"
@@ -133,7 +147,7 @@ if ! grep -q '^PARITY-END' dev.log; then
 fi
 
 markers() {
-    grep -E '^(MATH|NUM|GLOBALS|STR|ARR|OBJ|DATE|REGEX|COLL|URL|DEBUG-LINE|MICROTASK|STORAGE|DIALOG|CLIP-WRITE|CLIP-HTML|TIMER-ARGS|RAF|RAF-NESTED|CLIP-READ) ' "$1" \
+    grep -E '^(MATH|NUM|GLOBALS|STR|ARR|OBJ|DATE|REGEX|COLL|URL|DEBUG-LINE|MICROTASK|STORAGE|DIALOG|CLIP-WRITE|CLIP-HTML|TIMER-ARGS|RAF|RAF-NESTED|INTERVAL-STOPPED|INTERVAL|CLIP-READ) ' "$1" \
         | sed -E 's/^CLIP-READ .*/CLIP-READ <text>/' | sort
 }
 markers build.out >build.markers
@@ -145,6 +159,10 @@ if ! diff -u build.markers dev.markers; then
 fi
 if grep -q '^RAF-CANCELLED-RAN' dev.log; then
     echo "✗ dev-js-parity: cancelAnimationFrame did not cancel in dev"
+    exit 1
+fi
+if [ "$(grep -c '^INTERVAL-STOPPED' dev.log || true)" -ne 1 ]; then
+    echo "✗ dev-js-parity: clearInterval did not stop the interval in dev"
     exit 1
 fi
 if ! grep -q 'Assertion failed: ASSERT-FIRED' dev.log; then
