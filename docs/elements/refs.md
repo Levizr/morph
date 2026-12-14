@@ -109,6 +109,10 @@ Smooth scrolling and direction arguments are not part of the API:
 `behavior` and extra positional arguments are rejected at compile time. The
 jump is instant.
 
+## API reference
+
+See [`morphRef` API reference](../api/morphRef.md) for the API summary and current limitations.
+
 ## Why a handle instead of an ID?
 
 The handle is a compile-time checked reference, not a selector. The compiler
