@@ -12105,6 +12105,151 @@ pub fn check_with_imports(
     )
 }
 
+/// The closing delimiter that finishes `open`, when it is a JS delimiter.
+fn matching_close(open: &str) -> Option<&'static str> {
+    match open.chars().last()? {
+        '(' => Some(")"),
+        '[' => Some("]"),
+        '{' => Some("}"),
+        '<' => Some(">"),
+        _ => None,
+    }
+}
+
+/// Extra guidance for lexer errors whose message alone leaves the fix
+/// implicit ("Unterminated string" -> add the closing quote).
+fn known_parse_hint(message: &str) -> Option<&'static str> {
+    match message {
+        "Unterminated string" => Some("Add the closing quote"),
+        "Unterminated multiline comment" => Some("Close the comment with `*/`"),
+        "Unterminated regular expression" => Some("Add the closing `/` and flags"),
+        "Unexpected end of file" => {
+            Some("Check for an unclosed `(`, `[`, or `{`, or a truncated line")
+        }
+        _ => None,
+    }
+}
+
+/// Convert OXC parser diagnostics into actionable lint errors.
+///
+/// Parser recovery reports the token where it gave up — usually the line
+/// *after* the mistake — and attaches an `Opened here` label to the
+/// unmatched delimiter. Language checkers point at the opening delimiter
+/// instead, so prefer that span and rewrite the message as `Unclosed `(`.
+/// Recovery can also emit the same diagnostic several times; keep the first
+/// copy so the terminal shows distinct problems only.
+pub fn parse_lint_errors(
+    diagnostics: &[oxc_diagnostics::OxcDiagnostic],
+    source: &str,
+    file_path: &str,
+    offsets: &[usize],
+) -> Vec<LintError> {
+    let mut out: Vec<LintError> = Vec::new();
+    for diag in diagnostics {
+        let primary =
+            diag.labels.iter().find(|label| label.primary()).or_else(|| diag.labels.first());
+        let opening = diag.labels.iter().find(|label| {
+            label.label().is_some_and(|text| text.eq_ignore_ascii_case("Opened here"))
+        });
+        let span = opening.or(primary).map_or(Span::new(0, 0), LabeledSpan::span);
+        let (line, col) = offset_to_line_col_fast(offsets, span.start);
+
+        let (message, suggestion) = if let Some(opening) = opening {
+            let open_text = source
+                .get(opening.span().start as usize..opening.span().end as usize)
+                .unwrap_or("")
+                .trim();
+            let open = if open_text.is_empty() { "delimiter" } else { open_text };
+            let found = diag
+                .message
+                .split_once(" but found ")
+                .map_or("end of file".to_string(), |(_, found)| {
+                    found.trim_matches('`').to_string()
+                });
+            let recovery = primary
+                .map_or((0, 0), |label| offset_to_line_col_fast(offsets, label.span().start));
+            let location = if recovery.0 > 0 {
+                format!(" before `{found}` (line {}, column {})", recovery.0, recovery.1)
+            } else {
+                String::new()
+            };
+            let expected = primary
+                .and_then(LabeledSpan::label)
+                .map_or("a closing token".to_string(), |text| {
+                    text.trim_end_matches(" expected").to_string()
+                });
+            let close = matching_close(open);
+            let hint = if let Some(close) = close {
+                format!("add the missing `{close}`{location}; expected {expected}")
+            } else {
+                format!("add the missing closing token{location}; expected {expected}")
+            };
+            (format!("Unclosed `{open}`"), Some(hint))
+        } else {
+            // Surface help and secondary labels as hints, dropping text the
+            // message already contains (e.g. "`;` expected").
+            let mut hints = Vec::new();
+            if let Some(help) = &diag.help {
+                hints.push(help.to_string());
+            }
+            if let Some(extra) = known_parse_hint(&diag.message) {
+                if !hints.iter().any(|hint| hint == extra) {
+                    hints.push(extra.to_string());
+                }
+            }
+            for label in &diag.labels {
+                let Some(text) = label.label() else { continue };
+                if primary.is_some_and(|p| p.span() == label.span()) {
+                    continue;
+                }
+                if diag.message.contains(text) {
+                    continue;
+                }
+                let (label_line, label_col) = offset_to_line_col_fast(offsets, label.span().start);
+                hints.push(format!("{text} (line {label_line}, column {label_col})"));
+            }
+            let suggestion = if hints.is_empty() { None } else { Some(hints.join("; ")) };
+            (diag.message.to_string(), suggestion)
+        };
+
+        let error = LintError {
+            severity: "error".into(),
+            code: "parse-error".into(),
+            message,
+            suggestion,
+            file_path: file_path.into(),
+            line,
+            col,
+        };
+        if !out.iter().any(|existing| {
+            existing.message == error.message
+                && existing.line == error.line
+                && existing.col == error.col
+        }) {
+            out.push(error);
+        }
+    }
+    out
+}
+
+/// One error for a parser panic that produced no diagnostics: point at the
+/// end of the file (where parsing stopped) instead of line 1.
+pub fn parser_panic_error(source: &str, file_path: &str, offsets: &[usize]) -> LintError {
+    let (line, col) = offset_to_line_col_fast(offsets, source.len() as u32);
+    LintError {
+        severity: "error".into(),
+        code: "parse-panic".into(),
+        message: "Unexpected end of file — the source is incomplete".into(),
+        suggestion: Some(
+            "Check for an unclosed `(`, `[`, or `{`, an unterminated string, or a truncated line"
+                .into(),
+        ),
+        file_path: file_path.into(),
+        line,
+        col,
+    }
+}
+
 /// [`check_with_imports`] plus enum and class exports visible through the
 /// module graph. Imported enum values are needed to validate member access
 /// and to inline enum constants at build time; imported classes decide
@@ -12120,42 +12265,26 @@ pub fn check_with_imports_and_enums(
     let allocator = Allocator::default();
     let source_type = SourceType::from_path("file.tsx").unwrap();
     let ret = Parser::new(&allocator, source, source_type).parse();
-    let mut errors = Vec::new();
-
-    for diag in &ret.diagnostics {
-        let span = diag.labels.first().map_or(Span::new(0, 0), LabeledSpan::span);
-        let (line, col) = offset_to_line_col_fast(&offsets, span.start);
-        errors.push(LintError {
-            severity: "error".into(),
-            code: "parse-error".into(),
-            message: diag.message.to_string(),
-            suggestion: diag.help.as_ref().map(ToString::to_string),
-            file_path: file_path.into(),
-            line,
-            col,
-        });
-    }
+    let mut errors = parse_lint_errors(&ret.diagnostics, source, file_path, &offsets);
 
     if ret.panicked {
-        errors.push(LintError {
-            severity: "error".into(),
-            code: "parse-panic".into(),
-            message: "Parser panicked — unrecoverable syntax error".into(),
-            suggestion: Some("Check for unmatched braces or truncated file".into()),
-            file_path: file_path.into(),
-            line: 1,
-            col: 1,
-        });
+        if errors.is_empty() {
+            errors.push(parser_panic_error(source, file_path, &offsets));
+        }
+        return errors;
+    }
+    // Syntax errors make the recovered AST unreliable: report the parse
+    // diagnostics first and let the user fix them before semantic lints.
+    if !errors.is_empty() {
         return errors;
     }
 
     // Unresolved identifiers: real scope analysis (imports, params,
     // shadowing all count as declared). Morph APIs without their
     // 'morph' import get their own code; lowercase JSX intrinsics
-    // (`<div>`) are excluded by span. Skipped when parsing failed —
-    // the semantic builder assumes a well-formed tree.
+    // (`<div>`) are excluded by span.
+    errors.extend(check_unresolved(&ret.program, file_path, &offsets));
     if ret.diagnostics.is_empty() {
-        errors.extend(check_unresolved(&ret.program, file_path, &offsets));
         // Unsupported JS builtins (member spans + bare roots): their own
         // code, so check_unresolved stays quiet about them (see above).
         errors.extend(check_js_members(&ret.program, file_path, &offsets));
@@ -18755,5 +18884,56 @@ mod tests {
         let content = "import { morphState } from 'morph'\nexport default function App() {\n  const [a, sa] = morphState(\"x\");\n  const [b, sb] = morphState(5);\n  const [c, sc] = morphState(true);\n  const [d, sd] = morphState([1, \"a\"]);\n  const [e, se] = morphState(-5);\n  return (<div>{a}</div>)\n}\n";
         let errs = check(content, "App.mx");
         assert!(!codes(&errs).contains(&"mx-state-init"), "{errs:?}");
+    }
+
+    #[test]
+    fn unclosed_paren_points_at_opening_delimiter() {
+        let content = "export default function App() {\n  const total = (1 + 2\n  console.log(\"total\", total)\n  return (<body><text>{total}</text></body>)\n}\n";
+        let errs = check(content, "App.mx");
+        assert_eq!(errs.len(), 1, "one root syntax error, no panic noise: {errs:?}");
+        let err = &errs[0];
+        assert_eq!(err.code, "parse-error");
+        assert_eq!((err.line, err.col), (2, 17), "{err:?}");
+        assert_eq!(err.message, "Unclosed `(`", "{err:?}");
+        let hint = err.suggestion.as_deref().unwrap_or("");
+        assert!(hint.contains("add the missing `)`"), "{err:?}");
+        assert!(hint.contains("line 3, column 3"), "{err:?}");
+    }
+
+    #[test]
+    fn unclosed_brace_points_at_opening_delimiter() {
+        let content = "export default function App() {\n  const x = 1\n  return (<body><text>{x}</text></body>)\n";
+        let errs = check(content, "App.mx");
+        let err = errs.iter().find(|e| e.code == "parse-error").expect("parse error");
+        assert_eq!((err.line, err.col), (1, 31), "{err:?}");
+        assert_eq!(err.message, "Unclosed `{`", "{err:?}");
+        assert!(
+            err.suggestion.as_deref().is_some_and(|hint| hint.contains("add the missing `}`")),
+            "{err:?}"
+        );
+        assert!(!errs.iter().any(|e| e.code == "parse-panic"), "{errs:?}");
+    }
+
+    #[test]
+    fn unterminated_string_points_at_the_quote_with_a_hint() {
+        let content = "export default function App() {\n  const s = \"oops\n  return (<body><text>{s}</text></body>)\n}\n";
+        let errs = check(content, "App.mx");
+        let err = errs.iter().find(|e| e.code == "parse-error").expect("parse error");
+        assert_eq!((err.line, err.col), (2, 13), "{err:?}");
+        assert_eq!(err.message, "Unterminated string", "{err:?}");
+        assert_eq!(err.suggestion.as_deref(), Some("Add the closing quote"), "{err:?}");
+    }
+
+    #[test]
+    fn parse_mx_str_reports_the_underlying_syntax_error() {
+        let error = crate::parse_mx_str(
+            "export default function App() {\n  const total = (1 + 2\n}\n",
+            "App.mx",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Parse errors in App.mx"), "{error}");
+        assert!(error.contains("Expected"), "{error}");
+        assert!(!error.contains("Parser panicked"), "{error}");
     }
 }

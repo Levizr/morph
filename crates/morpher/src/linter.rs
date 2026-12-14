@@ -56,31 +56,15 @@ pub fn check_with_strictness(
         SourceType::default().with_typescript(true)
     };
     let ret = Parser::new(&allocator, content, source_type).parse();
-    let mut out = Vec::new();
-    // Parse errors first — user friendly
-    for diag in &ret.diagnostics {
-        let span = diag.labels.first().map(|l| l.span()).unwrap_or(Span::new(0, 0));
-        let (line, col) = offset_to_line_col(&offsets, span.start);
-        out.push(LintError {
-            severity: "error".into(),
-            code: "parse-error".into(),
-            message: diag.message.to_string(),
-            suggestion: diag.help.as_ref().map(|h| h.to_string()),
-            file_path: file_path.into(),
-            line,
-            col,
-        });
-    }
+    let mut out =
+        morph_parser::linter::parse_lint_errors(&ret.diagnostics, content, file_path, &offsets);
     if ret.panicked {
-        out.push(LintError {
-            severity: "error".into(),
-            code: "parse-panic".into(),
-            message: "File has a syntax error and could not be read".into(),
-            suggestion: Some("Check for missing `}` or `)` or an unfinished line".into()),
-            file_path: file_path.into(),
-            line: 1,
-            col: 1,
-        });
+        if out.is_empty() {
+            out.push(morph_parser::linter::parser_panic_error(content, file_path, &offsets));
+        }
+        return out;
+    }
+    if !out.is_empty() {
         return out;
     }
     let mut l = Linter {

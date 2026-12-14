@@ -8,7 +8,6 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use colored::Colorize;
 use morph_parser::{LintError, ModuleGraph};
 
 /// Every blocking lint error in the module graph: per-module semantic
@@ -42,18 +41,12 @@ pub(crate) fn project_errors(
     Ok(errors)
 }
 
-/// Print blocking lint errors in the canonical build format.
+/// Print blocking lint errors in the canonical format with code frames.
+/// Shared by `morph build`, `morph dev`, and hot-reload failures so every
+/// surface points at the same exact line.
 pub(crate) fn report(errors: &[LintError]) {
-    for err in errors {
-        crate::logger::log_error(&format!(
-            "{}: {}: {} ({}:{})",
-            err.code, err.message, err.file_path, err.line, err.col
-        ));
-        if let Some(hint) = &err.suggestion {
-            crate::logger::log_dim(&format!("  hint: {hint}"));
-        }
-        if err.code.starts_with("mx-") && !err.message.contains("Learn more:") {
-            println!("  {}  {}", "Learn more:".dimmed(), morph_parser::docs_url(&err.code));
-        }
+    if errors.is_empty() {
+        return;
     }
+    crate::logger::log_lint_errors(errors, &std::collections::HashMap::new());
 }

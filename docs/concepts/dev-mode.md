@@ -32,6 +32,7 @@ This will:
 ## Hot Reload
 
 When you save a file:
+- The lint/check gate runs on the module graph, exactly like `morph build` — syntax and semantic errors print with a code frame pointing at the exact line, the last good tree stays running, and nothing reaches the C++ compiler
 - The IR is re-sent to the running window
 - The node tree swaps instantly
 - Your JS logic `.so` is hot-reloaded — signals and effects are re-wired in place

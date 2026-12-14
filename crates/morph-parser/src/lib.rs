@@ -209,12 +209,13 @@ pub fn parse_mx_str(source: &str, filename: &str) -> Result<MxSource> {
 
     let ret = oxc_parser::Parser::new(&allocator, source, source_type).parse();
 
-    if ret.panicked {
-        bail!("Parser panicked on {filename}");
-    }
     if !ret.diagnostics.is_empty() {
-        let msgs: Vec<String> = ret.diagnostics.iter().map(ToString::to_string).collect();
+        let msgs: Vec<String> =
+            ret.diagnostics.iter().map(|diag| diag.message.to_string()).collect();
         bail!("Parse errors in {filename}: {}", msgs.join("; "));
+    }
+    if ret.panicked {
+        bail!("Unexpected end of file in {filename} (unclosed delimiter or truncated source)");
     }
 
     let mut walker = js_walker::MxWalker::new(source);

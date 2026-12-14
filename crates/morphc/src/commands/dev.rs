@@ -87,8 +87,17 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
     }
 
     crate::logger::log_step("Parsing component graph");
-    let graph = resolve_graph(&cwd.join(&entry_file), &cwd)
-        .with_context(|| format!("resolving component graph from {entry_file}"))?;
+    let graph = match resolve_graph(&cwd.join(&entry_file), &cwd)
+        .with_context(|| format!("resolving component graph from {entry_file}"))
+    {
+        Ok(graph) => graph,
+        Err(error) => {
+            // Startup syntax errors must point at the exact line too; the
+            // graph resolver only returns a file-level message.
+            report_parse_errors(&cwd, Some(&cwd.join(&entry_file)));
+            return Err(error);
+        }
+    };
     // The dev runtime only changes at startup (`ensure_built` above), so hash
     // its headers once instead of re-walking them on every hot reload.
     let runtime_hash =
@@ -310,10 +319,7 @@ fn handle_dev_request(
 /// DevTools hammer button and when auto-build is toggled on with stale logic.
 fn build_logic_now(cmd: &mut Session, client: &mut morph_build::ipc::IpcClient) {
     // A save may not have produced a watch event yet when the button is
-    // clicked, so always re-resolve the component graph first.
-    if let Ok(graph) = resolve_graph(&cmd.cwd.join(&cmd.entry), &cmd.cwd) {
-        cmd.graph = graph;
-    }
+    // clicked, so reload re-resolves the graph itself (empty changed path).
     crate::logger::log_step("Building logic (manual request)");
     let _ = client.send_log("info", "Building logic…");
     reload(cmd, client, Path::new(""), true);
@@ -408,6 +414,83 @@ fn should_reresolve_graph(changed: &Path) -> bool {
         .is_some_and(morph_config::is_supported_source_ext)
 }
 
+/// Refresh the module graph before a reload. `changed = None` means the
+/// caller cannot name a source edit (initial load, manual rebuild), so always
+/// re-resolve. Returns false after reporting a resolution failure; the caller
+/// must leave the last good tree running.
+fn refresh_graph(
+    cmd: &mut Session,
+    client: &mut morph_build::ipc::IpcClient,
+    changed: Option<&Path>,
+) -> bool {
+    if let Some(changed) = changed {
+        if !should_reresolve_graph(changed) {
+            return true;
+        }
+    }
+    match resolve_graph(&cmd.cwd.join(&cmd.entry), &cmd.cwd) {
+        Ok(graph) => {
+            cmd.graph = graph;
+            true
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            // The graph can fail before per-file linting runs. Prefer the
+            // exact code frame when the source is the cause.
+            let syntax_errors = report_parse_errors(&cmd.cwd, changed);
+            if syntax_errors == 0 {
+                crate::logger::log_error(&format!("cannot resolve module graph: {message}"));
+                let _ = client.send_error(&format!("module graph error: {message}"));
+            } else {
+                let _ = client.send_error(&format!(
+                    "{syntax_errors} syntax error(s) — fix the source shown in the terminal"
+                ));
+            }
+            false
+        }
+    }
+}
+
+/// The graph can fail before per-file linting runs (a new import with a
+/// syntax error, a truncated file). Lint every project source so hot reload
+/// still points at the exact line — including a broken module the edit just
+/// imported — instead of only a graph-level message. Returns the number of
+/// parse errors printed.
+fn report_parse_errors(cwd: &Path, extra: Option<&Path>) -> usize {
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Some(extra) = extra {
+        files.push(extra.to_path_buf());
+    }
+    let src = cwd.join("src");
+    let root = if src.is_dir() { src } else { cwd.to_path_buf() };
+    for entry in walkdir::WalkDir::new(&root).into_iter().filter_map(Result::ok) {
+        let path = entry.path();
+        if path.is_file() && should_reresolve_graph(path) && !files.iter().any(|f| f == path) {
+            files.push(path.to_path_buf());
+        }
+    }
+    let mut errors: Vec<morph_parser::LintError> = Vec::new();
+    let mut contents = HashMap::new();
+    for path in files {
+        let Ok(content) = std::fs::read_to_string(&path) else { continue };
+        let file_path = path.display().to_string();
+        let parse_errors: Vec<morph_parser::LintError> =
+            morph_parser::linter::check(&content, &file_path)
+                .into_iter()
+                .filter(|error| error.code == "parse-error" || error.code == "parse-panic")
+                .collect();
+        if !parse_errors.is_empty() {
+            contents.insert(file_path, content);
+            errors.extend(parse_errors);
+        }
+    }
+    if errors.is_empty() {
+        return 0;
+    }
+    crate::logger::log_lint_errors(&errors, &contents);
+    errors.len()
+}
+
 /// Stream a child pipe to the console, forwarding the socket announcement.
 fn pump_stream(
     pipe: Option<impl std::io::Read + Send + 'static>,
@@ -487,13 +570,6 @@ fn reload(
     changed: &Path,
     allow_logic_compile: bool,
 ) {
-    // If a changed module source belongs to the strict source set, re-resolve
-    // the graph before rebuilding.
-    if should_reresolve_graph(changed) {
-        if let Ok(graph) = resolve_graph(&cmd.cwd.join(&cmd.entry), &cmd.cwd) {
-            cmd.graph = graph;
-        }
-    }
     if !changed.as_os_str().is_empty() {
         let rel = changed.strip_prefix(&cmd.cwd).unwrap_or(changed).display().to_string();
         wait_settle(changed);
@@ -505,6 +581,13 @@ fn reload(
         }
         let _ = client.send_log("info", &format!("File changed: {rel}"));
         crate::logger::log_step(&format!("Change detected — recompiling {rel}"));
+    }
+    // Re-resolve before every reload. Silently keeping the old graph here
+    // used to let a source with a syntax error build from stale modules;
+    // report the exact problem and keep the last good tree alive instead.
+    let refresh = if changed.as_os_str().is_empty() { None } else { Some(changed) };
+    if !refresh_graph(cmd, client, refresh) {
+        return;
     }
     // Re-run the build lint gate on every reload. Invalid source keeps the
     // last good tree alive instead of reaching the C++ compiler.
