@@ -580,9 +580,9 @@ inline JsValue clone_object(const JsObject& object, std::unordered_map<const voi
     }
     JsObject out;
     seen.emplace(key, JsValue(out));
-    for (const auto& [name, member] : *object.properties)
+    for (const auto& name : object.keys())
     {
-        out.set(name, clone_value(member, seen));
+        out.set(name, clone_value(object.get(name), seen));
     }
     return JsValue(out);
 }

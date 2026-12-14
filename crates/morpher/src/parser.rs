@@ -49,6 +49,9 @@ fn apply_ambient_state(translator: &mut CppTranslator, options: &TranslateOption
     for (name, sig) in &options.classes.functions {
         translator.ctx.fn_signatures.insert(name.clone(), sig.clone());
     }
+    for (name, ret) in &options.classes.fn_return_types {
+        translator.ctx.fn_return_types.insert(name.clone(), ret.clone());
+    }
     translator
         .ctx
         .enums
@@ -206,8 +209,12 @@ pub fn translate_expression_to_cpp(
     translator.analyze_program(&ret.program);
     let ty = translator.expression_type(init);
     let body = translator.emit_expression_host(init);
+    // Standalone expressions have no statement prelude, so any comparison
+    // helpers they reference must be returned separately for the caller to
+    // place at namespace scope.
+    let prelude = translator.take_comparison_prelude();
     let includes = translator.ctx.generate_includes();
-    Ok(crate::ExpressionOutput { includes, body, ty })
+    Ok(crate::ExpressionOutput { includes, prelude, body, ty })
 }
 
 /// Translate one `.mx`-embedded logic snippet (handler body, effect,

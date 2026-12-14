@@ -440,8 +440,9 @@ impl<'a> CppEmitter<'a> {
                     log.replace('\\', "\\\\").replace('"', "\\\"")
                 ));
             }
-            // morphEffect declarations: empty deps run once, otherwise the
-            // effect auto-subscribes to whatever signals the body reads.
+            // morphEffect declarations: empty deps run once, explicit deps
+            // subscribe only to the listed signals, and omitted deps
+            // auto-subscribe to whatever the body reads.
             for ed in &win.effect_decls {
                 let lambda = ed.get("lambda").map_or("", String::as_str);
                 if lambda.is_empty() {
@@ -453,6 +454,10 @@ impl<'a> CppEmitter<'a> {
                     code.push_str(&format!("        auto __ef_fn = {lambda};\n"));
                     code.push_str("        __ef_fn();\n");
                     code.push_str("    }\n");
+                } else if let Some(deps_lambda) = effect_deps_lambda(deps, &state_map) {
+                    code.push_str(&format!(
+                        "    morph::create_effect_deps({deps_lambda}, {lambda});\n"
+                    ));
                 } else {
                     code.push_str(&format!("    morph::create_effect({lambda});\n"));
                 }
@@ -1471,6 +1476,30 @@ fn retarget_captures_with(code: &str, extras: &[&str], ref_empty: bool) -> Strin
     let mut prev_sig: Option<u8> = None;
     while i < bytes.len() {
         let b = bytes[i];
+        // Skip comments: otherwise a trailing `// ...` word becomes the
+        // "previous significant token" and hides a following lambda
+        // introducer, while bracket text inside comments can be rewritten.
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j] != b'\n' {
+                    j += 1;
+                }
+                res.push_str(&code[i..j]);
+                i = j;
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                let mut j = i + 2;
+                while j + 1 < bytes.len() && !(bytes[j] == b'*' && bytes[j + 1] == b'/') {
+                    j += 1;
+                }
+                let end = (j + 2).min(bytes.len());
+                res.push_str(&code[i..end]);
+                i = end;
+                continue;
+            }
+        }
         if b == b'"' || b == b'\'' {
             let mut j = i + 1;
             while j < bytes.len() {
@@ -1490,7 +1519,7 @@ fn retarget_captures_with(code: &str, extras: &[&str], ref_empty: bool) -> Strin
             continue;
         }
         if b == b'[' {
-            let capture_position = match prev_sig {
+            let mut capture_position = match prev_sig {
                 None => true,
                 Some(p) => {
                     !(p.is_ascii_alphanumeric()
@@ -1498,10 +1527,28 @@ fn retarget_captures_with(code: &str, extras: &[&str], ref_empty: bool) -> Strin
                         || p == b'$'
                         || p == b')'
                         || p == b']'
+                        || p == b'}'
                         || p == b'"'
                         || p == b'\'')
                 }
             };
+            // After `}` a `[` is ambiguous: it starts a lambda when the
+            // closing `]` introduces a lambda suffix (`()`, `{`, `<`, or
+            // `mutable`), but subscripts a braced initializer otherwise
+            // (`JsObject{{"a", 1}}["a"]`). Only retarget the former.
+            if prev_sig == Some(b'}') {
+                let mut close = i + 1;
+                while close < bytes.len() && bytes[close] != b']' {
+                    close += 1;
+                }
+                let mut next = close + 1;
+                while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                    next += 1;
+                }
+                capture_position = close < bytes.len()
+                    && next < bytes.len()
+                    && matches!(bytes[next], b'(' | b'{' | b'<' | b'm');
+            }
             if capture_position {
                 let mut j = i + 1;
                 while j < bytes.len() && bytes[j] != b']' {
@@ -2143,6 +2190,76 @@ fn ambient_state_types(win: &IRWindow) -> std::collections::HashMap<String, Stri
 /// (baked `ctx->` refs survive via the member-access guard in
 /// translate_js). Single source for mount bodies and route list
 /// factories.
+/// Split a dependency array body on top-level commas (quotes and nested
+/// brackets respected).
+fn split_dep_parts(s: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    for ch in s.chars() {
+        if let Some(q) = quote {
+            current.push(ch);
+            if ch == q {
+                quote = None;
+            }
+        } else if ch == '\'' || ch == '"' || ch == '`' {
+            quote = Some(ch);
+            current.push(ch);
+        } else if matches!(ch, '[' | '{' | '(') {
+            depth += 1;
+            current.push(ch);
+        } else if matches!(ch, ']' | '}' | ')') {
+            depth -= 1;
+            current.push(ch);
+        } else if ch == ',' && depth == 0 {
+            parts.push(current.trim().to_string());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current.trim().to_string());
+    }
+    parts
+}
+
+/// Reader lambda for an explicit `morphEffect(fn, [deps])` list. Only
+/// plain signal identifiers resolve; anything else returns None so the
+/// effect falls back to auto-subscription instead of subscribing to a
+/// wrong expression.
+fn effect_deps_lambda(
+    deps: &str,
+    state_map: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    let deps = deps.trim();
+    if deps.is_empty() || deps == "[]" {
+        return None;
+    }
+    let inner = deps.strip_prefix('[')?.strip_suffix(']')?;
+    let mut seen = std::collections::HashSet::new();
+    let mut exprs = Vec::new();
+    for part in split_dep_parts(inner) {
+        if part.is_empty() || !seen.insert(part.clone()) {
+            continue;
+        }
+        let is_ident = part.chars().enumerate().all(|(i, c)| {
+            c == '_' || c == '$' || c.is_ascii_alphanumeric() && (i > 0 || !c.is_ascii_digit())
+        });
+        if !is_ident {
+            return None;
+        }
+        let read = state_map.get(&part)?;
+        exprs.push(read.clone());
+    }
+    if exprs.is_empty() {
+        return None;
+    }
+    let body = exprs.iter().map(|e| format!("(void)({e});")).collect::<String>();
+    Some(format!("[]() {{ {body} }}"))
+}
+
 fn route_state_map(
     win: &IRWindow,
     ctx_const_names: &std::collections::HashSet<String>,
@@ -2395,6 +2512,10 @@ pub fn generate_route_mounts(
                 code.push(format!("        auto __ef_fn = {lambda};"));
                 code.push("        __ef_fn();".to_string());
                 code.push("    }".to_string());
+            } else if let Some(deps_lambda) = effect_deps_lambda(deps, &state_map) {
+                code.push(format!(
+                    "    morph::create_effect_deps_scoped({deps_lambda}, {lambda});"
+                ));
             } else {
                 code.push(format!("    morph::create_effect_scoped({lambda});"));
             }

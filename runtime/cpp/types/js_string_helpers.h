@@ -1,4 +1,5 @@
 #pragma once
+#include "js_utf16.h"
 
 // String helper functions for native std::string to mimic JavaScript string methods
 // These are used when the compiler chooses native std::string over JsString
@@ -26,70 +27,53 @@ inline std::string to_lower(std::string s) {
     return s;
 }
 
+// Recombine surrogate halves for display (WTF-8 -> UTF-8).
+inline std::string utf16_display(const std::string& s) {
+    return morph::utf16::display(s);
+}
+
+// JS `.length`: UTF-16 code units, not UTF-8 bytes.
+inline int utf16_length(const std::string& s) {
+    return (int)morph::utf16::length(s);
+}
+
 // Get character at index (returns empty string if out of bounds)
 inline std::string char_at(const std::string& s, int idx) {
-    if (idx >= 0 && idx < (int)s.size()) {
-        return std::string(1, s[idx]);
-    }
-    return std::string();
+    return morph::utf16::char_at(s, idx);
 }
 
 // Find index of substring (returns -1 if not found)
 inline int index_of(const std::string& s, const std::string& search, int from = 0) {
-    auto pos = s.find(search, from);
-    return pos != std::string::npos ? (int)pos : -1;
+    return (int)morph::utf16::index_of(s, search, from);
 }
 
 // Find last index of substring
 inline int last_index_of(const std::string& s, const std::string& search, int from = -1) {
-    if (from < 0 || from >= (int)s.size()) from = s.size() - 1;
-    auto pos = s.rfind(search, from);
-    return pos != std::string::npos ? (int)pos : -1;
+    return (int)morph::utf16::last_index_of(s, search, from);
 }
 
 // Substring from start to end (exclusive)
 inline std::string substring(const std::string& s, int start, int end) {
-    if (start < 0) start = 0;
-    if (start > (int)s.size()) start = s.size();
-    if (end < 0 || end > (int)s.size()) end = s.size();
-    if (start > end) std::swap(start, end);
-    return s.substr(start, end - start);
+    return morph::utf16::substring(s, start, end);
 }
 inline std::string substring(const std::string& s, int start) {
-    if (start < 0) start = 0;
-    if (start > (int)s.size()) start = s.size();
-    return s.substr(start);
+    return morph::utf16::substring(s, start);
 }
 
 // Substr from start with length
 inline std::string substr(const std::string& s, int start, int len) {
-    if (start < 0) start = 0;
-    if (start > (int)s.size()) return std::string();
-    if (len < 0) len = s.size() - start;
-    return s.substr(start, len);
+    return morph::utf16::substr(s, start, len);
 }
 inline std::string substr(const std::string& s, int start) {
-    if (start < 0) start = 0;
-    if (start > (int)s.size()) return std::string();
-    return s.substr(start);
+    return morph::utf16::substr(s, start, (int)morph::utf16::length(s) - start);
 }
 
 // Slice (similar to substring but handles negative indices)
 inline std::string slice(const std::string& s, int start, int end) {
-    if (start < 0) start = s.size() + start;
-    if (end < 0) end = s.size() + end;
-    if (start < 0) start = 0;
-    if (end < 0) end = 0;
-    if (start > (int)s.size()) start = s.size();
-    if (end > (int)s.size()) end = s.size();
-    if (start > end) return std::string();
-    return s.substr(start, end - start);
+    return morph::utf16::slice(s, start, end);
 }
 inline std::string slice(const std::string& s, int start) {
-    if (start < 0) start = s.size() + start;
-    if (start < 0) start = 0;
-    if (start > (int)s.size()) start = s.size();
-    return s.substr(start);
+    return morph::utf16::slice(s, start);
 }
 
 // Trim whitespace from both ends
@@ -128,6 +112,42 @@ inline std::string replace(const std::string& s, const std::string& search, cons
     return result;
 }
 
+// Replace with a callback: `str.replace(search, fn)`. JS passes
+// (match, offset, wholeString); a one-parameter callback is also legal.
+template <typename Fn>
+inline std::string replace_fn(const std::string& s, const std::string& search, Fn&& fn) {
+    if (search.empty()) return s;
+    const size_t pos = s.find(search);
+    if (pos == std::string::npos) return s;
+    std::string replacement;
+    if constexpr (std::is_invocable_v<Fn, std::string>) {
+        replacement = fn(search);
+    } else {
+        replacement = fn(search, (int64_t)pos, s);
+    }
+    return s.substr(0, pos) + replacement + s.substr(pos + search.size());
+}
+
+template <typename Fn>
+inline std::string replace_all_fn(const std::string& s, const std::string& search, Fn&& fn) {
+    if (search.empty()) return s;
+    std::string out;
+    size_t start = 0;
+    size_t pos = s.find(search);
+    while (pos != std::string::npos) {
+        out += s.substr(start, pos - start);
+        if constexpr (std::is_invocable_v<Fn, std::string>) {
+            out += fn(search);
+        } else {
+            out += fn(search, (int64_t)pos, s);
+        }
+        start = pos + search.size();
+        pos = s.find(search, start);
+    }
+    out += s.substr(start);
+    return out;
+}
+
 // Replace all occurrences
 inline std::string replace_all(const std::string& s, const std::string& search, const std::string& replace) {
     if (search.empty()) return s;
@@ -144,7 +164,10 @@ inline std::string replace_all(const std::string& s, const std::string& search, 
 inline std::vector<std::string> split(const std::string& s, const std::string& sep) {
     std::vector<std::string> result;
     if (sep.empty()) {
-        for (char c : s) result.emplace_back(1, c);
+        const std::u16string units = morph::utf16::decode(s);
+        for (char16_t unit : units) {
+            result.push_back(morph::utf16::encode(std::u16string(1, unit)));
+        }
         return result;
     }
     size_t start = 0;
@@ -158,24 +181,35 @@ inline std::vector<std::string> split(const std::string& s, const std::string& s
     return result;
 }
 
-// Pad start
-inline std::string pad_start(const std::string& s, int len, const std::string& pad = " ") {
-    if ((int)s.size() >= len) return s;
-    std::string result;
-    int pad_len = len - s.size();
-    while ((int)result.size() < pad_len) result += pad;
-    if ((int)result.size() > pad_len) result.resize(pad_len);
-    return result + s;
+// split(separator, limit): limit is a non-negative integer; 0 returns [].
+inline std::vector<std::string> split(const std::string& s, const std::string& sep, int64_t limit) {
+    if (limit <= 0) return {};
+    auto parts = split(s, sep);
+    if ((int64_t)parts.size() > limit) parts.resize((size_t)limit);
+    return parts;
 }
 
-// Pad end
+// Pad targets are UTF-16 code-unit lengths, and padding may split a
+// surrogate pair exactly like JavaScript.
+inline std::string pad_start(const std::string& s, int len, const std::string& pad = " ") {
+    std::u16string value = morph::utf16::decode(s);
+    if ((int)value.size() >= len) return s;
+    std::u16string filler = morph::utf16::decode(pad);
+    if (filler.empty()) filler = u" ";
+    std::u16string prefix;
+    while ((int)(prefix.size() + value.size()) < len) prefix += filler;
+    prefix.resize((size_t)len - value.size());
+    return morph::utf16::encode(prefix + value);
+}
+
 inline std::string pad_end(const std::string& s, int len, const std::string& pad = " ") {
-    if ((int)s.size() >= len) return s;
-    std::string result = s;
-    int pad_len = len - s.size();
-    while ((int)result.size() < len) result += pad;
-    if ((int)result.size() > len) result.resize(len);
-    return result;
+    std::u16string value = morph::utf16::decode(s);
+    if ((int)value.size() >= len) return s;
+    std::u16string filler = morph::utf16::decode(pad);
+    if (filler.empty()) filler = u" ";
+    while ((int)value.size() < len) value += filler;
+    value.resize((size_t)len);
+    return morph::utf16::encode(value);
 }
 
 // Repeat string
@@ -187,20 +221,48 @@ inline std::string repeat(const std::string& s, int count) {
     return result;
 }
 
+// Offset argument shared by startsWith/endsWith/includes: clamp into
+// [0, length] (NaN handled by the caller's integer conversion). Positions
+// are UTF-16 code units.
+inline int64_t clamp_search_position(const std::string& s, int64_t position) {
+    const int64_t len = morph::utf16::length(s);
+    if (position <= 0) return 0;
+    if (position >= len) return len;
+    return position;
+}
+
 // Starts with
 inline bool starts_with(const std::string& s, const std::string& prefix) {
-    return s.rfind(prefix, 0) == 0;
+    return morph::utf16::index_of(s, prefix) == 0;
+}
+inline bool starts_with(const std::string& s, const std::string& prefix, int position) {
+    const int64_t start = clamp_search_position(s, position);
+    const int64_t prefix_len = morph::utf16::length(prefix);
+    if (start + prefix_len > morph::utf16::length(s)) return false;
+    return morph::utf16::index_of(s, prefix, start) == start;
 }
 
 // Ends with
 inline bool ends_with(const std::string& s, const std::string& suffix) {
-    if (s.size() < suffix.size()) return false;
-    return s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+    const int64_t len = morph::utf16::length(s);
+    const int64_t suffix_len = morph::utf16::length(suffix);
+    if (suffix_len > len) return false;
+    return morph::utf16::index_of(s, suffix, len - suffix_len) == len - suffix_len;
+}
+inline bool ends_with(const std::string& s, const std::string& suffix, int end_position) {
+    const int64_t end = clamp_search_position(s, end_position);
+    const int64_t suffix_len = morph::utf16::length(suffix);
+    if (suffix_len > end) return false;
+    return morph::utf16::index_of(s, suffix, end - suffix_len) == end - suffix_len;
 }
 
 // Includes
 inline bool includes(const std::string& s, const std::string& substr) {
-    return s.find(substr) != std::string::npos;
+    return morph::utf16::index_of(s, substr) != -1;
+}
+inline bool includes(const std::string& s, const std::string& substr, int position) {
+    const int64_t start = clamp_search_position(s, position);
+    return morph::utf16::index_of(s, substr, start) != -1;
 }
 
 // Locale compare (simplified)

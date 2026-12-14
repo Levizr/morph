@@ -5,6 +5,8 @@ covers:
 
 * ``String.prototype.at``/``codePointAt``/``concat`` and
   ``String.fromCharCode``/``String.raw`` tagged templates;
+* UTF-16 code-unit indexing (``length``, ``charAt``, ``slice``, ``split("")``)
+  and lone-surrogate escapes;
 * ``Number`` safe-integer constants, ``isSafeInteger``, ``parseInt``, and
   ``parseFloat``;
 * ``Object.prototype.hasOwnProperty`` over objects, arrays, and strings;
@@ -62,7 +64,7 @@ def test_string_number_url_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-string-number-url"
+    binary = project / ".morph" / "bin" / "release" / "pass-string-number-url"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -79,6 +81,7 @@ def test_string_number_url_subset(tmp_path: Path) -> None:
     for expected in [
         "string-at h o undefined",
         "code-point 233 97",
+        "utf16 4 true true 4 3",
         "concat ab1true x,y,z",
         "from-char-code Hi!",
         "raw line\\n2 end",

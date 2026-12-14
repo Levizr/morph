@@ -101,6 +101,24 @@ struct DeclaratorStorage {
     shared_wrap_call: bool,
 }
 
+/// Emission plan for nested function declarations that JS hoists.
+///
+/// A nested `function` lowers to a C++ lambda, so unlike a real function
+/// declaration it must appear textually before its first use. Early-used
+/// declarations (and the sibling functions they call) are therefore
+/// emitted just before that use; declarations that are already in order
+/// stay where they are.
+struct NestedFunctionPlan {
+    insert: HashMap<usize, Vec<usize>>,
+    skip: HashSet<usize>,
+}
+
+impl NestedFunctionPlan {
+    fn empty() -> Self {
+        Self { insert: HashMap::new(), skip: HashSet::new() }
+    }
+}
+
 /// Translation output split by lifetime: includes go at the top of the
 /// translation unit, prelude declarations at namespace scope, and body
 /// statements where the code executes.
@@ -216,7 +234,7 @@ enum ForInSequence {
 }
 
 /// Array methods lowered to `morph::js_array_*` runtime helpers.
-const JS_ARRAY_METHODS: &[&str] = &[
+pub(crate) const JS_ARRAY_METHODS: &[&str] = &[
     "map",
     "filter",
     "forEach",
@@ -270,8 +288,41 @@ struct RawBinding {
 /// merge into the escape). A raw newline would end the literal and fail
 /// compilation — the Python transpiler broke on exactly this input.
 fn escape_cpp_text(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
+    let mut i = 0;
+    while i < chars.len() {
+        // OXC stores lone UTF-16 surrogates in cooked strings as
+        // U+FFFD followed by four hex digits (and a literal U+FFFD as
+        // U+FFFD + "fffd"). Emit WTF-8 octal escapes for the surrogate so
+        // the C++ runtime keeps the exact code unit; JS string equality and
+        // slicing depend on it.
+        if chars[i] == '\u{FFFD}'
+            && i + 4 < chars.len()
+            && chars[i + 1..i + 5].iter().all(|c| c.is_ascii_hexdigit())
+        {
+            let hex: String = chars[i + 1..i + 5].iter().collect();
+            if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                if code == 0xFFFD {
+                    out.push('\u{FFFD}');
+                } else if (0xD800..=0xDFFF).contains(&code) {
+                    let bytes = [
+                        0xE0 | ((code >> 12) as u8),
+                        0x80 | (((code >> 6) & 0x3F) as u8),
+                        0x80 | ((code & 0x3F) as u8),
+                    ];
+                    for byte in bytes {
+                        out.push_str(&format!("\\{:03o}", byte));
+                    }
+                } else {
+                    out.push('\u{FFFD}');
+                    out.push_str(&hex);
+                }
+                i += 5;
+                continue;
+            }
+        }
+        let ch = chars[i];
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
@@ -281,6 +332,7 @@ fn escape_cpp_text(text: &str) -> String {
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
+        i += 1;
     }
     out
 }
@@ -585,6 +637,19 @@ fn merge_field_types(current: &str, next: &str) -> String {
     "JsLateValue".to_string()
 }
 
+/// Collect identifier read sites for function-hoist planning. Property
+/// names and binding declarations are not reads, so `visit_identifier_reference`
+/// is the only hook needed.
+struct IdentifierRefScan {
+    names: HashSet<String>,
+}
+
+impl<'a> Visit<'a> for IdentifierRefScan {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.names.insert(id.name.to_string());
+    }
+}
+
 fn collect_binding_identifiers<'b, 'a>(
     pattern: &'b BindingPattern<'a>,
     out: &mut Vec<&'b BindingIdentifier<'a>>,
@@ -750,10 +815,24 @@ impl<'t, 'a> Visit<'a> for TypeScan<'t, 'a> {
                             continue;
                         }
                         if late {
-                            if self.translator.late_window_vars.contains(&name) {
+                            let late_type = if self.translator.late_window_vars.contains(&name) {
                                 "JsWindowHandle".to_string()
                             } else {
                                 "JsLateValue".to_string()
+                            };
+                            // A nested closure reading a hoisted `var` keeps
+                            // the binding alive past the frame; it must be a
+                            // heap cell just like an ordinary captured local.
+                            let captured = storage.as_ref().is_some_and(|storage| {
+                                matches!(
+                                    storage.escape_kind,
+                                    EscapeKind::ClosureCapture | EscapeKind::AsyncBoundary
+                                )
+                            });
+                            if captured {
+                                format!("std::shared_ptr<{late_type}>")
+                            } else {
+                                late_type
                             }
                         } else {
                             native_type
@@ -766,9 +845,14 @@ impl<'t, 'a> Visit<'a> for TypeScan<'t, 'a> {
                     if !existing {
                         self.translator.ctx.var_types.insert(name.clone(), alloc_type.clone());
                         if late {
-                            // Late storage is `JsLateValue`/`JsWindowHandle`,
-                            // never a smart pointer.
-                            self.translator.ctx.shared_ptr_vars.remove(&name);
+                            // Late storage is normally a plain
+                            // `JsLateValue`/`JsWindowHandle`; captured
+                            // bindings are wrapped in a shared_ptr cell.
+                            if alloc_type.starts_with("std::shared_ptr<") {
+                                self.translator.ctx.shared_ptr_vars.insert(name.clone());
+                            } else {
+                                self.translator.ctx.shared_ptr_vars.remove(&name);
+                            }
                             self.translator.ctx.unique_ptr_vars.remove(&name);
                         } else if let Some(storage) = &storage {
                             if storage.alloc_type.starts_with("std::shared_ptr<") {
@@ -875,6 +959,42 @@ struct ArgumentsUse {
     found: bool,
 }
 
+/// Detects expressions whose evaluation can call user code or change
+/// state. Purely structural reads stay unflagged.
+struct SideEffectScan {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for SideEffectScan {
+    fn visit_call_expression(&mut self, _it: &CallExpression<'a>) {
+        self.found = true;
+    }
+
+    fn visit_new_expression(&mut self, _it: &NewExpression<'a>) {
+        self.found = true;
+    }
+
+    fn visit_assignment_expression(&mut self, _it: &AssignmentExpression<'a>) {
+        self.found = true;
+    }
+
+    fn visit_update_expression(&mut self, _it: &UpdateExpression<'a>) {
+        self.found = true;
+    }
+
+    fn visit_await_expression(&mut self, _it: &AwaitExpression<'a>) {
+        self.found = true;
+    }
+
+    fn visit_yield_expression(&mut self, _it: &YieldExpression<'a>) {
+        self.found = true;
+    }
+
+    fn visit_tagged_template_expression(&mut self, _it: &TaggedTemplateExpression<'a>) {
+        self.found = true;
+    }
+}
+
 impl<'a> Visit<'a> for ArgumentsUse {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         if id.name.as_str() == "arguments" {
@@ -882,6 +1002,19 @@ impl<'a> Visit<'a> for ArgumentsUse {
         }
     }
     fn visit_function(&mut self, _f: &Function<'a>, _flags: ScopeFlags) {}
+}
+
+/// Detects `await` below an expression. A staging lambda that carries an
+/// `await` must itself be a coroutine, or the emitted `co_await` has no
+/// promise type.
+struct AwaitScan {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for AwaitScan {
+    fn visit_await_expression(&mut self, _it: &AwaitExpression<'a>) {
+        self.found = true;
+    }
 }
 
 fn statements_use_arguments(statements: &[Statement<'_>]) -> bool {
@@ -1527,7 +1660,28 @@ impl<'a> CppTranslator<'a> {
             } else {
                 binding.alloc_type.clone()
             };
-            lines.push(format!("{}{}{} {}{{}};", self.indent(), prefix, alloc_type, binding.name));
+            if let Some(inner) =
+                alloc_type.strip_prefix("std::shared_ptr<").and_then(|t| t.strip_suffix('>'))
+            {
+                // `var x;` starts as undefined even when captured; a null
+                // shared_ptr would crash on an early read.
+                lines.push(format!(
+                    "{}{}{} {} = std::make_shared<{}>(JsUndefined{{}});",
+                    self.indent(),
+                    prefix,
+                    alloc_type,
+                    binding.name,
+                    inner
+                ));
+            } else {
+                lines.push(format!(
+                    "{}{}{} {}{{}};",
+                    self.indent(),
+                    prefix,
+                    alloc_type,
+                    binding.name
+                ));
+            }
         }
         if lines.is_empty() { None } else { Some(lines.join("\n")) }
     }
@@ -1647,21 +1801,9 @@ impl<'a> CppTranslator<'a> {
         if self.ctx.needed.contains("<print>") {
             // C++23 <print> is self-contained, no need for iostream sync
         }
-        let mut js_comparison_block = String::new();
         // Header sections come from emit-time records only, so the generated
         // block always matches the helpers actually called below.
-        if !self.comparison_uses.is_empty() {
-            let sections = ComparisonSections::from_signatures(&self.comparison_uses);
-            if sections.needs_helpers() {
-                for include in required_includes(sections) {
-                    self.ctx.needed.insert(include.to_string());
-                }
-                if sections.js_types {
-                    self.ctx.need("JsValue");
-                }
-                js_comparison_block = build_header(sections);
-            }
-        }
+        let js_comparison_block = self.take_comparison_prelude();
         // std::vector printed via println/format needs the vector formatter.
         // js_value_format.h is self-contained (pulls js_value.h itself).
         let uses_vector = self.ctx.needed.iter().any(|h| h == "<vector>");
@@ -1864,7 +2006,8 @@ impl<'a> CppTranslator<'a> {
                 return None;
             };
             let init_code = self.hoisted_init_code(d, &name, late)?;
-            return Some(format!("{}{} = {};", self.indent(), name, init_code));
+            let target = self.deref_shared_scalar(&name).unwrap_or_else(|| name.clone());
+            return Some(format!("{}{} = {};", self.indent(), target, init_code));
         }
         // Statement-level Promise combinators need multiple statements
         // (sequential awaits and per-element try/catch), so they lower here
@@ -2728,6 +2871,35 @@ impl<'a> CppTranslator<'a> {
 
     fn bare_type(source_type: &str) -> &str {
         source_type.trim_start_matches("const ").trim_end_matches('&').trim()
+    }
+
+    /// Strip a C++ smart-pointer wrapper from a recorded type. Receivers
+    /// boxed by escape analysis still behave like the pointee at member and
+    /// index use sites.
+    fn pointee_type(source_type: &str) -> &str {
+        let bare = Self::bare_type(source_type);
+        bare.strip_prefix("std::shared_ptr<")
+            .or_else(|| bare.strip_prefix("std::unique_ptr<"))
+            .and_then(|value| value.strip_suffix('>'))
+            .map(str::trim)
+            .unwrap_or(bare)
+    }
+
+    /// Recorded (or inferred) type of a member-expression receiver.
+    fn member_receiver_type(&self, obj: &Expression<'a>) -> String {
+        match obj {
+            Expression::Identifier(id) => {
+                self.ctx.var_types.get(id.name.as_str()).cloned().unwrap_or_default()
+            }
+            _ => self.infer_type_from_init(obj).unwrap_or_default(),
+        }
+    }
+
+    /// Emit a receiver prepared for bracket indexing: boxed receivers are
+    /// dereferenced, scalars are not.
+    fn emit_index_base(&mut self, obj: &Expression<'a>) -> String {
+        let code = self.emit_expression(obj);
+        if self.ptr_arrow_access(obj, &code) { format!("(*{code})") } else { code }
     }
 
     fn value_may_be_undefined(source_type: &str) -> bool {
@@ -3694,7 +3866,13 @@ impl<'a> CppTranslator<'a> {
                         .elements
                         .iter()
                         .any(|e| matches!(e, ArrayExpressionElement::SpreadElement(_)));
-                    if has_spread {
+                    // An elision is a hole: the array must keep its index
+                    // space (length), which a packed vector literal cannot.
+                    let has_hole = arr
+                        .elements
+                        .iter()
+                        .any(|e| matches!(e, ArrayExpressionElement::Elision(_)));
+                    if has_spread || has_hole {
                         return Some("JsArray".to_string());
                     }
                     let mut elem_types = Vec::new();
@@ -3996,6 +4174,18 @@ impl<'a> CppTranslator<'a> {
                             _ => {}
                         }
                     }
+                    // Static factories (`Counter.make(1)`) keep the
+                    // recorded return type so chained members use the
+                    // class pointer shape.
+                    if let Expression::Identifier(obj) = Self::unwrap_expr(&member.object)
+                        && self.ctx.class_names.contains(obj.name.as_str())
+                        && let Some(ret) = self
+                            .ctx
+                            .fn_return_types
+                            .get(&format!("{}.{}", obj.name, member.property.name))
+                    {
+                        return Some(self.qualify_recorded_type(ret));
+                    }
                 }
                 // Reactive-const accessors for collection bindings (`m()`).
                 if c.arguments.is_empty()
@@ -4054,6 +4244,232 @@ impl<'a> CppTranslator<'a> {
         }
     }
 
+    fn plan_nested_function_hoists(&self, statements: &[Statement<'a>]) -> NestedFunctionPlan {
+        // Only direct declarations are movable: ones nested inside blocks
+        // already execute in their own statement scope.
+        let mut funcs: Vec<(usize, String)> = Vec::new();
+        for (index, stmt) in statements.iter().enumerate() {
+            if let Statement::FunctionDeclaration(f) = stmt
+                && let Some(id) = &f.id
+            {
+                funcs.push((index, id.name.to_string()));
+            }
+        }
+        if funcs.is_empty() {
+            return NestedFunctionPlan::empty();
+        }
+        // Duplicate declarations are legal in JS but the later one wins;
+        // reordering them would change which body is visible.
+        let mut seen = HashSet::new();
+        if !funcs.iter().all(|(_, name)| seen.insert(name.clone())) {
+            return NestedFunctionPlan::empty();
+        }
+        let by_name: HashMap<String, usize> =
+            funcs.iter().map(|(index, name)| (name.clone(), *index)).collect();
+        let refs_of = |body: &FunctionBody<'a>| -> HashSet<String> {
+            let mut scan = IdentifierRefScan { names: HashSet::new() };
+            scan.visit_function_body(body);
+            scan.names
+        };
+        let deps_of = |index: usize| -> Vec<usize> {
+            let Statement::FunctionDeclaration(f) = &statements[index] else {
+                return Vec::new();
+            };
+            let Some(body) = &f.body else {
+                return Vec::new();
+            };
+            let mut deps: Vec<usize> = refs_of(body)
+                .iter()
+                .filter_map(|name| by_name.get(name).copied())
+                .filter(|dep| *dep != index)
+                .collect();
+            deps.sort_unstable();
+            deps.dedup();
+            deps
+        };
+
+        // First non-function statement that reads each declaration.
+        let mut first_use: HashMap<usize, usize> = HashMap::new();
+        for (index, stmt) in statements.iter().enumerate() {
+            if matches!(stmt, Statement::FunctionDeclaration(_)) {
+                continue;
+            }
+            let mut scan = IdentifierRefScan { names: HashSet::new() };
+            scan.visit_statement(stmt);
+            for name in scan.names {
+                if let Some(&func_index) = by_name.get(&name)
+                    && func_index > index
+                {
+                    first_use
+                        .entry(func_index)
+                        .and_modify(|use_index| *use_index = (*use_index).min(index))
+                        .or_insert(index);
+                }
+            }
+        }
+
+        // Earliest index at which each declaration must exist. A lambda
+        // body needs every sibling it calls to be declared textually
+        // before it, so pull those siblings to at most the caller's slot.
+        let mut positions: HashMap<usize, usize> = funcs
+            .iter()
+            .map(|(index, _)| {
+                (*index, first_use.get(index).copied().unwrap_or(usize::MAX).min(*index))
+            })
+            .collect();
+        loop {
+            let mut changed = false;
+            for (index, _) in &funcs {
+                let position = positions[index];
+                for dep in deps_of(*index) {
+                    let dep_position = positions[&dep];
+                    if dep_position > position {
+                        positions.insert(dep, position);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // A function only moves when its computed slot precedes its source
+        // declaration; everything else keeps plain source order.
+        let moved: HashMap<usize, usize> = positions
+            .iter()
+            .filter(|(index, position)| **position < **index)
+            .map(|(index, position)| (*index, *position))
+            .collect();
+        if moved.is_empty() {
+            return NestedFunctionPlan::empty();
+        }
+
+        // A moved body may only see parameters, outer bindings, hoisted
+        // `var`s, and locals declared before the insertion point. If it
+        // reads a `let`/`const`/class declared at or after that point, the
+        // C++ name would not exist yet; keep source order instead.
+        for (&func_index, &position) in &moved {
+            let Statement::FunctionDeclaration(f) = &statements[func_index] else {
+                continue;
+            };
+            let Some(body) = &f.body else {
+                continue;
+            };
+            let refs = refs_of(body);
+            let mut declared_after = HashSet::new();
+            for stmt in statements.iter().skip(position) {
+                match stmt {
+                    Statement::VariableDeclaration(decl)
+                        if decl.kind != VariableDeclarationKind::Var =>
+                    {
+                        for declarator in &decl.declarations {
+                            let mut ids = Vec::new();
+                            collect_binding_identifiers(&declarator.id, &mut ids);
+                            declared_after.extend(ids.into_iter().map(|id| id.name.to_string()));
+                        }
+                    }
+                    Statement::ClassDeclaration(class) => {
+                        if let Some(id) = &class.id {
+                            declared_after.insert(id.name.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if refs.iter().any(|name| declared_after.contains(name)) {
+                return NestedFunctionPlan::empty();
+            }
+        }
+
+        // Group all functions sharing an emission slot. A moved function's
+        // dependencies may include a declaration whose original index is
+        // that same slot, so include every function at the slot, not only
+        // the moved ones.
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (index, _) in &funcs {
+            let slot = positions[index];
+            if moved.contains_key(index) || moved.values().any(|position| *position == slot) {
+                groups.entry(slot).or_default().push(*index);
+            }
+        }
+        let mut insert = HashMap::new();
+        let mut skip = HashSet::new();
+        for (position, mut members) in groups {
+            members.sort_unstable();
+            let member_set: HashSet<usize> = members.iter().copied().collect();
+            let mut ordered = Vec::new();
+            let mut visiting = HashSet::new();
+            let mut placed = HashSet::new();
+            for index in members {
+                if !Self::place_nested_function(
+                    index,
+                    statements,
+                    &by_name,
+                    &member_set,
+                    &mut visiting,
+                    &mut placed,
+                    &mut ordered,
+                ) {
+                    return NestedFunctionPlan::empty();
+                }
+            }
+            for index in &ordered {
+                skip.insert(*index);
+            }
+            insert.insert(position, ordered);
+        }
+        NestedFunctionPlan { insert, skip }
+    }
+
+    /// Depth-first placement so callees precede callers inside one slot.
+    fn place_nested_function(
+        index: usize,
+        statements: &[Statement<'a>],
+        by_name: &HashMap<String, usize>,
+        member_set: &HashSet<usize>,
+        visiting: &mut HashSet<usize>,
+        placed: &mut HashSet<usize>,
+        ordered: &mut Vec<usize>,
+    ) -> bool {
+        if placed.contains(&index) {
+            return true;
+        }
+        if !visiting.insert(index) {
+            return false;
+        }
+        let Statement::FunctionDeclaration(f) = &statements[index] else {
+            visiting.remove(&index);
+            return true;
+        };
+        if let Some(body) = &f.body {
+            let mut scan = IdentifierRefScan { names: HashSet::new() };
+            scan.visit_function_body(body);
+            let mut deps: Vec<usize> = scan
+                .names
+                .iter()
+                .filter_map(|name| by_name.get(name).copied())
+                .filter(|dep| *dep != index && member_set.contains(dep))
+                .collect();
+            deps.sort_unstable();
+            for dep in deps {
+                if !Self::place_nested_function(
+                    dep, statements, by_name, member_set, visiting, placed, ordered,
+                ) {
+                    return false;
+                }
+            }
+        }
+        visiting.remove(&index);
+        placed.insert(index);
+        ordered.push(index);
+        true
+    }
+
+    fn emit_nested_function(&mut self, f: &Function<'a>) -> Option<String> {
+        self.emit_function_declaration(f)
+    }
+
     fn emit_block(&mut self, block: &BlockStatement<'a>) -> String {
         if block.body.is_empty() {
             return "{}".to_string();
@@ -4062,7 +4478,20 @@ impl<'a> CppTranslator<'a> {
         let inner_indent = self.ctx.indent_level + 1;
         let old = self.ctx.indent_level;
         self.ctx.indent_level = inner_indent;
-        for stmt in &block.body {
+        let plan = self.plan_nested_function_hoists(&block.body);
+        for (index, stmt) in block.body.iter().enumerate() {
+            if let Some(entries) = plan.insert.get(&index) {
+                for &entry in entries {
+                    if let Statement::FunctionDeclaration(f) = &block.body[entry]
+                        && let Some(code) = self.emit_nested_function(f)
+                    {
+                        lines.push(code);
+                    }
+                }
+            }
+            if plan.skip.contains(&index) {
+                continue;
+            }
             if let Some(code) = self.emit_statement(stmt) {
                 lines.push(code);
             }
@@ -4500,7 +4929,9 @@ impl<'a> CppTranslator<'a> {
                             .and_then(|scope| scope.get(&name))
                             .is_some_and(|binding| binding.late);
                         let init_code = self.hoisted_init_code(decl, &name, late)?;
-                        parts.push(format!("{} = {}", name, init_code));
+                        let target =
+                            self.deref_shared_scalar(&name).unwrap_or_else(|| name.clone());
+                        parts.push(format!("{} = {}", target, init_code));
                     }
                     return if parts.is_empty() { None } else { Some(parts.join(", ")) };
                 }
@@ -4777,6 +5208,15 @@ impl<'a> CppTranslator<'a> {
             seq_temp,
             index_temp
         ));
+        if sequence == ForInSequence::Array {
+            self.ctx.need("morph::js_for_in_hole");
+            lines.push(format!(
+                "{}if (morph::js_for_in_hole({}[static_cast<int64_t>({})])) continue;",
+                self.indent(),
+                seq_temp,
+                index_temp
+            ));
+        }
         lines.push(format!(
             "{}std::shared_ptr<{}> {} = std::make_shared<{}>(std::to_string({}));",
             self.indent(),
@@ -4862,9 +5302,24 @@ impl<'a> CppTranslator<'a> {
             seq_temp,
             index_temp
         ));
+        if sequence == ForInSequence::Array {
+            self.ctx.need("morph::js_for_in_hole");
+            lines.push(format!(
+                "{}if (morph::js_for_in_hole({}[static_cast<int64_t>({})])) continue;",
+                self.indent(),
+                seq_temp,
+                index_temp
+            ));
+        }
         if let Some(name) = &declaration_name {
             if hoisted {
-                lines.push(format!("{}{} = std::to_string({});", self.indent(), name, index_temp));
+                let target = self.deref_shared_scalar(name).unwrap_or_else(|| name.clone());
+                lines.push(format!(
+                    "{}{} = std::to_string({});",
+                    self.indent(),
+                    target,
+                    index_temp
+                ));
             } else {
                 lines.push(format!(
                     "{}std::string {} = std::to_string({});",
@@ -4930,7 +5385,7 @@ impl<'a> CppTranslator<'a> {
         } else {
             false
         };
-        let iter = if is_obj { format!("{}.sorted_keys()", right) } else { right };
+        let iter = if is_obj { format!("{}.keys()", right) } else { right };
         let temp = format!("__loop_item_{}", self.destructure_count);
         self.destructure_count += 1;
         let ty = "std::string";
@@ -4997,7 +5452,7 @@ impl<'a> CppTranslator<'a> {
         } else {
             false
         };
-        let iter = if is_obj { format!("{}.sorted_keys()", right) } else { right };
+        let iter = if is_obj { format!("{}.keys()", right) } else { right };
         self.loop_continue_actions.push(None);
         let body = self.emit_statement(&f.body).unwrap_or_else(|| "{}".to_string());
         self.loop_continue_actions.pop();
@@ -5009,12 +5464,17 @@ impl<'a> CppTranslator<'a> {
             // from a per-iteration temporary instead.
             let temp = format!("__morph_loop_value_{}", self.destructure_count);
             self.destructure_count += 1;
+            let target = if let ForStatementLeft::AssignmentTargetIdentifier(id) = &f.left {
+                self.deref_shared_scalar(id.name.as_str()).unwrap_or_else(|| left.clone())
+            } else {
+                left.clone()
+            };
             format!(
                 "{}for (auto {} : {}) {{ {} = {}; {} }}",
                 self.indent(),
                 temp,
                 iter,
-                left,
+                target,
                 temp,
                 body
             )
@@ -5259,7 +5719,7 @@ impl<'a> CppTranslator<'a> {
                     if d.kind == VariableDeclarationKind::Var
                         && self.hoisted_binding(&name).is_some()
                     {
-                        return name;
+                        return self.deref_shared_scalar(&name).unwrap_or(name);
                     }
                 }
                 if let Some(first) = d.declarations.first() {
@@ -5344,30 +5804,42 @@ impl<'a> CppTranslator<'a> {
         lines.join("\n")
     }
 
+    /// Inner lines of a block emitted by `emit_block` (without the outer
+    /// braces), reused when a block body must be re-nested.
+    fn block_inner_lines(code: &str) -> Vec<String> {
+        if code.trim() == "{}" {
+            return Vec::new();
+        }
+        let mut lines: Vec<String> = code.lines().map(str::to_string).collect();
+        if lines.len() >= 2 {
+            lines.remove(0);
+            lines.pop();
+        }
+        lines
+    }
+
     fn emit_try(&mut self, t: &TryStatement<'a>) -> String {
+        // JS runs `finally` on every exit: normal completion, `return`,
+        // `break`/`continue`, and thrown exceptions. A scope guard runs the
+        // finalizer from its destructor, which covers all of them (the old
+        // emitter appended the block after `return` statements, so it was
+        // skipped).
+        let ind = self.indent();
         let bi = INDENT.repeat(self.ctx.indent_level + 1);
         let mut lines: Vec<String> = Vec::new();
-        let has_finally = t.finalizer.is_some();
-        let has_handler = t.handler.is_some();
-        // For catch+finally, use flag to avoid double finally (once in catch, once after)
-        let use_caught_flag = has_handler && has_finally;
-        if use_caught_flag {
-            lines.push(format!("{}{{ bool __morph_caught = false;", self.indent()));
+        let guarded = t.finalizer.is_some();
+        if guarded {
+            self.ctx.need("morph::ScopeExit");
+            lines.push(format!("{ind}{{"));
+            lines.push(format!("{bi}morph::ScopeExit __morph_finally([&]()"));
+            lines.push(format!("{bi}{{"));
+            let fin = self.emit_block(t.finalizer.as_ref().expect("finalizer"));
+            lines.extend(Self::block_inner_lines(&fin));
+            lines.push(format!("{bi}}});"));
         }
-        // try body — use emit_block and strip trailing } like Python
-        let raw_body = self.emit_block(&t.block);
-        let mut body_stripped = raw_body.trim_end().to_string();
-        if body_stripped.ends_with('}') {
-            body_stripped.truncate(body_stripped.len() - 1);
-            body_stripped = body_stripped.trim_end().to_string();
-        }
-        lines.push(format!("{}try {}", self.indent(), body_stripped));
-        // Python has a blank line with indent after throw; before } catch
-        lines.push(format!("{}", self.indent()));
-        let mut has_catch = false;
-        let mut finalizer_block_str: Option<String> = None;
+        let body = self.emit_block(&t.block);
+        let mut body_lines = Self::block_inner_lines(&body);
         if let Some(handler) = &t.handler {
-            has_catch = true;
             let param = handler
                 .param
                 .as_ref()
@@ -5377,94 +5849,20 @@ impl<'a> CppTranslator<'a> {
                 })
                 .unwrap_or_else(|| "_e".to_string());
             self.ctx.var_types.insert(param.clone(), "JsValue".to_string());
+            lines.push(format!("{bi}try"));
+            lines.push(format!("{bi}{{"));
+            lines.append(&mut body_lines);
+            lines.push(format!("{bi}}}"));
+            lines.push(format!("{bi}catch (JsValue& {param})"));
+            lines.push(format!("{bi}{{"));
             let h = self.emit_block(&handler.body);
-            let h_lines: Vec<&str> = h.split('\n').collect();
-            lines.push(format!("{}}} catch (JsValue& {}) {{", self.indent(), param));
-            if use_caught_flag {
-                lines.push(format!("{}__morph_caught = true;", bi));
-            }
-            for l in &h_lines[1..h_lines.len() - 1] {
-                lines.push(l.to_string());
-            }
-            if let Some(finalizer) = &t.finalizer {
-                let f = self.emit_block(finalizer);
-                finalizer_block_str = Some(f.clone());
-                let f_lines: Vec<&str> = f.split('\n').collect();
-                for l in &f_lines[1..f_lines.len() - 1] {
-                    lines.push(l.to_string());
-                }
-            }
-            lines.push(format!("{}}}", self.indent()));
+            lines.extend(Self::block_inner_lines(&h));
+            lines.push(format!("{bi}}}"));
+        } else {
+            lines.append(&mut body_lines);
         }
-        if let Some(finalizer) = &t.finalizer {
-            let f_str = finalizer_block_str.clone().unwrap_or_else(|| self.emit_block(finalizer));
-            let f_lines: Vec<&str> = f_str.split('\n').collect();
-            if !has_catch {
-                lines.push(format!("{}}} catch (...) {{", self.indent()));
-                for l in &f_lines[1..f_lines.len() - 1] {
-                    lines.push(l.to_string());
-                }
-                lines.push(format!("{}throw;", bi));
-                lines.push(format!("{}}}", self.indent()));
-                // Python duplicates finalizer inner again and then adds extra throw handling
-                // Duplicate handling for finally guarantee
-                for l in &f_lines[1..f_lines.len() - 1] {
-                    lines.push(l.to_string());
-                }
-                lines.push(format!("{}}}", self.indent()));
-                // Normal exit path duplicated
-                for l in &f_lines[1..f_lines.len() - 1] {
-                    let stripped = l.trim();
-                    if !stripped.is_empty() {
-                        lines.push(format!("{}{}", self.indent(), stripped));
-                    }
-                }
-                return lines.join("\n");
-            } else {
-                // handler exists, need catch-all
-                if let Some(last) = lines.last_mut() {
-                    if last.trim() == "}" {
-                        *last = format!("{}}} catch (...) {{", self.indent());
-                    } else {
-                        lines.push(format!("{}}} catch (...) {{", self.indent()));
-                    }
-                } else {
-                    lines.push(format!("{}}} catch (...) {{", self.indent()));
-                }
-                for l in &f_lines[1..f_lines.len() - 1] {
-                    lines.push(l.to_string());
-                }
-                lines.push(format!("{}throw;", bi));
-                for l in &f_lines[1..f_lines.len() - 1] {
-                    lines.push(l.to_string());
-                }
-                lines.push(format!("{}}}", self.indent()));
-                // Trailing finally for normal path only (caught path already ran finally)
-                if use_caught_flag {
-                    lines.push(format!("{}if (!__morph_caught) {{", self.indent()));
-                    for l in &f_lines[1..f_lines.len() - 1] {
-                        let stripped = l.trim();
-                        if !stripped.is_empty() {
-                            lines.push(format!("{}{}", bi, stripped));
-                        }
-                    }
-                    lines.push(format!("{}}}", self.indent()));
-                    lines.push(format!("{}}}", self.indent()));
-                    return lines.join("\n");
-                }
-                for l in &f_lines[1..f_lines.len() - 1] {
-                    let stripped = l.trim();
-                    if !stripped.is_empty() {
-                        lines.push(format!("{}{}", self.indent(), stripped));
-                    }
-                }
-                return lines.join("\n");
-            }
-        } else if !has_catch {
-            lines.push(format!("{}}}", self.indent()));
-        }
-        if use_caught_flag {
-            lines.push(format!("{}}}", self.indent()));
+        if guarded {
+            lines.push(format!("{ind}}}"));
         }
         lines.join("\n")
     }
@@ -5582,7 +5980,7 @@ impl<'a> CppTranslator<'a> {
                 Some(rt),
                 "auto",
                 &self.ctx.template_params,
-                false,
+                true,
                 &self.ctx.class_names,
                 &self.ctx.enums,
             )
@@ -5601,7 +5999,7 @@ impl<'a> CppTranslator<'a> {
         // forward declaration (standalone output) or `morph/api.h`
         // (project builds). Nested functions become lambdas with no
         // prototype, so they keep their defaults at the definition.
-        let params = if is_nested {
+        let mut params = if is_nested {
             self.format_params(&f.params)
         } else {
             self.format_params_no_defaults(&f.params)
@@ -5649,6 +6047,50 @@ impl<'a> CppTranslator<'a> {
                 if Self::returns_only_lambdas(body_ref) {
                     final_ret = "auto".to_string();
                 }
+            }
+        }
+        // A nested recursive function declaration cannot use `auto`: the
+        // lambda's own name is not in scope inside its initializer. Lower
+        // it to a type-erased std::function cell so the body can call the
+        // binding. Dynamic JsValue params/return keep the signature simple;
+        // JS operators already have dynamic forms.
+        let mut recursive_function = false;
+        if is_nested
+            && !is_async
+            && f.type_parameters.is_none()
+            && f.params.rest.is_none()
+            && f.params.items.iter().all(|param| {
+                matches!(param.pattern, BindingPattern::BindingIdentifier(_))
+                    && param.initializer.is_none()
+                    && !param.optional
+            })
+            && f.body.as_ref().is_some_and(|body| {
+                let mut scan = IdentifierRefScan { names: HashSet::new() };
+                scan.visit_function_body(body);
+                scan.names.contains(&name)
+            })
+            && f.body.as_ref().is_some_and(|body| {
+                !body.statements.iter().any(|stmt| self.stmt_mixes_returns(stmt).0)
+            })
+        {
+            let names: Vec<String> = f
+                .params
+                .items
+                .iter()
+                .map(|param| self.binding_to_identifier(&param.pattern).0)
+                .collect();
+            if names.iter().all(|param| !param.starts_with("/*")) {
+                recursive_function = true;
+                params = names
+                    .iter()
+                    .map(|param| format!("JsValue {param}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                for param in &names {
+                    self.ctx.var_types.insert(param.clone(), "JsValue".to_string());
+                    self.ctx.js_array_elem_types.remove(param);
+                }
+                final_ret = "JsValue".to_string();
             }
         }
         self.ctx.fn_return_types.insert(name.clone(), final_ret.clone());
@@ -5718,7 +6160,18 @@ impl<'a> CppTranslator<'a> {
         } else {
             format!("{} {}({})", emit_ret, name, params)
         };
-        let result = if is_nested {
+        let result = if recursive_function {
+            self.ctx.need("std::function");
+            let erased_params = vec!["JsValue"; f.params.items.len()].join(", ");
+            format!(
+                "{0}std::function<JsValue({1})> {2};\n{0}{2} = [&]({3}) -> JsValue {4};",
+                self.indent(),
+                erased_params,
+                name,
+                params,
+                body
+            )
+        } else if is_nested {
             format!("{}auto {} = [&]({}) -> {} {};", self.indent(), name, params, emit_ret, body)
         } else {
             format!("{}{}\n{}", tp, header, body)
@@ -5735,6 +6188,9 @@ impl<'a> CppTranslator<'a> {
     }
 
     fn stmt_has_return(&self, stmt: &Statement<'a>) -> bool {
+        // Returns can sit inside any nested statement: `switch` cases,
+        // `try`/`catch`/`finally`, loop bodies and labels. Missing them
+        // infers `void` for functions that only return from those shapes.
         match stmt {
             Statement::ReturnStatement(_) => true,
             Statement::BlockStatement(b) => b.body.iter().any(|s| self.stmt_has_return(s)),
@@ -5742,6 +6198,26 @@ impl<'a> CppTranslator<'a> {
                 self.stmt_has_return(&i.consequent)
                     || i.alternate.as_ref().map(|a| self.stmt_has_return(a)).unwrap_or(false)
             }
+            Statement::ForStatement(f) => self.stmt_has_return(&f.body),
+            Statement::ForInStatement(f) => self.stmt_has_return(&f.body),
+            Statement::ForOfStatement(f) => self.stmt_has_return(&f.body),
+            Statement::WhileStatement(w) => self.stmt_has_return(&w.body),
+            Statement::DoWhileStatement(d) => self.stmt_has_return(&d.body),
+            Statement::TryStatement(t) => {
+                t.block.body.iter().any(|s| self.stmt_has_return(s))
+                    || t.handler
+                        .as_ref()
+                        .map(|h| h.body.body.iter().any(|s| self.stmt_has_return(s)))
+                        .unwrap_or(false)
+                    || t.finalizer
+                        .as_ref()
+                        .map(|f| f.body.iter().any(|s| self.stmt_has_return(s)))
+                        .unwrap_or(false)
+            }
+            Statement::SwitchStatement(sw) => {
+                sw.cases.iter().any(|c| c.consequent.iter().any(|s| self.stmt_has_return(s)))
+            }
+            Statement::LabeledStatement(l) => self.stmt_has_return(&l.body),
             _ => false,
         }
     }
@@ -5784,6 +6260,46 @@ impl<'a> CppTranslator<'a> {
                 }
                 (bare, value)
             }
+            Statement::ForStatement(f) => self.stmt_mixes_returns(&f.body),
+            Statement::ForInStatement(f) => self.stmt_mixes_returns(&f.body),
+            Statement::ForOfStatement(f) => self.stmt_mixes_returns(&f.body),
+            Statement::WhileStatement(w) => self.stmt_mixes_returns(&w.body),
+            Statement::DoWhileStatement(d) => self.stmt_mixes_returns(&d.body),
+            Statement::TryStatement(t) => {
+                let (mut bare, mut value) = (false, false);
+                for s in &t.block.body {
+                    let (bb, vv) = self.stmt_mixes_returns(s);
+                    bare |= bb;
+                    value |= vv;
+                }
+                if let Some(h) = &t.handler {
+                    for s in &h.body.body {
+                        let (bb, vv) = self.stmt_mixes_returns(s);
+                        bare |= bb;
+                        value |= vv;
+                    }
+                }
+                if let Some(fin) = &t.finalizer {
+                    for s in &fin.body {
+                        let (bb, vv) = self.stmt_mixes_returns(s);
+                        bare |= bb;
+                        value |= vv;
+                    }
+                }
+                (bare, value)
+            }
+            Statement::SwitchStatement(sw) => {
+                let (mut bare, mut value) = (false, false);
+                for c in &sw.cases {
+                    for s in &c.consequent {
+                        let (bb, vv) = self.stmt_mixes_returns(s);
+                        bare |= bb;
+                        value |= vv;
+                    }
+                }
+                (bare, value)
+            }
+            Statement::LabeledStatement(l) => self.stmt_mixes_returns(&l.body),
             _ => (false, false),
         }
     }
@@ -6058,7 +6574,20 @@ impl<'a> CppTranslator<'a> {
             lines.push(prelude);
         }
         self.hoist_stack.push(scope);
-        for stmt in &body.statements {
+        let plan = self.plan_nested_function_hoists(&body.statements);
+        for (index, stmt) in body.statements.iter().enumerate() {
+            if let Some(entries) = plan.insert.get(&index) {
+                for &entry in entries {
+                    if let Statement::FunctionDeclaration(f) = &body.statements[entry]
+                        && let Some(code) = self.emit_nested_function(f)
+                    {
+                        lines.push(code);
+                    }
+                }
+            }
+            if plan.skip.contains(&index) {
+                continue;
+            }
             if let Some(code) = self.emit_statement(stmt) {
                 lines.push(code);
             }
@@ -6150,7 +6679,7 @@ impl<'a> CppTranslator<'a> {
                     Some(ta),
                     "auto",
                     &self.ctx.template_params,
-                    false,
+                    true,
                     &self.ctx.class_names,
                     &self.ctx.enums,
                 )
@@ -6471,6 +7000,7 @@ impl<'a> CppTranslator<'a> {
             field_types: self.ctx.class_field_types.clone(),
             accessors: self.ctx.class_accessors.clone(),
             constructors: self.ctx.class_constructors.clone(),
+            fn_return_types: self.ctx.fn_return_types.clone(),
             functions: self.ctx.fn_signatures.clone(),
             enums: self.ctx.enums.clone(),
         }
@@ -6498,6 +7028,28 @@ impl<'a> CppTranslator<'a> {
                         self.ctx
                             .class_constructors
                             .insert(name.to_string(), Self::formal_signature(&m.value.params));
+                    } else if let Some(key) = class_field_key(&m.key) {
+                        let annotated = m.value.return_type.as_ref().map(|rt| {
+                            resolve_type_annotation(
+                                Some(rt),
+                                "void",
+                                &self.ctx.template_params,
+                                true,
+                                &self.ctx.class_names,
+                                &self.ctx.enums,
+                            )
+                        });
+                        // Unannotated factory methods (`static make() { return
+                        // new C() }`) still need their class pointer shape at
+                        // call sites so `C.make().method()` uses `->`.
+                        let inferred = if annotated.is_some() || m.value.r#async {
+                            None
+                        } else {
+                            m.value.body.as_ref().and_then(|body| self.literal_return_type(body))
+                        };
+                        if let Some(ty) = annotated.or(inferred) {
+                            self.ctx.fn_return_types.insert(format!("{name}.{key}"), ty);
+                        }
                     }
                     if matches!(m.kind, MethodDefinitionKind::Get | MethodDefinitionKind::Set) {
                         let Some(key) = class_field_key(&m.key) else { continue };
@@ -7279,7 +7831,7 @@ impl<'a> CppTranslator<'a> {
                             Some(rt),
                             "void",
                             &self.ctx.template_params,
-                            false,
+                            true,
                             &self.ctx.class_names,
                             &self.ctx.enums,
                         )
@@ -7610,6 +8162,14 @@ impl<'a> CppTranslator<'a> {
                     return self.emit_delete(&u.argument);
                 }
                 let op = u.operator.as_str();
+                // Unary `+`/`-` apply ToNumber, so `-"3"` is -3, not a
+                // C++ error, and `+" 5 "` is 5.
+                if matches!(op, "+" | "-") && self.operand_class_of(&u.argument).is_textual() {
+                    self.ctx.need("JsValue");
+                    let argument = self.emit_expression(&u.argument);
+                    let number = format!("morph::js_to_number(JsValue({argument})).as_double()");
+                    return if op == "-" { format!("-({number})") } else { number };
+                }
                 let argument = self.emit_expression(&u.argument);
                 let needs_space = matches!(op, "typeof" | "await");
                 if needs_space {
@@ -7676,11 +8236,21 @@ impl<'a> CppTranslator<'a> {
             Expression::NewExpression(n) => self.emit_new(n),
             Expression::ArrowFunctionExpression(f) => self.emit_arrow(f),
             Expression::FunctionExpression(f) => self.emit_function_expression(f),
-            Expression::ComputedMemberExpression(m) => format!(
-                "{}[{}]",
-                self.emit_expression(&m.object),
-                self.emit_expression(&m.expression)
-            ),
+            Expression::ComputedMemberExpression(m) => {
+                let base_type = self.member_receiver_type(&m.object);
+                // `str[i]` is the i-th UTF-16 code unit as a string, not a
+                // UTF-8 byte.
+                if Self::pointee_type(&base_type).starts_with("std::string") {
+                    let base = self.emit_index_base(&m.object);
+                    let index = self.emit_expression(&m.expression);
+                    return format!(
+                        "morph::strutil::char_at({}, morph::js_to_integer(JsValue({})))",
+                        base, index
+                    );
+                }
+                let base = self.emit_index_base(&m.object);
+                format!("{}[{}]", base, self.emit_expression(&m.expression))
+            }
             Expression::StaticMemberExpression(m) => self.emit_static_member(m),
             Expression::PrivateFieldExpression(p) => {
                 let obj = self.emit_expression(&p.object);
@@ -7942,6 +8512,8 @@ impl<'a> CppTranslator<'a> {
         let has_spread =
             arr.elements.iter().any(|e| matches!(e, ArrayExpressionElement::SpreadElement(_)));
         if !has_spread {
+            let has_hole =
+                arr.elements.iter().any(|e| matches!(e, ArrayExpressionElement::Elision(_)));
             let elems: Vec<String> = arr
                 .elements
                 .iter()
@@ -7949,11 +8521,19 @@ impl<'a> CppTranslator<'a> {
                     ArrayExpressionElement::SpreadElement(s) => {
                         Some(self.emit_expression(&s.argument))
                     }
-                    ArrayExpressionElement::Elision(_) => None,
+                    // A hole must survive literal construction so array
+                    // algorithms can skip it; ordinary `JsArray{...}`
+                    // normalizes holes to undefined (that is what reading
+                    // one yields).
+                    ArrayExpressionElement::Elision(_) => Some("JsHole{}".to_string()),
                     _ => e.as_expression().map(|ex| self.emit_expression(ex)),
                 })
                 .collect();
             self.ctx.need("JsArray");
+            if has_hole {
+                self.ctx.need("JsHole");
+                return format!("morph::js_array_literal({{{}}})", elems.join(", "));
+            }
             return format!("JsArray{{{}}}", elems.join(", "));
         }
         self.ctx.need("JsArray");
@@ -7962,21 +8542,14 @@ impl<'a> CppTranslator<'a> {
         for (idx, el) in arr.elements.iter().enumerate() {
             match el {
                 ArrayExpressionElement::SpreadElement(s) => {
-                    let mut arg = self.emit_expression(&s.argument);
-                    if let Expression::Identifier(id) = &s.argument {
-                        if let Some(t) = self.ctx.var_types.get(id.name.as_str()) {
-                            if t.starts_with("std::shared_ptr<")
-                                || t.starts_with("std::unique_ptr<")
-                            {
-                                arg = format!("(*{})", arg);
-                            }
-                        }
-                    }
+                    let arg = self.emit_spread_array(&s.argument);
                     lines.push(format!("    JsArray __sp_{} = {};", idx, arg));
                     lines.push(format!("    for (int64_t __i_{} = 0; __i_{} < (int64_t)__sp_{}.length(); ++__i_{})", idx, idx, idx, idx));
                     lines.push(format!("        __a.push(__sp_{}[__i_{}]);", idx, idx));
                 }
-                ArrayExpressionElement::Elision(_) => {}
+                ArrayExpressionElement::Elision(_) => {
+                    lines.push("    __a.push_hole();".to_string());
+                }
                 _ => {
                     if let Some(ex) = el.as_expression() {
                         lines.push(format!("    __a.push({});", self.emit_expression(ex)));
@@ -7987,6 +8560,37 @@ impl<'a> CppTranslator<'a> {
         lines.push("    return __a;".to_string());
         lines.push("}()".to_string());
         lines.join("\n")
+    }
+
+    /// Convert one spread source to a `JsArray` for array-literal spread.
+    ///
+    /// Native vectors convert through the templated `js_array_from`
+    /// overload; everything else goes through `JsValue`, whose runtime
+    /// overload handles arrays, objects, and (UTF-16 aware) strings.
+    /// Plain `JsArray __sp = expr` only worked when the source already had
+    /// the exact type.
+    fn emit_spread_array(&mut self, arg: &Expression<'a>) -> String {
+        self.ctx.need("JsArray");
+        self.ctx.need("JsValue");
+        let mut code = self.emit_expression(arg);
+        let declared = match arg {
+            Expression::Identifier(id) => self.ctx.var_types.get(id.name.as_str()).cloned(),
+            _ => self.infer_type_from_init(arg),
+        };
+        let mut bare = declared.as_deref().unwrap_or("").trim();
+        if let Some(inner) = bare
+            .strip_prefix("std::shared_ptr<")
+            .or_else(|| bare.strip_prefix("std::unique_ptr<"))
+            .and_then(|value| value.strip_suffix('>'))
+        {
+            code = format!("(*{code})");
+            bare = inner.trim();
+        }
+        if bare.starts_with("std::vector<") {
+            format!("morph::js_array_from({code})")
+        } else {
+            format!("morph::js_array_from(JsValue({code}))")
+        }
     }
 
     /// True when the expression statically denotes a function binding:
@@ -8348,7 +8952,9 @@ impl<'a> CppTranslator<'a> {
                 _ => OperandClass::JsValue,
             },
             Expression::BinaryExpression(binary) => {
-                if ComparisonKind::from_binary_operator(binary.operator.as_str()).is_some() {
+                if ComparisonKind::from_binary_operator(binary.operator.as_str()).is_some()
+                    || matches!(binary.operator.as_str(), "in" | "instanceof")
+                {
                     OperandClass::Boolean
                 } else if binary.operator.as_str() == "**" {
                     OperandClass::Float
@@ -8397,6 +9003,11 @@ impl<'a> CppTranslator<'a> {
                             .and_then(|rest| rest.strip_suffix('>'))
                         {
                             return cpp_type_to_class(element_type.trim());
+                        }
+                        let string_class = cpp_type_to_class(object_type);
+                        if matches!(string_class, OperandClass::Text | OperandClass::JsString) {
+                            // `str[i]` yields a one-unit string.
+                            return string_class;
                         }
                     }
                 }
@@ -8783,6 +9394,26 @@ impl<'a> CppTranslator<'a> {
         self.comparison_uses.insert(ComparisonSignature::binary(kind, left, right));
     }
 
+    /// Build the `morph::js_cmp` helper block covering every comparison
+    /// recorded so far, registering the system includes it needs. Empty when
+    /// no helper is required. The caller places the block at namespace scope.
+    pub(crate) fn take_comparison_prelude(&mut self) -> String {
+        if self.comparison_uses.is_empty() {
+            return String::new();
+        }
+        let sections = ComparisonSections::from_signatures(&self.comparison_uses);
+        if !sections.needs_helpers() {
+            return String::new();
+        }
+        for include in required_includes(sections) {
+            self.ctx.needed.insert(include.to_string());
+        }
+        if sections.js_types {
+            self.ctx.need("JsValue");
+        }
+        build_header(sections)
+    }
+
     /// True when a truthiness test needs an explicit `is_truthy` wrapper.
     ///
     /// Booleans flow through untouched, `JsBoolean`/`JsValue` already convert
@@ -8921,6 +9552,46 @@ impl<'a> CppTranslator<'a> {
                 return format!("(morph::js_cmp::is_truthy({}) ? ({}) : ({}))", left, right, left);
             }
             return format!("(morph::js_cmp::is_truthy({}) ? ({}) : ({}))", left, left, right);
+        }
+        // JS logical operators return an operand, not a boolean: `0 || "x"`
+        // is `"x"` and `1 && "y"` is `"y"`. Mixed classes lower through
+        // JsValue; the left side is staged so it is evaluated once and the
+        // right side stays short-circuited.
+        let value_class = |class: OperandClass| {
+            matches!(
+                class,
+                OperandClass::Boolean
+                    | OperandClass::Integer
+                    | OperandClass::Float
+                    | OperandClass::Text
+                    | OperandClass::JsBoolean
+                    | OperandClass::JsNumber
+                    | OperandClass::JsString
+                    | OperandClass::JsValue
+                    | OperandClass::JsArray
+                    | OperandClass::JsObject
+                    | OperandClass::Null
+                    | OperandClass::Undefined
+            )
+        };
+        if value_class(left_class) && value_class(right_class) {
+            self.ctx.need("JsValue");
+            let capture = if self.ctx.fn_body_depth > 0
+                || self.ctx.arrow_depth > 0
+                || self.ctx.fn_expr_depth > 0
+            {
+                "[&]"
+            } else {
+                "[]"
+            };
+            let (chosen_true, chosen_false) = if operator == "&&" {
+                (format!("JsValue({right})"), "JsValue(__l)".to_string())
+            } else {
+                ("JsValue(__l)".to_string(), format!("JsValue({right})"))
+            };
+            return format!(
+                "({capture}() {{ auto __l = {left}; return morph::js_to_boolean(JsValue(__l)) ? {chosen_true} : {chosen_false}; }})()"
+            );
         }
         if operator == "&&" {
             let left_test = Self::wrap_logical_operand(left, left_class);
@@ -9339,6 +10010,25 @@ impl<'a> CppTranslator<'a> {
         let mut left = self.emit_expression(&b.left);
         let mut right = self.emit_expression(&b.right);
 
+        // A binding declared as `JsValue` carries runtime type information:
+        // `k + v` must concatenate when either side is a string, and the
+        // other arithmetic operators must ToNumber. Unwrapping the variant
+        // as JsNumber here would throw on strings/objects.
+        let dynamic_js =
+            !late_value && (self.is_jsvalue_var(&b.left) || self.is_jsvalue_var(&b.right));
+        if dynamic_js && matches!(op, "+" | "-" | "*" | "/" | "%") {
+            self.ctx.need("JsValue");
+            let helper = match op {
+                "+" => "js_late_add",
+                "-" => "js_late_sub",
+                "*" => "js_late_mul",
+                "/" => "js_late_div",
+                "%" => "js_late_mod",
+                _ => unreachable!(),
+            };
+            return format!("morph::{helper}({left}, {right})");
+        }
+
         if needs_left_convert {
             left = format!("std::get<JsNumber>({}.inner).as_int()", left);
         }
@@ -9365,6 +10055,25 @@ impl<'a> CppTranslator<'a> {
             }
         }
 
+        // Textual operands coerce with ToNumber for `-`, `*`, `/`, `%`
+        // (JS `"5" - 2` is 3, not undefined). `+` keeps concatenation.
+        if matches!(op, "-" | "*" | "/" | "%")
+            && (self.operand_class_of(&b.left).is_textual()
+                || self.operand_class_of(&b.right).is_textual())
+        {
+            self.ctx.need("JsValue");
+            let left = self.emit_expression(&b.left);
+            let right = self.emit_expression(&b.right);
+            let helper = match op {
+                "-" => "js_late_sub",
+                "*" => "js_late_mul",
+                "/" => "js_late_div",
+                "%" => "js_late_mod",
+                _ => unreachable!(),
+            };
+            return format!("morph::{helper}({left}, {right})");
+        }
+
         // Late-assigned values coerce at runtime: `+` concatenates when
         // either side is a string, other arithmetic uses ToNumber.
         if late_value {
@@ -9385,11 +10094,13 @@ impl<'a> CppTranslator<'a> {
         // For division, use double to match JS semantics (float division).
         // Late values carry that semantics in their runtime operators.
         if op == "/" && !late_value {
-            // Check if operands are integer types that need float promotion
-            let left_is_int = self.is_integer_type(&b.left);
-            let right_is_int = self.is_integer_type(&b.right);
-            if left_is_int || right_is_int {
+            // Native integers need float promotion for JS division. A
+            // JsNumber side keeps its runtime `operator/`: casting it to
+            // `double` is ill-formed and loses JS number formatting.
+            if self.is_integer_type(&b.left) {
                 left = format!("static_cast<double>({})", left);
+            }
+            if self.is_integer_type(&b.right) {
                 right = format!("static_cast<double>({})", right);
             }
         }
@@ -9564,6 +10275,41 @@ impl<'a> CppTranslator<'a> {
     /// semantics. `JsValue` also has array overloads for `indexOf` /
     /// `lastIndexOf`, which are deliberately excluded: calling them on a
     /// string-valued `JsValue` would silently use array semantics.
+    /// Methods implemented directly on the runtime `JsValue` type. Calls on
+    /// these use C++ dot syntax with no synthetic `this` argument.
+    fn js_value_native_method(method: &str) -> bool {
+        matches!(
+            method,
+            "toUpperCase"
+                | "toLowerCase"
+                | "trim"
+                | "charAt"
+                | "indexOf"
+                | "lastIndexOf"
+                | "substring"
+                | "slice"
+                | "replace"
+                | "startsWith"
+                | "endsWith"
+                | "includes"
+                | "split"
+                | "toString"
+                | "push"
+                | "pop"
+                | "join"
+                | "concat"
+                | "at"
+                | "reverse"
+                | "toFixed"
+                | "toPrecision"
+                | "toExponential"
+                | "has"
+                | "keys"
+                | "values"
+                | "entries"
+        )
+    }
+
     fn js_value_direct_string_method(method: &str) -> bool {
         matches!(
             method,
@@ -10119,7 +10865,9 @@ impl<'a> CppTranslator<'a> {
                     return format!("this->{}", prop);
                 }
                 if let Expression::Super(_) = &m.object {
-                    if let Some(cls) = &self.ctx.class_name {
+                    if let Some(cls) =
+                        self.ctx.super_class_name.as_ref().or(self.ctx.class_name.as_ref())
+                    {
                         return format!("{}::{}", cls, prop);
                     }
                     return crate::unsupported_marker("super");
@@ -10396,15 +11144,18 @@ impl<'a> CppTranslator<'a> {
             ("Number", "isFinite") => Some(self.emit_js_unary("morph::js_is_finite", call)),
             ("Number", "isNaN") => Some(self.emit_js_unary("morph::js_is_nan", call)),
             ("Number", "isInteger") => Some(self.emit_js_unary("morph::js_is_integer", call)),
-            ("Object", "keys") => {
-                // Sorted enumeration (kill-runtime-strings decision): see
-                // docs/javascript/types.md — deterministic, not insertion order.
-                let arg = fixed.first().cloned().unwrap_or_else(|| "JsObject{}".to_string());
-                Some(format!("JsArray(JsValue({arg}).sorted_keys())"))
-            }
-            ("Object", "values" | "entries") => {
-                let arg = fixed.first().cloned().unwrap_or_else(|| "JsObject{}".to_string());
-                Some(format!("JsValue({arg}).{method}()"))
+            ("Object", "keys" | "values" | "entries") => {
+                // Own-key enumeration covers plain objects (insertion
+                // order), arrays (present indices; holes skipped by keys)
+                // and strings (UTF-16 code-unit indices).
+                self.ctx.need("JsValue");
+                let arg = fixed.first().cloned().unwrap_or_else(|| "JsUndefined{}".to_string());
+                let helper = match method {
+                    "keys" => "js_object_keys",
+                    "values" => "js_object_values",
+                    _ => "js_object_entries",
+                };
+                Some(format!("morph::{helper}(JsValue({arg}))"))
             }
             ("Object", "assign") => {
                 if spread_count > 0 || !self.collection_is_builtin("Object") {
@@ -10686,6 +11437,57 @@ impl<'a> CppTranslator<'a> {
         Some(self.emit_argument(arg))
     }
 
+    /// Array callbacks are invoked dynamically by the runtime helpers, so
+    /// an unannotated parameter receives a `JsValue` (the same shape a
+    /// function stored in a JS value takes). Record that context before
+    /// emitting the lambda so member reads lower to brackets
+    /// (`items.map((item) => item.name)`) instead of dot access on a
+    /// value type. Annotated parameters keep their native C++ type.
+    fn emit_array_callback(&mut self, arg: &Argument<'a>) -> Option<String> {
+        let spans = Self::callback_untyped_param_spans(arg);
+        let mut previous = Vec::with_capacity(spans.len());
+        for span in &spans {
+            previous.push(self.ctx.contextual_param_types.insert(*span, "JsValue".to_string()));
+        }
+        let emitted = self.emit_array_argument(arg);
+        for (span, old) in spans.iter().zip(previous) {
+            match old {
+                Some(old) => {
+                    self.ctx.contextual_param_types.insert(*span, old);
+                }
+                None => {
+                    self.ctx.contextual_param_types.remove(span);
+                }
+            }
+        }
+        emitted
+    }
+
+    /// Spans of unannotated plain parameters on an inline callback lambda.
+    fn callback_untyped_param_spans(arg: &Argument<'a>) -> Vec<u32> {
+        let Some(expr) = arg.as_expression() else {
+            return Vec::new();
+        };
+        let expr = Self::unwrap_expr(expr);
+        let params = match expr {
+            Expression::ArrowFunctionExpression(f) => &f.params,
+            Expression::FunctionExpression(f) => &f.params,
+            _ => return Vec::new(),
+        };
+        params
+            .items
+            .iter()
+            .filter(|p| {
+                p.type_annotation.is_none()
+                    && !matches!(
+                        p.pattern,
+                        BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_)
+                    )
+            })
+            .map(|p| p.span.start)
+            .collect()
+    }
+
     fn emit_array_index_argument(&mut self, arg: &Argument<'a>) -> Option<String> {
         self.emit_array_argument(arg).map(|value| format!("morph::js_to_integer(JsValue({value}))"))
     }
@@ -10728,7 +11530,7 @@ impl<'a> CppTranslator<'a> {
         let object = self.emit_expression(&member.object);
         match method {
             "map" | "filter" | "forEach" | "find" | "findIndex" | "some" | "every" | "flatMap" => {
-                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                let callback = self.emit_array_callback(call.arguments.first()?)?;
                 let helper = match method {
                     "map" => "js_array_map",
                     "filter" => "js_array_filter",
@@ -10742,7 +11544,7 @@ impl<'a> CppTranslator<'a> {
                 Some(format!("morph::{helper}({object}, {callback})"))
             }
             "reduce" => {
-                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                let callback = self.emit_array_callback(call.arguments.first()?)?;
                 if let Some(initial) = call.arguments.get(1) {
                     let initial = self.emit_array_argument(initial)?;
                     Some(format!("morph::js_array_reduce({object}, {callback}, {initial})"))
@@ -10752,7 +11554,7 @@ impl<'a> CppTranslator<'a> {
             }
             "sort" => {
                 if let Some(callback) = call.arguments.first() {
-                    let callback = self.emit_array_argument(callback)?;
+                    let callback = self.emit_array_callback(callback)?;
                     Some(format!("morph::js_array_sort({object}, {callback})"))
                 } else {
                     Some(format!("morph::js_array_sort({object})"))
@@ -10812,15 +11614,15 @@ impl<'a> CppTranslator<'a> {
                 }
             }
             "findLast" => {
-                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                let callback = self.emit_array_callback(call.arguments.first()?)?;
                 Some(format!("morph::js_array_find_last({object}, {callback})"))
             }
             "findLastIndex" => {
-                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                let callback = self.emit_array_callback(call.arguments.first()?)?;
                 Some(format!("morph::js_array_find_last_index({object}, {callback})"))
             }
             "reduceRight" => {
-                let callback = self.emit_array_argument(call.arguments.first()?)?;
+                let callback = self.emit_array_callback(call.arguments.first()?)?;
                 if let Some(initial) = call.arguments.get(1) {
                     let initial = self.emit_array_argument(initial)?;
                     Some(format!("morph::js_array_reduce_right({object}, {callback}, {initial})"))
@@ -10830,7 +11632,7 @@ impl<'a> CppTranslator<'a> {
             }
             "toSorted" => {
                 if let Some(callback) = call.arguments.first() {
-                    let callback = self.emit_array_argument(callback)?;
+                    let callback = self.emit_array_callback(callback)?;
                     Some(format!("morph::js_array_to_sorted({object}, {callback})"))
                 } else {
                     Some(format!("morph::js_array_to_sorted({object})"))
@@ -10900,6 +11702,56 @@ impl<'a> CppTranslator<'a> {
         format!("{fname}(JsValue({arg}))")
     }
 
+    /// True for calls that produce a UTF-16 string: `.slice(...)`,
+    /// `.trim()`, and friends. `split` returns an array of strings and
+    /// keeps the vector `.size()` lowering.
+    fn expr_is_string_result(expr: &Expression<'a>) -> bool {
+        let expr = Self::unwrap_expr(expr);
+        let Expression::CallExpression(call) = expr else {
+            return false;
+        };
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return false;
+        };
+        matches!(
+            member.property.name.as_str(),
+            "slice"
+                | "substring"
+                | "substr"
+                | "trim"
+                | "trimStart"
+                | "trimEnd"
+                | "replace"
+                | "replaceAll"
+                | "toUpperCase"
+                | "toLowerCase"
+                | "toLocaleUpperCase"
+                | "toLocaleLowerCase"
+                | "charAt"
+                | "concat"
+                | "repeat"
+                | "padStart"
+                | "padEnd"
+                | "normalize"
+                | "toString"
+        ) && !matches!(member.object, Expression::ArrayExpression(_))
+    }
+
+    /// True when evaluating the expression can run user code or mutate a
+    /// binding. Used to decide whether a multi-argument call needs staged
+    /// temporaries for JS left-to-right evaluation order.
+    fn expression_has_side_effects(expr: &Expression<'_>) -> bool {
+        let mut scan = SideEffectScan { found: false };
+        scan.visit_expression(expr);
+        scan.found
+    }
+
+    fn expression_has_await(expr: &Expression<'_>) -> bool {
+        let mut scan = AwaitScan { found: false };
+        scan.visit_expression(expr);
+        scan.found
+    }
+
     /// `console.assert(condition, ...data)`: prints only when the condition
     /// is falsy, then yields undefined. The generated lambda keeps the
     /// statement form while preserving the JS expression result.
@@ -10933,6 +11785,17 @@ impl<'a> CppTranslator<'a> {
                 .join(", ");
             format!("std::println(stderr, \"Assertion failed: {}\", {})", fmt, values)
         };
+        let stages_await = self.ctx.is_async_fn > 0
+            && call.arguments.iter().any(|a| match a {
+                Argument::SpreadElement(s) => Self::expression_has_await(&s.argument),
+                _ => a.as_expression().is_some_and(Self::expression_has_await),
+            });
+        if stages_await {
+            self.ctx.need("morph::Result");
+            return format!(
+                "co_await ([&]() -> morph::Result<JsUndefined> {{ {evaluate}if (!JsValue(__morph_assert_cond).truthy()) {{ {print}; }} co_return JsUndefined{{}}; }}())"
+            );
+        }
         format!(
             "([&]() -> JsUndefined {{ {evaluate}if (!JsValue(__morph_assert_cond).truthy()) {{ {print}; }} return JsUndefined{{}}; }}())"
         )
@@ -11079,9 +11942,15 @@ impl<'a> CppTranslator<'a> {
             ) {
                 self.ctx.needed.insert("\"../../runtime/cpp/reactivity/task.h\"".to_string());
                 if id.name.as_str() == "clearTimeout" || id.name.as_str() == "clearInterval" {
-                    let args: Vec<String> =
-                        call.arguments.iter().map(|a| self.emit_argument(a)).collect();
-                    return format!("morph::clear_timer({})", args.join(", "));
+                    // JS ignores extra arguments and `clearTimeout()` with
+                    // no handle is a no-op. Timer ids start at 1, so 0 is
+                    // the neutral handle.
+                    let handle = call
+                        .arguments
+                        .first()
+                        .map(|a| self.emit_argument(a))
+                        .unwrap_or_else(|| "0".to_string());
+                    return format!("morph::clear_timer({handle})");
                 } else {
                     let fn_arg = call
                         .arguments
@@ -11283,7 +12152,25 @@ impl<'a> CppTranslator<'a> {
                     let mut args: Vec<String> = Vec::new();
                     for a in &call.arguments {
                         if let Some(expr) = a.as_expression() {
-                            args.push(self.emit_expression(expr));
+                            let text = self.operand_class_of(expr).is_textual()
+                                && !matches!(
+                                    expr,
+                                    Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+                                )
+                                && !matches!(
+                                    expr,
+                                    Expression::UnaryExpression(u)
+                                        if u.operator.as_str() == "typeof"
+                                );
+                            let emitted = self.emit_expression(expr);
+                            // Lone surrogate halves (from charAt/slice) live
+                            // as WTF-8; normalize at the output boundary so
+                            // joined pairs print as one character.
+                            if text {
+                                args.push(format!("morph::strutil::utf16_display({emitted})"));
+                            } else {
+                                args.push(emitted);
+                            }
                         } else if let Argument::SpreadElement(s) = a {
                             args.push(self.emit_expression(&s.argument));
                         }
@@ -11329,12 +12216,53 @@ impl<'a> CppTranslator<'a> {
                         }
                         return format!("std::println(\"{{}}\", {})", args[0]);
                     }
-                    // Multiple args: space-separated like JS console.log
+                    // Multiple args: space-separated like JS console.log.
+                    // C++ argument evaluation order is unspecified, so JS
+                    // side effects (`console.log(inc(), inc())`) are staged
+                    // into temporaries in source order first.
                     let fmt = args.iter().map(|_| "{}").collect::<Vec<_>>().join(" ");
-                    if is_warn || is_error {
-                        return format!("std::println(stderr, \"{}\", {})", fmt, args.join(", "));
+                    let printed = if is_warn || is_error {
+                        format!("std::println(stderr, \"{}\", {})", fmt, args.join(", "))
+                    } else {
+                        format!("std::println(\"{}\", {})", fmt, args.join(", "))
+                    };
+                    if call
+                        .arguments
+                        .iter()
+                        .any(|a| a.as_expression().is_some_and(Self::expression_has_side_effects))
+                    {
+                        self.ctx.need("JsUndefined");
+                        let mut body = String::new();
+                        let names: Vec<String> =
+                            (0..args.len()).map(|i| format!("__morph_console_{i}")).collect();
+                        for (name, value) in names.iter().zip(&args) {
+                            body.push_str(&format!("auto {} = {};\n", name, value));
+                        }
+                        let staged = if is_warn || is_error {
+                            format!("std::println(stderr, \"{}\", {})", fmt, names.join(", "))
+                        } else {
+                            format!("std::println(\"{}\", {})", fmt, names.join(", "))
+                        };
+                        // `await` inside the staged expressions only compiles
+                        // in a coroutine. Mirror the enclosing async function
+                        // with a coroutine lambda and suspend on it; a plain
+                        // `[&]` lambda has no promise type.
+                        let stages_await = self.ctx.is_async_fn > 0
+                            && call
+                                .arguments
+                                .iter()
+                                .any(|a| a.as_expression().is_some_and(Self::expression_has_await));
+                        if stages_await {
+                            self.ctx.need("morph::Result");
+                            return format!(
+                                "co_await ([&]() -> morph::Result<JsUndefined> {{ {body}{staged}; co_return JsUndefined{{}}; }}())"
+                            );
+                        }
+                        return format!(
+                            "([&]() -> JsUndefined {{ {body}{staged}; return JsUndefined{{}}; }}())"
+                        );
                     }
-                    return format!("std::println(\"{}\", {})", fmt, args.join(", "));
+                    return printed;
                 }
             }
         }
@@ -11358,22 +12286,15 @@ impl<'a> CppTranslator<'a> {
             {
                 let obj = self.emit_expression(&m.object);
                 let arg = self.emit_moved_argument(&call.arguments[0], true);
+                let base = Self::pointee_type(&self.member_receiver_type(&m.object)).to_string();
+                let ptr = self.ptr_arrow_access(&m.object, &obj);
+                let access = if ptr { "->" } else { "." };
                 // std::vector uses push_back, JsArray uses push.
                 // this->member is a JsArray class field -> push.
-                if !obj.contains("->") {
-                    if let Expression::Identifier(id) = &m.object {
-                        if self
-                            .ctx
-                            .var_types
-                            .get(id.name.as_str())
-                            .map(|t| t.starts_with("std::vector<"))
-                            .unwrap_or(false)
-                        {
-                            return format!("{}.push_back({})", obj, arg);
-                        }
-                    }
+                if base.starts_with("std::vector<") {
+                    return format!("{}{}push_back({})", obj, access, arg);
                 }
-                return format!("{}.push({})", obj, arg);
+                return format!("{}{}push({})", obj, access, arg);
             }
         }
         // URL values have method-backed members and their own `toString`.
@@ -11393,6 +12314,32 @@ impl<'a> CppTranslator<'a> {
                 let args: Vec<String> =
                     call.arguments.iter().map(|a| self.emit_argument(a)).collect();
                 return format!("{obj}.remove({})", args.join(", "));
+            }
+        }
+        // `join` on an expression that yields a native vector (commonly
+        // `str.split(...).join(...)`): JsArray owns the JS join semantics,
+        // and the `js_array_from` template converts vector elements.
+        if let Expression::StaticMemberExpression(m) = &call.callee {
+            if m.property.name.as_str() == "join" {
+                let receiver = self.member_receiver_type(&m.object);
+                let split_result = matches!(
+                    &m.object,
+                    Expression::CallExpression(inner)
+                        if matches!(
+                            &inner.callee,
+                            Expression::StaticMemberExpression(member)
+                                if member.property.name.as_str() == "split"
+                        )
+                );
+                if split_result || Self::vector_inner_type(&receiver).is_some() {
+                    self.ctx.need("JsArray");
+                    let object = self.emit_expression(&m.object);
+                    let mut args = Vec::new();
+                    for arg in &call.arguments {
+                        args.push(self.emit_argument(arg));
+                    }
+                    return format!("morph::js_array_from({}).join({})", object, args.join(", "));
+                }
             }
         }
         // General Array.prototype methods (`map`, `filter`, `reduce`, ...)
@@ -11420,11 +12367,54 @@ impl<'a> CppTranslator<'a> {
         if let Expression::StaticMemberExpression(m) = &call.callee {
             let method = m.property.name.as_str();
             if StringMethodHandler::is_string_method(method) {
+                // `n.toString()`/`n.toString(radix)` is
+                // Number.prototype.toString, not a string helper. Numeric
+                // receivers are native C++ scalars in places (`(-0)` is an
+                // `int`), so always route through `JsNumber` to get a
+                // method and JS number formatting.
+                if method == "toString"
+                    && matches!(
+                        self.operand_class_of(&m.object),
+                        OperandClass::Integer | OperandClass::Float | OperandClass::JsNumber
+                    )
+                {
+                    self.ctx.need("JsNumber");
+                    self.ctx.need("JsValue");
+                    let obj = self.emit_expression(&m.object);
+                    if let Some(radix) = call.arguments.first() {
+                        let radix = self.emit_argument(radix);
+                        return format!(
+                            "JsNumber({}).toString((int64_t)morph::js_to_integer(JsValue({})))",
+                            obj, radix
+                        );
+                    }
+                    return format!("JsNumber({}).toString()", obj);
+                }
                 if let Some(use_helper) = self.str_helper_decision(&m.object) {
                     if use_helper {
                         let obj_expr = self.emit_expression(&m.object);
                         let args: Vec<String> =
                             call.arguments.iter().map(|a| self.emit_argument(a)).collect();
+                        // String.prototype.replace(All) accepts a function
+                        // replacement; keep the callback (the textual helper
+                        // only takes a replacement string).
+                        if matches!(method, "replace" | "replaceAll")
+                            && call.arguments.len() >= 2
+                            && let Some(
+                                Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_),
+                            ) = call.arguments[1].as_expression()
+                        {
+                            self.ctx.need("morph::js_string_extras");
+                            let search = args.first().cloned().unwrap_or_default();
+                            let callback = args.get(1).cloned().unwrap_or_default();
+                            let helper =
+                                if method == "replace" { "replace_fn" } else { "replace_all_fn" };
+                            return format!(
+                                "morph::strutil::{helper}({}, {}, {})",
+                                obj_expr, search, callback
+                            );
+                        }
                         return StringMethodHandler::translate_method(
                             &mut self.ctx,
                             &obj_expr,
@@ -11451,6 +12441,22 @@ impl<'a> CppTranslator<'a> {
                         return format!("{}.{}({})", obj_expr, method, args.join(", "));
                     }
                 }
+            }
+        }
+        // Native methods on a dynamically-typed `JsValue` receiver are C++
+        // member calls, not object property lookups: `v.join(",")` must not
+        // become `v.join(v, ",")`.
+        if let Expression::StaticMemberExpression(m) = &call.callee {
+            if Self::js_value_native_method(m.property.name.as_str())
+                && matches!(
+                    self.infer_type_from_init(&m.object).as_deref(),
+                    Some("JsValue" | "JsLateValue")
+                )
+            {
+                let obj = self.emit_expression(&m.object);
+                let args: Vec<String> =
+                    call.arguments.iter().map(|a| self.emit_argument(a)).collect();
+                return format!("{}.{}({})", obj, m.property.name, args.join(", "));
             }
         }
         let allow_move = !matches!(
@@ -11895,6 +12901,17 @@ impl<'a> CppTranslator<'a> {
     /// (`Counter` → `::app::app::Counter`, `lib.Counter` →
     /// `::app::lib::Counter`); full-file translations emit classes in the
     /// current scope and keep the bare name.
+    /// Qualify class pointers from ambient metadata so snippet files can
+    /// spell them (`std::shared_ptr<Counter>` -> `std::shared_ptr<::app::app::Counter>`).
+    fn qualify_recorded_type(&self, ty: &str) -> String {
+        if let Some(inner) =
+            ty.strip_prefix("std::shared_ptr<").and_then(|rest| rest.strip_suffix('>'))
+        {
+            return format!("std::shared_ptr<{}>", self.class_cpp_name(inner));
+        }
+        ty.to_string()
+    }
+
     fn class_cpp_name(&self, name: &str) -> String {
         if let Some(mapped) = self.ctx.state_vars.get(name) {
             let mapped = mapped.trim();
@@ -12115,7 +13132,7 @@ impl<'a> CppTranslator<'a> {
             return format!("this->{}", prop);
         }
         if let Expression::Super(_) = &m.object {
-            if let Some(cls) = &self.ctx.class_name {
+            if let Some(cls) = self.ctx.super_class_name.as_ref().or(self.ctx.class_name.as_ref()) {
                 return format!("{}::{}", cls, prop);
             }
             return crate::unsupported_marker("super");
@@ -12143,15 +13160,23 @@ impl<'a> CppTranslator<'a> {
             // .size() works universally now: std::vector/std::string have size(),
             // JsArray/JsString gained size(), JsValue forwards size()->length().
             // Only JsObject keeps .length() fallback (no size concept).
-            let is_js_object = if let Expression::Identifier(id) = &m.object {
-                self.ctx.var_types.get(id.name.as_str()).map(|t| t == "JsObject").unwrap_or(false)
-            } else {
-                false
-            };
+            let base = self.member_receiver_type(&m.object);
+            let is_js_object = Self::pointee_type(&base) == "JsObject";
+            let access = if self.ptr_arrow_access(&m.object, &obj) { "->" } else { "." };
             if is_js_object {
-                return format!("(int)({}.length())", obj);
+                return format!("(int)({}{}length())", obj, access);
             }
-            return format!("(int)({}.size())", obj);
+            // Native strings report UTF-16 code units in JS, not UTF-8
+            // bytes. JsString::size() already applies that rule; a string
+            // produced by a method call (`s.slice(0, 1).length`) also needs
+            // the unit count even when its C++ type is inferred as
+            // `std::string`.
+            let native_string = Self::pointee_type(&base).starts_with("std::string")
+                || Self::expr_is_string_result(&m.object);
+            if native_string {
+                return format!("(int)(morph::strutil::utf16_length({obj}))");
+            }
+            return format!("(int)({}{}size())", obj, access);
         }
         // Tagged-template strings arrays expose their raw source segments
         // through `.raw`; route the property through the runtime brackets so
@@ -12168,6 +13193,7 @@ impl<'a> CppTranslator<'a> {
                 | "toLowerCase"
                 | "charAt"
                 | "indexOf"
+                | "lastIndexOf"
                 | "substring"
                 | "slice"
                 | "trim"
@@ -12180,6 +13206,17 @@ impl<'a> CppTranslator<'a> {
                 | "length"
                 | "push"
                 | "pop"
+                | "join"
+                | "concat"
+                | "at"
+                | "reverse"
+                | "toFixed"
+                | "toPrecision"
+                | "toExponential"
+                | "has"
+                | "keys"
+                | "values"
+                | "entries"
         ) {
             // Use dot
         } else if self.should_use_bracket(&m.object, &obj) {
@@ -12859,7 +13896,7 @@ impl<'a> CppTranslator<'a> {
                 Some(rt),
                 "auto",
                 &self.ctx.template_params,
-                false,
+                true,
                 &self.ctx.class_names,
                 &self.ctx.enums,
             )
@@ -13144,15 +14181,36 @@ impl<'a> CppTranslator<'a> {
         } else {
             "{}".to_string()
         };
+        // A JavaScript function that falls off the end returns `undefined`.
+        // The default function-expression return type is `JsValue`, so make
+        // that path explicit: otherwise control reaches the end of a
+        // non-void C++ lambda (undefined behavior, observed as a crash when
+        // a timer callback returned no value).
+        let body = if !is_async && ret == "JsValue" {
+            match body.rfind('}') {
+                Some(close) => {
+                    let head = body[..close].trim_end();
+                    let inner = format!("{}{}", self.indent(), INDENT);
+                    format!("{head}\n{inner}return JsValue{{}};\n{}}}", self.indent())
+                }
+                None => body,
+            }
+        } else {
+            body
+        };
         self.ctx.current_return_type = saved_ret_type;
         self.ctx.drop_return_value = saved_drop;
         self.ctx.fn_expr_depth -= 1;
         self.ctx.in_constructor = old_in_constructor;
         self.ctx.need("JsValue");
+        // Function expressions may be called without an explicit receiver
+        // (`(function () {})()` or as a timer callback). Default the hidden
+        // dynamic-`this` argument to undefined so the lambda stays callable
+        // with the JavaScript-visible parameter list alone.
         let lambda_params = if params.is_empty() {
-            "JsValue _jsThis".to_string()
+            "JsValue _jsThis = JsValue{}".to_string()
         } else {
-            format!("{}, JsValue _jsThis", params)
+            format!("{}, JsValue _jsThis = JsValue{{}}", params)
         };
         format!("{capture}({lambda_params}) -> {ret} {body}")
     }
@@ -13244,7 +14302,7 @@ mod tests {
         assert!(out.contains("morph::js_function(cleanup)"), "{out}");
         assert!(out.contains("morph::js_function([&](JsValue a, JsValue b)"), "{out}");
         assert!(out.contains("morph::js_function([&](JsNumber n)"), "{out}");
-        assert!(out.contains("morph::js_method([&](JsValue _jsThis)"), "{out}");
+        assert!(out.contains("morph::js_method([&](JsValue _jsThis = JsValue{})"), "{out}");
         assert!(out.contains("morph::js_function([&]()"), "{out}");
     }
 
@@ -14141,7 +15199,7 @@ mod tests {
     }
 
     #[test]
-    fn for_in_over_object_iterates_sorted_keys() {
+    fn for_in_over_object_iterates_insertion_order() {
         use oxc_allocator::Allocator;
         use oxc_parser::Parser;
         let allocator = Allocator::default();
@@ -14157,8 +15215,8 @@ mod tests {
         let mut t = CppTranslator::new(source, 0, crate::codegen::context::TypeMode::Infer, None);
         t.ctx.var_types.insert("obj".to_string(), "JsObject".to_string());
         let out = t.emit_for_in(f);
-        assert!(out.contains("obj.sorted_keys()"), "{out}");
-        assert!(!out.contains(".keys()"), "{out}");
+        assert!(out.contains("obj.keys()"), "{out}");
+        assert!(!out.contains("sorted_keys()"), "{out}");
     }
 
     #[test]
@@ -14599,7 +15657,7 @@ mod tests {
                  }\n\
              }",
         );
-        assert!(out.contains("for (auto __loop_item_0 : obj.sorted_keys()) {"), "{out}");
+        assert!(out.contains("for (auto __loop_item_0 : obj.keys()) {"), "{out}");
         assert!(
             out.contains(
                 "std::shared_ptr<std::string> key = std::make_shared<std::string>(__loop_item_0);"
@@ -14743,10 +15801,12 @@ mod tests {
             out.contains("\"number\", \"string\", morph::js_typeof(f), \"undefined\", \"object\""),
             "{out}"
         );
-        assert!(
-            out.contains("\"function\", \"function\", morph::js_typeof(bump()), \"object\""),
-            "{out}"
-        );
+        // `typeof bump()` is an effectful argument, so console staging
+        // evaluates it into a temporary in source order.
+        assert!(out.contains("auto __morph_console_0 = \"function\";"), "{out}");
+        assert!(out.contains("auto __morph_console_1 = \"function\";"), "{out}");
+        assert!(out.contains("auto __morph_console_2 = morph::js_typeof(bump());"), "{out}");
+        assert!(out.contains("auto __morph_console_3 = \"object\";"), "{out}");
         // `typeof this` is static in both method positions: an instance is
         // an object, a static receiver is the constructor function.
         assert!(out.contains("return \"object\";"), "{out}");
@@ -14789,5 +15849,178 @@ mod tests {
             out.contains("morph::js_instanceof_builtin(d, morph::JsBuiltinTag::Date)"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn array_elisions_lower_to_js_holes_and_for_in_skips_them() {
+        let out = translate_analyzed(
+            "function main(): void {\n\
+                 const xs = [1, , 3]\n\
+                 console.log(xs.length)\n\
+                 for (const key in xs) { console.log(key) }\n\
+             }",
+        );
+        assert!(out.contains("morph::js_array_literal({1, JsHole{}, 3})"), "{out}");
+        assert!(out.contains("morph::js_for_in_hole("), "{out}");
+    }
+
+    #[test]
+    fn captured_hoisted_var_initializes_a_shared_late_value_cell() {
+        let out = translate_analyzed(
+            "function main(): void {\n\
+                 for (var i = 0; i < 3; i++) {\n\
+                     setTimeout(() => console.log(i), 0)\n\
+                 }\n\
+             }",
+        );
+        assert!(
+            out.contains(
+                "std::shared_ptr<JsLateValue> i = std::make_shared<JsLateValue>(JsUndefined{})"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("(*i)"), "{out}");
+    }
+
+    #[test]
+    fn nested_declarations_hoist_with_sibling_dependencies_and_recursion() {
+        let out = translate_analyzed(
+            "function main(): void {\n\
+                 console.log(hoisted(4))\n\
+                 function hoisted(n) { return n * 2 }\n\
+                 let factor = 3\n\
+                 console.log(scaled(2), chained(2))\n\
+                 function chained(n) { return scaled(n) + 1 }\n\
+                 function scaled(n) { return n * factor }\n\
+                 console.log(factorial(5))\n\
+                 function factorial(n) { return n <= 1 ? 1 : n * factorial(n - 1) }\n\
+             }",
+        );
+        let hoisted = out.find("auto hoisted =").expect("hoisted definition");
+        let call = out.find("hoisted(4)").expect("hoisted call");
+        assert!(hoisted < call, "call must follow its hoisted definition:\n{out}");
+        let scaled = out.find("auto scaled =").expect("scaled definition");
+        let chained = out.find("auto chained =").expect("chained definition");
+        let chained_call = out.find("chained(2)").expect("chained call");
+        assert!(scaled < chained, "callee must precede caller:\n{out}");
+        assert!(chained < chained_call, "call must follow the caller:\n{out}");
+        let factorial =
+            out.find("std::function<JsValue(JsValue)> factorial").expect("recursive function cell");
+        let factorial_call = out.find("factorial(5)").expect("factorial call");
+        assert!(factorial < factorial_call, "{out}");
+        assert!(out.contains("factorial = [&"), "{out}");
+    }
+
+    #[test]
+    fn unannotated_static_factory_chains_use_arrow_access() {
+        let out = translate_analyzed(
+            "class Animal {\n\
+                 name: string\n\
+                 constructor(name: string) { this.name = name }\n\
+                 speak() { return this.name }\n\
+                 static create(name: string) { return new Animal(name) }\n\
+             }\n\
+             function main(): void {\n\
+                 const made = Animal.create(\"Cat\").speak()\n\
+                 console.log(made)\n\
+             }",
+        );
+        assert!(out.contains("Animal::create(\"Cat\")->speak()"), "{out}");
+    }
+
+    #[test]
+    fn numeric_to_string_wraps_native_scalar_receivers() {
+        let out =
+            translate_stmts("console.log((255).toString(), (-0).toString(), (2.5).toString(2));");
+        assert!(out.contains("JsNumber((255)).toString()"), "{out}");
+        assert!(out.contains("JsNumber((-0)).toString()"), "{out}");
+        assert!(
+            out.contains("JsNumber((2.5)).toString((int64_t)morph::js_to_integer(JsValue(2)))"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn lone_surrogates_emit_wtf8_octal_escapes() {
+        // OXC's cooked-value convention: U+FFFD + four hex digits.
+        assert_eq!(cpp_string_literal("\u{FFFD}d83d"), "\"\\355\\240\\275\"");
+        assert_eq!(cpp_string_literal("\u{FFFD}fffd"), "\"\u{FFFD}\"");
+        let out = translate_stmts(r#"console.log("\ud83d", "\udc00")"#);
+        assert!(out.contains(r"\355\240\275"), "{out}");
+        assert!(out.contains(r"\355\260\200"), "{out}");
+    }
+
+    #[test]
+    fn try_finally_uses_a_scope_exit_guard() {
+        let out = translate_analyzed(
+            "function main(): void {\n\
+                 try { throw new Error(\"boom\") }\n\
+                 catch (e) { console.log(e.message) }\n\
+                 finally { console.log(\"done\") }\n\
+             }",
+        );
+        assert!(out.contains("morph::ScopeExit __morph_finally"), "{out}");
+    }
+
+    #[test]
+    fn super_method_calls_resolve_against_the_parent_class() {
+        let out = translate_analyzed(
+            "class Animal {\n\
+                 speak() { return \"sound\" }\n\
+             }\n\
+             class Dog extends Animal {\n\
+                 speak() { return super.speak() + \" and barks\" }\n\
+             }\n\
+             function main(): void {\n\
+                 const dog = new Dog()\n\
+                 console.log(dog.speak())\n\
+             }",
+        );
+        assert!(out.contains("Animal::speak()"), "{out}");
+    }
+
+    #[test]
+    fn console_arguments_stage_effectful_expressions_in_source_order() {
+        let out = translate_stmts("console.log(bump(), bump());");
+        let first = out.find("auto __morph_console_0 = bump();").expect("first argument");
+        let second = out.find("auto __morph_console_1 = bump();").expect("second argument");
+        assert!(first < second, "{out}");
+    }
+
+    #[test]
+    fn console_arguments_awaiting_in_async_stage_in_a_coroutine() {
+        let out = translate_analyzed(
+            "async function load(): Promise<number> { return 1 }\n\
+             async function main(): Promise<void> {\n\
+                 console.log(\"value\", await load())\n\
+             }",
+        );
+        assert!(out.contains("co_await ([&]() -> morph::Result<JsUndefined>"), "{out}");
+        assert!(out.contains("auto __morph_console_1 = co_await load();"), "{out}");
+    }
+
+    #[test]
+    fn console_assert_awaiting_in_async_stages_in_a_coroutine() {
+        let out = translate_analyzed(
+            "async function load(): Promise<number> { return 1 }\n\
+             async function main(): Promise<void> {\n\
+                 console.assert(false, await load())\n\
+             }",
+        );
+        assert!(out.contains("co_await ([&]() -> morph::Result<JsUndefined>"), "{out}");
+        assert!(out.contains("auto __morph_assert_data_0 = co_await load();"), "{out}");
+    }
+
+    #[test]
+    fn expression_prelude_carries_comparison_helpers() {
+        let out = crate::translate_expression(
+            "[3, 1].find((x) => x > 2)",
+            "snippet.ts",
+            crate::TranslateOptions::default(),
+        )
+        .expect("translate expression");
+        assert!(out.body.contains("morph::js_cmp::loose_gt"), "{}", out.body);
+        assert!(out.prelude.contains("namespace morph::js_cmp"), "{}", out.prelude);
+        assert!(!out.includes.contains("namespace morph"), "{}", out.includes);
     }
 }

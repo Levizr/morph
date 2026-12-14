@@ -1,9 +1,10 @@
 """Runtime and check tests for hoisting and TDZ (Part 2D).
 
 `var` bindings hoist to their function/program scope and start as
-`undefined`; declaration sites assign. `let`/`const` reads before the
-declaration line are rejected at check time instead of printing the later
-value (JS throws a TDZ ReferenceError).
+`undefined`; declaration sites assign. Nested function declarations hoist
+too, including calls before the declaration and recursive calls. `let`/
+`const` reads before the declaration line are rejected at check time
+instead of printing the later value (JS throws a TDZ ReferenceError).
 
 Run:  pytest tests/translate/test_hoisting_tdz.py -q
 """
@@ -185,6 +186,41 @@ function f() {
 f()
 """,
         "7",
+    ),
+    "var-late-closure": (
+        """
+function f() {
+  const read = () => x
+  var x = 5
+  console.log(read())
+}
+f()
+""",
+        "5",
+    ),
+    "nested-function-call-before-declaration": (
+        """
+function f() {
+  console.log(triple(2))
+  function triple(n: number) {
+    return n * 3
+  }
+}
+f()
+""",
+        "6",
+    ),
+    "nested-function-recursion": (
+        """
+function f() {
+  console.log(fact(5))
+  function fact(n: number): number {
+    return n <= 1 ? 1 : n * fact(n - 1)
+  }
+}
+f()
+""",
+        "120",
     ),
     "arrow-body-var": (
         """

@@ -415,6 +415,7 @@ pub fn headers_for(cpp_type: &str) -> Vec<&'static str> {
         ("morph::Set", "\"../../runtime/cpp/types/js_collections.h\""),
         ("morph::Result", "\"../../runtime/cpp/reactivity/promise.h\""),
         ("morph::Task", "\"../../runtime/cpp/reactivity/task.h\""),
+        ("morph::ScopeExit", "\"../../runtime/cpp/core/scope_exit.h\""),
         ("morph::net", "\"../../runtime/cpp/net/net.h\""),
         ("morph::net::Response", "\"../../runtime/cpp/net/net.h\""),
     ];

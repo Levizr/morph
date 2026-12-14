@@ -322,6 +322,8 @@ static unsigned long long js_significand(double d, int p, int64_t& exp) {
     // ── Conversion ──
     std::string as_string() const;
     JsString toString() const { return as_string(); }
+    /// Number.prototype.toString(radix): digits in bases 2..36.
+    JsString toString(int64_t radix) const;
 
     // ── JS Number formatting (defined in js_value.h; throw RangeError
     // JsValue for out-of-range digits like V8) ──

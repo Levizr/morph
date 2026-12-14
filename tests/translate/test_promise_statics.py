@@ -92,7 +92,7 @@ def test_promise_statics_match_js_ordering(
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-promise-statics"
+    binary = project / ".morph" / "bin" / "release" / "pass-promise-statics"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],

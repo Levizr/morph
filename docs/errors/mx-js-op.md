@@ -70,7 +70,9 @@ out-of-range inputs. Native numeric targets narrow the result explicitly.
 `delete obj.key` and `delete obj[key]` work when `obj` is a `const`/`let`
 binding initialised with an object literal (or annotated `{}` / `object`)
 and never reassigned. Deletion reports `true`, including for a missing key.
-Array elements stay rejected because Morph arrays cannot represent holes.
+Array element deletion stays rejected: `delete` is only lowered on plain
+object bindings, and the checker does not track hole state through array
+aliases and later assignments.
 
 ## Why rejected shapes stay rejected
 
@@ -81,9 +83,9 @@ Array elements stay rejected because Morph arrays cannot represent holes.
   unsupported constructor such as `Promise` has no class token to compare
   against, so there is no correct native answer.
 - `delete` needs a receiver whose C++ type is known to be a plain `JsObject`
-  for the whole lifetime of the binding. Arrays cannot represent holes,
-  class instances may not expose a removable property map, and a reassigned
-  binding could hold a different shape later.
+  for the whole lifetime of the binding. Arrays can hold holes, but their
+  deletion path is not lowered, class instances may not expose a removable
+  property map, and a reassigned binding could hold a different shape later.
 - Property deletion is not a memory operation in Morph: plain objects own a
   key/value map, while classes, arrays, collections, and native types have
   their own ownership rules.
@@ -103,7 +105,7 @@ export default function App() {
   const kind = typeof Shape;
   // ❌ Promise has no runtime constructor identity — mx-js-op
   const ok = 1 instanceof Promise;
-  // ❌ Arrays have no holes — mx-js-op
+  // ❌ Array element deletion is unsupported — mx-js-op
   const xs = [1, 2, 3];
   delete xs[0];
   return <div>{kind}</div>;

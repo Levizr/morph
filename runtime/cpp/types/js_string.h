@@ -1,4 +1,5 @@
 #pragma once
+#include "js_utf16.h"
 #include <string>
 #include <algorithm>
 #include <cctype>
@@ -16,8 +17,10 @@ struct JsString {
 
     // ── Accessors ──
 
-    size_t length() const { return value.length(); }
-    size_t size() const { return value.size(); }
+    // JS strings are UTF-16 code-unit sequences: an astral character
+    // counts as two, regardless of its UTF-8 byte width.
+    size_t length() const { return size_t(morph::utf16::length(value)); }
+    size_t size() const { return size_t(morph::utf16::length(value)); }
     bool empty() const { return value.empty(); }
 
     // ── JS String methods ──
@@ -39,29 +42,111 @@ struct JsString {
         return out;
     }
 
-    JsString substring(int64_t start, int64_t end = -1) const {
-        size_t s = std::max(int64_t(0), std::min(int64_t(value.size()), start));
-        size_t e = (end < 0) ? value.size() : std::max(int64_t(0), std::min(int64_t(value.size()), end));
-        if (s > e) std::swap(s, e);
-        return value.substr(s, e - s);
+    JsString substring(int64_t start) const {
+        return morph::utf16::substring(value, start);
     }
 
-    JsString slice(int64_t start, int64_t end = -1) const {
-        int64_t len = int64_t(value.size());
-        int64_t s = (start < 0) ? std::max(int64_t(0), len + start) : std::min(len, start);
-        int64_t e = (end < 0) ? len : std::min(len, end);
-        if (s >= e) return JsString();
-        return value.substr(size_t(s), size_t(e - s));
+    JsString substring(int64_t start, int64_t end) const {
+        return morph::utf16::substring(value, start, end);
+    }
+
+    JsString slice(int64_t start) const {
+        return morph::utf16::slice(value, start);
+    }
+
+    JsString slice(int64_t start, int64_t end) const {
+        return morph::utf16::slice(value, start, end);
     }
 
     JsString charAt(int64_t idx) const {
-        if (idx < 0 || size_t(idx) >= value.size()) return JsString();
-        return std::string(1, value[size_t(idx)]);
+        return morph::utf16::char_at(value, idx);
     }
 
     int64_t indexOf(const JsString& sub, int64_t from = 0) const {
-        auto pos = value.find(sub.value, size_t(from));
-        return (pos == std::string::npos) ? -1 : int64_t(pos);
+        return morph::utf16::index_of(value, sub.value, from);
+    }
+
+    int64_t lastIndexOf(const JsString& sub, int64_t from = -1) const {
+        return morph::utf16::last_index_of(value, sub.value, from);
+    }
+
+    bool startsWith(const JsString& prefix, int64_t position = 0) const {
+        const int64_t len = morph::utf16::length(value);
+        int64_t start = position < 0 ? 0 : position;
+        if (start > len) start = len;
+        const int64_t prefix_len = morph::utf16::length(prefix.value);
+        if (start + prefix_len > len) return false;
+        return morph::utf16::index_of(value, prefix.value, start) == start;
+    }
+
+    bool endsWith(const JsString& suffix) const {
+        return endsWith(suffix, morph::utf16::length(value));
+    }
+    bool endsWith(const JsString& suffix, int64_t end_position) const {
+        const int64_t len = morph::utf16::length(value);
+        int64_t end = end_position < 0 ? 0 : end_position;
+        if (end > len) end = len;
+        const int64_t suffix_len = morph::utf16::length(suffix.value);
+        if (suffix_len > end) return false;
+        return morph::utf16::index_of(value, suffix.value, end - suffix_len) == end - suffix_len;
+    }
+
+    bool includes(const JsString& sub, int64_t position = 0) const {
+        return morph::utf16::index_of(value, sub.value, position) != -1;
+    }
+
+    JsString padStart(int64_t target, const JsString& pad = JsString(" ")) const {
+        std::u16string units = morph::utf16::decode(value);
+        if (int64_t(units.size()) >= target) return *this;
+        std::u16string filler = morph::utf16::decode(pad.value);
+        if (filler.empty()) filler = u" ";
+        std::u16string prefix;
+        while (int64_t(prefix.size() + units.size()) < target) prefix += filler;
+        prefix.resize(size_t(target - int64_t(units.size())));
+        return JsString(morph::utf16::encode(prefix + units));
+    }
+
+    JsString padEnd(int64_t target, const JsString& pad = JsString(" ")) const {
+        std::u16string units = morph::utf16::decode(value);
+        if (int64_t(units.size()) >= target) return *this;
+        std::u16string filler = morph::utf16::decode(pad.value);
+        if (filler.empty()) filler = u" ";
+        while (int64_t(units.size()) < target) units += filler;
+        units.resize(size_t(target));
+        return JsString(morph::utf16::encode(units));
+    }
+
+    JsString repeat(int64_t count) const {
+        if (count <= 0) return JsString();
+        std::string out;
+        out.reserve(value.size() * size_t(count));
+        for (int64_t i = 0; i < count; ++i) out += value;
+        return JsString(std::move(out));
+    }
+
+    JsString trimStart() const {
+        auto begin = std::find_if_not(value.begin(), value.end(), [](unsigned char c) {
+            return std::isspace(c) != 0;
+        });
+        return JsString(std::string(begin, value.end()));
+    }
+
+    JsString trimEnd() const {
+        auto end = std::find_if_not(value.rbegin(), value.rend(), [](unsigned char c) {
+            return std::isspace(c) != 0;
+        }).base();
+        return JsString(std::string(value.begin(), end));
+    }
+
+    JsString replaceAll(const JsString& search, const JsString& replacement) const {
+        if (search.value.empty()) return *this;
+        std::string out = value;
+        size_t pos = 0;
+        while ((pos = out.find(search.value, pos)) != std::string::npos) {
+            out.replace(pos, search.value.size(), replacement.value);
+            pos += replacement.value.size();
+        }
+        return JsString(std::move(out));
     }
 
     JsString replace(const JsString& search, const JsString& replacement) const {
@@ -90,10 +175,9 @@ struct JsString {
     JsString operator+(const JsString& o) const { return value + o.value; }
     JsString& operator+=(const JsString& o) { value += o.value; return *this; }
 
-    // Indexing: str[i] returns a single-char string (JS semantics)
+    // Indexing: str[i] returns the i-th UTF-16 code unit as a string.
     JsString operator[](size_t idx) const {
-        if (idx >= value.size()) return JsString();
-        return std::string(1, value[idx]);
+        return morph::utf16::char_at(value, int64_t(idx));
     }
 
     bool operator==(const JsString& o) const { return value == o.value; }

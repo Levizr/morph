@@ -295,9 +295,9 @@ inline bool stringify_into(std::string& out, const JsValue& v, int depth) {
         const auto& obj = std::get<JsObject>(v.inner);
         out += '{';
         bool first = true;
-        for (const auto& key : obj.sorted_keys()) {
+        for (const auto& key : obj.keys()) {
             const JsValue& val = obj.get(key);
-            if (val.is_undefined() || val.is_function()) continue;
+            if (val.is_undefined() || val.is_hole() || val.is_function()) continue;
             if (!first) out += ',';
             first = false;
             escape_into(out, key);

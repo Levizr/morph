@@ -1317,6 +1317,15 @@ inline bool loose_eq_js_values(const JsValue& left_value, const JsValue& right_v
 
 inline bool strict_eq_js_values(const JsValue& left_value, const JsValue& right_value)
 {
+    // Array holes read as undefined.
+    if (left_value.is_hole())
+    {
+        return right_value.is_undefined() || right_value.is_hole();
+    }
+    if (right_value.is_hole())
+    {
+        return left_value.is_undefined();
+    }
     if (left_value.is_constructor() && right_value.is_constructor())
     {
         return std::get<JsConstructor>(left_value.inner)
@@ -1805,6 +1814,21 @@ MORPH_JS_CMP_INLINE bool strict_eq(const LeftType& left_value, const JsBoolean& 
 template <typename RightType>
 MORPH_JS_CMP_INLINE bool strict_eq(const JsValue& left_value, const RightType& right_value)
 {
+    if (left_value.is_hole())
+    {
+        if constexpr (JsCmpJsUndefined<RightType>)
+        {
+            return true;
+        }
+        else if constexpr (JsCmpJsValue<RightType>)
+        {
+            return right_value.is_undefined() || right_value.is_hole();
+        }
+        else
+        {
+            return false;
+        }
+    }
     if (left_value.is_number())
     {
         return strict_eq(std::get<JsNumber>(left_value.inner), right_value);
@@ -1942,7 +1966,7 @@ MORPH_JS_CMP_INLINE bool strict_eq(const JsUndefined&, const RightType& right_va
     }
     else if constexpr (JsCmpJsValue<RightType>)
     {
-        return right_value.is_undefined();
+        return right_value.is_undefined() || right_value.is_hole();
     }
     else
     {

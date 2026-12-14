@@ -1,12 +1,13 @@
 // JS runtime types test (headless): Number toString formatting
 // (toFixed/toPrecision/toExponential), String/Number/Boolean conversions,
 // parseInt/parseFloat, Number predicates, Array/Object methods, Math and
-// JSON. Every expected value was produced by node v24.14.1; the only
-// intentional deviations are object key enumeration (sorted here, see
-// docs/future/shipped/kill-runtime-strings.md) and non-number receivers
-// of the number formatters (defensive "NaN" instead of TypeError).
+// JSON. Every expected value was produced by node v24.14.1. Object key
+// enumeration follows JS OwnPropertyKeys order (array indices ascending,
+// then insertion order); non-number receivers of the number formatters use
+// a defensive "NaN" instead of TypeError.
 #include "../../types/js_types.h"
 #include "../../types/js_date.h"
+#include "../../types/js_collections.h"
 
 #include <cmath>
 #include <cstdio>
@@ -413,22 +414,169 @@ static void testObjectMethods()
     CHECK(JsValue(one).values().join().value == "9", "Object.values");
     CHECK(JsValue(one).entries().join(JsValue(";")).value == "x,9", "Object.entries");
 
-    // Enumeration is sorted by key (kill-runtime-strings decision), not
-    // JS insertion order: {b:1,a:2} enumerates a before b.
+    // JS OwnPropertyKeys order: insertion order, with array-index keys
+    // first in ascending numeric order.
     JsObject two{{"b", JsValue(1)}, {"a", JsValue(2)}};
+    CHECK(JsValue(two).keys() == std::vector<std::string>({"b", "a"}),
+          "keys keep insertion order");
     CHECK(JsValue(two).sorted_keys() == std::vector<std::string>({"a", "b"}),
-          "sorted_keys orders keys");
-    CHECK(JsValue(two).values().join().value == "2,1", "values follow sorted enumeration");
-    CHECK(JsValue(two).entries().join(JsValue(";")).value == "a,2;b,1",
-          "entries follow sorted enumeration");
-    CHECK(sv(morph::json_stringify(JsValue(two))) == "{\"a\":2,\"b\":1}",
-          "stringify follows the runtime's sorted enumeration");
+          "sorted_keys sorts explicitly");
+    CHECK(JsValue(two).values().join().value == "1,2", "values follow insertion order");
+    CHECK(JsValue(two).entries().join(JsValue(";")).value == "b,1;a,2",
+          "entries follow insertion order");
+    CHECK(sv(morph::json_stringify(JsValue(two))) == "{\"b\":1,\"a\":2}",
+          "stringify follows insertion order");
+
+    JsObject ordered;
+
+    ordered.set("b", JsValue(1));
+    ordered.set("2", JsValue(2));
+    ordered.set("1", JsValue(3));
+    ordered.set("a", JsValue(4));
+    ordered.set("01", JsValue(5));
+    ordered.set("-1", JsValue(6));
+    CHECK(JsValue(ordered).keys() ==
+              std::vector<std::string>({"1", "2", "b", "a", "01", "-1"}),
+          "array-index keys enumerate first and ascending");
+    CHECK(sv(morph::json_stringify(JsValue(ordered))) ==
+              "{\"1\":3,\"2\":2,\"b\":1,\"a\":4,\"01\":5,\"-1\":6}",
+          "stringify uses OwnPropertyKeys order");
 
     // JS drops undefined-valued properties from objects but renders them
     // as null inside arrays (the array case is pinned above).
-    JsObject holes{{"a", JsValue(1)}, {"b", JsValue(JsUndefined{})}};
-    CHECK(sv(morph::json_stringify(JsValue(holes))) == "{\"a\":1}",
+    JsObject undefined_value{{"a", JsValue(1)}, {"b", JsValue(JsUndefined{})}};
+    CHECK(sv(morph::json_stringify(JsValue(undefined_value))) == "{\"a\":1}",
           "undefined object properties are omitted");
+}
+
+static void testArrayHoles()
+{
+    JsArray holes = morph::js_array_literal({1, JsHole{}, 3});
+    CHECK(holes.length() == 3, "holes keep array length");
+    CHECK(holes[1].is_hole(), "elision stores a hole marker");
+    CHECK(sv(holes[1]) == "undefined", "hole reads as undefined");
+    CHECK(morph::js_array_map(holes, [](auto x) { return x * 2; }).join().value == "2,,6",
+          "map preserves holes");
+    CHECK(morph::js_array_filter(holes, [](auto) { return true; }).join().value == "1,3",
+          "filter skips holes");
+    int visits = 0;
+    (void)morph::js_array_for_each(holes, [&](auto) { ++visits; });
+    CHECK(visits == 2, "forEach skips holes");
+    CHECK(sv(morph::js_array_reduce(holes, [](auto a, auto b) { return a + b; })) == "4",
+          "reduce skips holes");
+    CHECK(sv(morph::js_array_reduce(holes, [](auto a, auto b) { return a + b; }, 0)) == "4",
+          "reduce with initial skips holes");
+    CHECK(holes.indexOf(JsValue(JsUndefined{})) == -1, "indexOf skips holes");
+    CHECK(holes.lastIndexOf(JsValue(JsUndefined{})) == -1, "lastIndexOf skips holes");
+    CHECK(holes.includes(JsValue(JsUndefined{})) == true,
+          "includes treats a hole as undefined");
+    CHECK(morph::js_array_find_index(holes, [](auto x) { return x.is_undefined(); }) == 1,
+          "findIndex visits holes as undefined");
+    CHECK(sv(morph::json_stringify(JsValue(holes))) == "[1,null,3]",
+          "JSON renders holes as null");
+
+    JsArray sorted = morph::js_array_literal({JsHole{}, 3, JsHole{}, 1});
+    CHECK(morph::js_array_sort(sorted).join().value == "1,3,,",
+          "sort moves holes to the end");
+    CHECK(morph::js_array_flat(holes).join().value == "1,3", "flat removes holes");
+    CHECK(holes.concat(JsArray{4, JsHole{}, 6}).join().value == "1,,3,4,,6",
+          "concat preserves holes");
+
+    // `push` and iterable construction densify holes to undefined, like
+    // `Array.from` and `[...arr]`.
+    JsArray pushed;
+    pushed.push(JsValue(JsHole{}));
+    CHECK(pushed.length() == 1 && pushed[0].is_undefined(), "push densifies a hole");
+    CHECK(morph::js_array_from(JsValue(holes)).join().value == "1,,3",
+          "Array.from keeps length");
+    CHECK(morph::js_array_map(morph::js_array_from(JsValue(holes)), [](auto, auto i) { return i; })
+              .join()
+              .value == "0,1,2",
+          "Array.from densifies holes for iteration");
+
+    // Object.keys/values/entries expose present indices only.
+    CHECK(morph::js_object_keys(JsValue(holes)).join().value == "0,2",
+          "Object.keys skips holes");
+    CHECK(morph::js_object_values(JsValue(holes)).join().value == "1,3",
+          "Object.values skips holes");
+    CHECK(morph::js_array_map(morph::js_object_entries(JsValue(holes)), [](auto e) { return e.join(":"); })
+              .join()
+              .value == "0:1,2:3",
+          "Object.entries skips holes");
+    CHECK(morph::js_for_in_hole(holes[1]), "for-in hole predicate");
+    CHECK(!morph::js_for_in_hole(holes[0]), "for-in dense predicate");
+}
+
+static void testUtf16Strings()
+{
+    // Lone surrogate halves survive slicing and compare equal to a
+    // literal written with the same escape.
+    const std::string astral = "a\xF0\x9F\x98\x80" "b"; // a😀b
+    CHECK(morph::utf16::length(astral) == 4, "astral string length is UTF-16 units");
+    CHECK(morph::utf16::slice(astral, 1, 2) ==
+              std::string("\xED\xA0\xBD"),
+          "slice can return a lone high surrogate");
+    CHECK(morph::utf16::slice(astral, 2, 3) ==
+              std::string("\xED\xB8\x80"),
+          "slice can return a lone low surrogate");
+    CHECK(morph::utf16::slice(astral, 1, 3) == std::string("\xF0\x9F\x98\x80"),
+          "slice joins a surrogate pair");
+}
+
+static void testObjectHoleValues()
+{
+    JsArray holes = morph::js_array_literal({7, JsHole{}, 9});
+    CHECK(morph::js_object_values(JsValue(holes)).join().value == "7,9",
+          "Object.values skips holes");
+}
+
+static void testCollections()
+{
+    morph::Map map;
+    map.set("a", 1).set("b", 2).set("a", 3);
+    CHECK(map.size() == 2, "Map.set updates an existing key");
+    CHECK(sv(map.get("a")) == "3", "Map.set returns a chainable reference");
+    CHECK(map.keys().join().value == "a,b", "Map insertion order");
+    CHECK(map.entries()[0].join(":").value == "a:3", "Map entries pair keys");
+
+    std::string map_log;
+    map.forEach([&](const JsValue& value, const JsValue& key)
+                { map_log += sv(key) + ":" + sv(value) + ","; });
+    CHECK(map_log == "a:3,b:2,", "Map.forEach receives value and key");
+
+    // A callback that removes and adds entries must not invalidate the
+    // iteration. JS visits entries present at visit time; additions seen
+    // later in the live queue are visited.
+    morph::Map live;
+    live.set("a", 1).set("b", 2);
+    std::string live_log;
+    live.forEach([&](const JsValue& value, const JsValue& key) {
+        live_log += sv(key) + ":" + sv(value) + ",";
+        if (sv(key) == "a")
+        {
+            (void)live.remove("b");
+            live.set("c", 3);
+        }
+    });
+    CHECK(live_log == "a:1,c:3,", "Map.forEach survives mutation during iteration");
+
+    morph::Set set;
+    set.add(1).add(2).add(2);
+    CHECK(set.size() == 2, "Set.add deduplicates and chains");
+    CHECK(set.keys().join().value == "1,2", "Set insertion order");
+
+    morph::Set live_set;
+    live_set.add(1).add(2).add(3);
+    std::string set_log;
+    live_set.forEach([&](const JsValue& value) {
+        set_log += sv(value) + ",";
+        if (value == 1)
+        {
+            (void)live_set.remove(2);
+            live_set.add(4);
+        }
+    });
+    CHECK(set_log == "1,3,4,", "Set.forEach survives mutation during iteration");
 }
 
 static void testJson()
@@ -764,6 +912,10 @@ int main()
     testArrayMethods();
     testArrayCallbacks();
     testObjectMethods();
+    testArrayHoles();
+    testUtf16Strings();
+    testObjectHoleValues();
+    testCollections();
     testJson();
     testMath();
     testLateValueOperators();

@@ -238,7 +238,7 @@ impl IRBuilder {
                         &classes,
                         &HashMap::new(),
                     )
-                    .map(|out| (out.body, out.includes, out.ty))
+                    .map(|out| (out.body, out.includes, out.prelude, out.ty))
                     .or_else(|| {
                         self.translate_logic(
                             &cst.rhs,
@@ -248,14 +248,17 @@ impl IRBuilder {
                             &classes,
                             &HashMap::new(),
                         )
-                        .map(|out| (out.body, out.includes, None))
+                        .map(|out| (out.body, out.includes, String::new(), None))
                     });
-                if let Some((body, includes, ty)) = translated {
+                if let Some((body, includes, prelude, ty)) = translated {
                     let expr = body.trim().trim_end_matches(';').trim();
                     if expr.is_empty() {
                         continue;
                     }
                     extra_headers.extend(include_lines(&includes));
+                    if !prelude.is_empty() && !premain.contains(&prelude) {
+                        premain.push(prelude);
+                    }
                     let collection_ty = collection_const_type(&cst.rhs, &classes);
                     let ty = reactive_const_type(&cst.rhs, ty.as_deref(), &ambient_types)
                         .or_else(|| collection_ty.clone())
@@ -1397,6 +1400,9 @@ impl IRBuilder {
                 continue;
             }
             extra_headers.extend(include_lines(&out.includes));
+            if !out.prelude.is_empty() && !ctx.premain.contains(&out.prelude) {
+                ctx.premain.push(out.prelude.clone());
+            }
             let mangled = frame.renames.get(&cst.name).cloned().unwrap_or_else(|| cst.name.clone());
             // Seed the wrapper's C++ type so member access at use sites
             // picks brackets for JsObject/JsValue (`user["name"]`), dot
@@ -9588,11 +9594,18 @@ mod tests {
                     source: "function doLogin() { setCount(count + 1); }".to_string(),
                     exported: false,
                 }],
-                consts: vec![ComponentConst {
-                    name: "doubled".to_string(),
-                    rhs: "count * 2".to_string(),
-                    local_bindings: Vec::new(),
-                }],
+                consts: vec![
+                    ComponentConst {
+                        name: "doubled".to_string(),
+                        rhs: "count * 2".to_string(),
+                        local_bindings: Vec::new(),
+                    },
+                    ComponentConst {
+                        name: "found".to_string(),
+                        rhs: "[3, 1].find((x) => x > 2)".to_string(),
+                        local_bindings: Vec::new(),
+                    },
+                ],
                 console_logs: vec!["body log".to_string()],
                 body_stmts: Vec::new(),
                 mutable_locals: Vec::new(),
@@ -9637,7 +9650,14 @@ mod tests {
         );
         assert!(premain.contains("__st_count.get()"), "ambient state mapped: {premain}");
         assert!(!premain.contains("static "), "external linkage: {premain}");
-        assert_eq!(win.reactive_consts, vec!["doubled".to_string()]);
+        // A const expression that compares values carries the comparison
+        // helpers; the IR builder must keep them at namespace scope.
+        assert!(premain.contains("namespace morph::js_cmp"), "comparison helpers: {premain}");
+        assert!(
+            premain.contains("auto found = []() { return ("),
+            "comparison const is reactive lambda: {premain}"
+        );
+        assert_eq!(win.reactive_consts, vec!["doubled".to_string(), "found".to_string()]);
         // Effects carry transpiled lambdas, not JS callbacks.
         assert_eq!(win.effect_decls.len(), 2);
         assert!(win.effect_decls[0].get("lambda").unwrap().starts_with('['));

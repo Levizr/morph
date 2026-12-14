@@ -85,7 +85,7 @@ def test_then_chain_matches_js_ordering(server: socketserver.TCPServer, tmp_path
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-then-chain"
+    binary = project / ".morph" / "bin" / "release" / "pass-then-chain"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],

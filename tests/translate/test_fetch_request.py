@@ -113,7 +113,7 @@ def test_fetch_request_and_response_api(
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-fetch-request"
+    binary = project / ".morph" / "bin" / "release" / "pass-fetch-request"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -132,7 +132,7 @@ def test_fetch_request_and_response_api(
     assert "post 201 true" in lines, run.stdout
     assert "post headers application/json true" in lines, run.stdout
     assert (
-        'post json POST application/json yes {"count":2,"name":"Ada"}' in lines
+        'post json POST application/json yes {"name":"Ada","count":2}' in lines
     ), run.stdout
     assert "body used true" in lines, run.stdout
     assert "clone 201 false true" in lines, run.stdout

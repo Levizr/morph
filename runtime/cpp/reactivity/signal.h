@@ -21,6 +21,12 @@ extern thread_local EffectContext g_effect_ctx;
 struct EffectNode {
     std::function<void()> fn;
     std::function<void()> cleanup_fn;
+    /// Explicit dependency readers (`morphEffect(fn, [dep])`). When set,
+    /// only these reads subscribe the effect; reads inside the body do not.
+    std::function<void()> deps_fn;
+    /// False while the body runs under explicit deps. The deps reader runs
+    /// with tracking enabled; everything else is untracked.
+    bool track_reads = true;
     bool pending = false;
     bool dead = false;
 
@@ -79,7 +85,7 @@ struct Signal : SignalBase {
     }
 
     T get() {
-        if (g_effect_ctx.current) {
+        if (g_effect_ctx.current && g_effect_ctx.current->track_reads) {
             std::lock_guard<std::mutex> lock(m_mutex);
             subscribe(g_effect_ctx.current);
         }
@@ -88,6 +94,12 @@ struct Signal : SignalBase {
 
     void set(T v) {
         std::lock_guard<std::mutex> lock(m_mutex);
+        // Writing the current value is not a dependency change. Effects
+        // (and their cleanups) must not re-run just because a setter was
+        // called with an equal value — matching `Object.is` in deps.
+        if constexpr (requires { static_cast<bool>(value_ == v); }) {
+            if (value_ == v) return;
+        }
         value_ = v;
         EffectNode* cur = g_effect_ctx.current;
         if (body_local && cur != nullptr) {
@@ -160,6 +172,24 @@ inline EffectNode* create_effect(F&& fn) {
         std::function<std::function<void()>()>(std::forward<F>(fn)));
 }
 
+// ── create_effect with explicit dependencies ──
+// The deps reader is evaluated once per run with subscription tracking on;
+// the effect body then runs untracked, so only the listed dependencies can
+// re-trigger it (the documented morphEffect contract). This also keeps a
+// non-dep signal read in the body from extending the signature.
+EffectNode* create_effect_deps(std::function<void()> deps, std::function<void()> fn);
+EffectNode* create_effect_deps_cleanup(std::function<void()> deps,
+                                       std::function<std::function<void()>()> fn);
+
+template <typename F, std::enable_if_t<!std::is_void_v<std::invoke_result_t<F>> &&
+                                      std::is_convertible_v<std::invoke_result_t<F>,
+                                                            std::function<void()>>,
+                                      int> = 0>
+inline EffectNode* create_effect_deps(std::function<void()> deps, F&& fn) {
+    return create_effect_deps_cleanup(
+        std::move(deps), std::function<std::function<void()>()>(std::forward<F>(fn)));
+}
+
 // ── Run a dep-guarded effect body, keeping a returned cleanup ──
 // Plain `void` bodies run as before; a returned cleanup closure is stored
 // on the currently-running effect node (no-op without one).
@@ -209,6 +239,25 @@ template <typename F, std::enable_if_t<!std::is_void_v<std::invoke_result_t<F>> 
                                       int> = 0>
 inline EffectNode* create_effect_scoped(F&& fn) {
     EffectNode* node = create_effect(std::forward<F>(fn));
+    if (g_mount_scope.effects)
+        g_mount_scope.effects->push_back(node);
+    return node;
+}
+
+inline EffectNode* create_effect_deps_scoped(std::function<void()> deps,
+                                             std::function<void()> fn) {
+    EffectNode* node = create_effect_deps(std::move(deps), std::move(fn));
+    if (g_mount_scope.effects)
+        g_mount_scope.effects->push_back(node);
+    return node;
+}
+
+template <typename F, std::enable_if_t<!std::is_void_v<std::invoke_result_t<F>> &&
+                                      std::is_convertible_v<std::invoke_result_t<F>,
+                                                            std::function<void()>>,
+                                      int> = 0>
+inline EffectNode* create_effect_deps_scoped(std::function<void()> deps, F&& fn) {
+    EffectNode* node = create_effect_deps(std::move(deps), std::forward<F>(fn));
     if (g_mount_scope.effects)
         g_mount_scope.effects->push_back(node);
     return node;

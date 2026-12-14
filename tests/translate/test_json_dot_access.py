@@ -59,7 +59,7 @@ def test_json_dot_access_reads_fields(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-json-dot"
+    binary = project / ".morph" / "bin" / "release" / "pass-json-dot"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],

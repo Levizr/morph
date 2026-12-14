@@ -53,6 +53,15 @@ struct JsUndefined {
     bool operator==(const JsUndefined&) const { return true; }
     bool operator!=(const JsUndefined&) const { return false; }
 };
+// An array elision (`[1, , 3]`). Holes are invisible to JS code — reads
+// coerce to undefined — but array iteration algorithms must skip them
+// (map/filter/forEach/reduce/indexOf) while others preserve them (slice,
+// concat, sort-to-end). Keeping the marker inside the backing vector is
+// the only way to express that distinction.
+struct JsHole {
+    bool operator==(const JsHole&) const { return true; }
+    bool operator!=(const JsHole&) const { return false; }
+};
 struct JsNull {
     bool operator==(const JsNull&) const { return true; }
     bool operator!=(const JsNull&) const { return false; }
@@ -83,6 +92,7 @@ static bool array_key_index(const std::string& key, size_t& idx) {
 struct JsValue {
     std::variant<
         JsUndefined,
+        JsHole,
         JsNull,
         JsBoolean,
         JsNumber,
@@ -95,6 +105,7 @@ struct JsValue {
 
     JsValue() : inner(JsUndefined{}) {}
     JsValue(JsUndefined v) : inner(v) {}
+    JsValue(JsHole v) : inner(v) {}
     JsValue(JsNull v) : inner(v) {}
     JsValue(JsBoolean v) : inner(v) {}
     JsValue(JsNumber v) : inner(v) {}
@@ -115,6 +126,7 @@ struct JsValue {
     // ── Type checks ──
 
     bool is_undefined() const { return std::holds_alternative<JsUndefined>(inner); }
+    bool is_hole() const { return std::holds_alternative<JsHole>(inner); }
     bool is_null() const { return std::holds_alternative<JsNull>(inner); }
     bool is_boolean() const { return std::holds_alternative<JsBoolean>(inner); }
     bool is_number() const { return std::holds_alternative<JsNumber>(inner); }
@@ -206,6 +218,9 @@ struct JsValue {
     // ── Equality (JS == semantics simplified) ──
 
     bool operator==(const JsValue& o) const {
+        // A hole reads as undefined; `[,][0] === undefined`.
+        if (is_hole()) return o.is_undefined() || o.is_hole();
+        if (o.is_hole()) return is_undefined();
         if (is_number() && o.is_number()) {
             return std::get<JsNumber>(inner) == std::get<JsNumber>(o.inner);
         }
@@ -289,7 +304,7 @@ struct JsValue {
     // ── Length ──
 
     size_t length() const {
-        if (is_string()) return std::get<JsString>(inner).value.size();
+        if (is_string()) return std::get<JsString>(inner).length();
         if (is_array()) return std::get<JsArray>(inner).length();
         if (is_object()) {
             // Array-like objects (RegExp.exec results) expose `length` as a
@@ -339,16 +354,31 @@ struct JsValue {
         return JsString();
     }
     bool startsWith(const JsString& prefix) const {
+        return startsWith(prefix, 0);
+    }
+    bool startsWith(const JsString& prefix, int64_t position) const {
         if (!is_string()) return false;
         const auto& s = std::get<JsString>(inner).value;
-        return s.size() >= prefix.value.size()
-            && s.compare(0, prefix.value.size(), prefix.value) == 0;
+        const int64_t len = morph::utf16::length(s);
+        int64_t start = position < 0 ? 0 : position;
+        if (start > len) start = len;
+        const int64_t prefix_len = morph::utf16::length(prefix.value);
+        if (start + prefix_len > len) return false;
+        return morph::utf16::index_of(s, prefix.value, start) == start;
     }
     bool endsWith(const JsString& suffix) const {
         if (!is_string()) return false;
+        return endsWith(suffix, morph::utf16::length(std::get<JsString>(inner).value));
+    }
+    bool endsWith(const JsString& suffix, int64_t end_position) const {
+        if (!is_string()) return false;
         const auto& s = std::get<JsString>(inner).value;
-        return s.size() >= suffix.value.size()
-            && s.compare(s.size() - suffix.value.size(), suffix.value.size(), suffix.value) == 0;
+        const int64_t len = morph::utf16::length(s);
+        int64_t end = end_position < 0 ? 0 : end_position;
+        if (end > len) end = len;
+        const int64_t suffix_len = morph::utf16::length(suffix.value);
+        if (suffix_len > end) return false;
+        return morph::utf16::index_of(s, suffix.value, end - suffix_len) == end - suffix_len;
     }
     std::vector<JsString> split(const JsString& delim) const {
         if (is_string()) return std::get<JsString>(inner).split(delim);
@@ -358,12 +388,32 @@ struct JsValue {
     // ── toString: delegates to inner type ──
 
     JsString toString() const {
-        if (is_undefined()) return JsString("undefined");
+        if (is_undefined() || is_hole()) return JsString("undefined");
         if (is_null()) return JsString("null");
         if (is_boolean()) return std::get<JsBoolean>(inner).toString();
         if (is_number()) return std::get<JsNumber>(inner).toString();
         if (is_string()) return std::get<JsString>(inner).toString();
         if (is_array()) return JsString("[object Array]");
+        if (is_object()) {
+            const auto& obj = std::get<JsObject>(inner);
+            const JsValue name = obj.get("name");
+            const JsValue message = obj.get("message");
+            static constexpr const char* error_names[] = {
+                "Error", "TypeError", "RangeError", "SyntaxError",
+                "ReferenceError", "EvalError", "URIError", "AggregateError"};
+            if (name.is_string()) {
+                const std::string name_text = name.as_string();
+                for (const char* known : error_names) {
+                    if (name_text == known) {
+                        if (message.is_string() && !message.as_string().empty()) {
+                            return JsString(name_text + ": " + message.as_string());
+                        }
+                        return JsString(name_text);
+                    }
+                }
+            }
+            return JsString("[object Object]");
+        }
         return JsString("[object Object]");
     }
 
@@ -489,6 +539,14 @@ JsValue js_constructor_value(const char* name) {
 
 inline std::vector<JsString> JsString::split(const JsString& delim) const {
     std::vector<JsString> result;
+    if (delim.value.empty()) {
+        const std::u16string units = morph::utf16::decode(value);
+        result.reserve(units.size());
+        for (char16_t unit : units) {
+            result.push_back(JsString(morph::utf16::encode(std::u16string(1, unit))));
+        }
+        return result;
+    }
     size_t start = 0, end;
     while ((end = value.find(delim.value, start)) != std::string::npos) {
         result.push_back(value.substr(start, end - start));
@@ -661,8 +719,12 @@ inline JsNumber::JsNumber(const JsValue& v) : value(int64_t(0)) {
 // ── JsArray methods that depend on JsValue ──
 
 inline void JsArray::push(const JsValue& item) {
-    elements->push_back(item);
+    // Reading a hole yields undefined, so ordinary push/literal paths must
+    // not smuggle the hole marker into a different array.
+    elements->push_back(item.is_hole() ? JsValue(JsUndefined{}) : item);
 }
+
+inline void JsArray::push_hole() { elements->push_back(JsValue(JsHole{})); }
 
 // JS Array.prototype.slice — copies [start, end) into a new JsArray.
 // Negative indices count from the end; end may be omitted (to the end).
@@ -710,7 +772,7 @@ inline JsArray JsArray::concat(std::initializer_list<JsValue> items) const {
             for (const auto& e : *std::get<JsArray>(item.inner).elements)
                 out.elements->push_back(e);
         } else {
-            out.elements->push_back(item);
+            out.push(item);
         }
     }
     return out;
@@ -756,7 +818,9 @@ inline int64_t JsArray::indexOf(const JsValue& item, int64_t from) const {
     int64_t len = (int64_t)elements->size();
     int64_t start = from < 0 ? std::max<int64_t>(len + from, 0) : std::min<int64_t>(from, len);
     for (int64_t i = start; i < len; ++i) {
-        if ((*elements)[(size_t)i] == item) return i;
+        const JsValue& value = (*elements)[(size_t)i];
+        if (value.is_hole()) continue;
+        if (value == item) return i;
     }
     return -1;
 }
@@ -770,7 +834,9 @@ inline int64_t JsArray::lastIndexOf(const JsValue& item, int64_t from) const {
     if (len == 0) return -1;
     int64_t start = from < 0 ? std::max<int64_t>(len + from, 0) : std::min<int64_t>(from, len - 1);
     for (int64_t i = start; i >= 0; --i) {
-        if ((*elements)[(size_t)i] == item) return i;
+        const JsValue& value = (*elements)[(size_t)i];
+        if (value.is_hole()) continue;
+        if (value == item) return i;
     }
     return -1;
 }
@@ -861,7 +927,7 @@ inline JsArray JsArray::slice(int64_t start) const {
 inline JsArray::JsArray(std::initializer_list<JsValue> init)
     : JsArray() {
     for (const auto& val : init) {
-        elements->push_back(val);
+        push(val);
     }
 }
 
@@ -874,18 +940,31 @@ inline JsValue JsObject::get(const std::string& key) const {
 }
 
 inline void JsObject::set(const std::string& key, const JsValue& val) {
+    if (properties->find(key) == properties->end()) order->push_back(key);
     (*properties)[key] = val;
 }
 
-inline void JsObject::clear() { properties->clear(); }
+inline bool JsObject::erase(const std::string& key) const {
+    const bool removed = properties->erase(key) > 0;
+    if (removed) {
+        order->erase(std::remove(order->begin(), order->end(), key), order->end());
+    }
+    return removed;
+}
+
+inline void JsObject::clear() {
+    properties->clear();
+    order->clear();
+}
 
 inline JsObject::JsObject()
-    : properties(std::make_shared<std::unordered_map<std::string, JsValue>>()) {}
+    : properties(std::make_shared<std::unordered_map<std::string, JsValue>>()),
+      order(std::make_shared<std::vector<std::string>>()) {}
 
 inline JsObject::JsObject(std::initializer_list<std::pair<const char*, JsValue>> init)
     : JsObject() {
     for (const auto& [key, val] : init) {
-        (*properties)[key] = val;
+        set(key, val);
     }
 }
 
@@ -898,7 +977,12 @@ inline JsValue JsObject::operator[](const std::string& key) const {
 }
 
 inline JsValue& JsObject::operator[](const std::string& key) {
-    return (*properties)[key];
+    auto it = properties->find(key);
+    if (it == properties->end()) {
+        order->push_back(key);
+        return (*properties)[key];
+    }
+    return it->second;
 }
 
 inline JsValue JsObject::operator[](int64_t key) const {
@@ -906,13 +990,49 @@ inline JsValue JsObject::operator[](int64_t key) const {
 }
 
 inline JsValue& JsObject::operator[](int64_t key) {
-    return (*properties)[std::to_string(key)];
+    return (*this)[std::to_string(key)];
 }
 
 inline std::vector<std::string> JsObject::keys() const {
+    // Return only keys still present: aliases could have erased directly.
     std::vector<std::string> k;
-    for (const auto& [key, _] : *properties) k.push_back(key);
-    return k;
+    k.reserve(order->size());
+    for (const auto& key : *order) {
+        if (properties->find(key) != properties->end()) k.push_back(key);
+    }
+    // JS OwnPropertyKeys: array-index keys first in ascending numeric
+    // order, then the remaining string keys in insertion order. An index
+    // is a canonical integer in [0, 2^32 - 1) (so "01" and "-1" are not).
+    auto is_index = [](const std::string& key, uint64_t& value) {
+        if (key.empty() || key.size() > 10) return false;
+        if (key.size() > 1 && key[0] == '0') return false;
+        uint64_t parsed = 0;
+        for (char c : key) {
+            if (c < '0' || c > '9') return false;
+            parsed = parsed * 10 + (uint64_t)(c - '0');
+        }
+        if (parsed >= 4294967295ULL) return false;
+        value = parsed;
+        return true;
+    };
+    std::vector<std::pair<uint64_t, std::string>> indices;
+    std::vector<std::string> others;
+    for (const auto& key : k) {
+        uint64_t value = 0;
+        if (is_index(key, value)) {
+            indices.emplace_back(value, key);
+        } else {
+            others.push_back(key);
+        }
+    }
+    if (indices.empty()) return k;
+    std::sort(indices.begin(), indices.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::string> result;
+    result.reserve(k.size());
+    for (const auto& [_, key] : indices) result.push_back(key);
+    for (auto& key : others) result.push_back(std::move(key));
+    return result;
 }
 
 inline std::vector<std::string> JsObject::sorted_keys() const {
@@ -922,15 +1042,14 @@ inline std::vector<std::string> JsObject::sorted_keys() const {
 }
 
 inline JsArray JsObject::values() const {
-    // Sorted key order (see sorted_keys): deterministic enumeration.
     JsArray out;
-    for (const auto& key : sorted_keys()) out.elements->push_back(get(key));
+    for (const auto& key : keys()) out.elements->push_back(get(key));
     return out;
 }
 
 inline JsArray JsObject::entries() const {
     JsArray out;
-    for (const auto& key : sorted_keys()) {
+    for (const auto& key : keys()) {
         JsArray pair;
         pair.elements->push_back(JsValue(key));
         pair.elements->push_back(get(key));
@@ -980,27 +1099,38 @@ inline bool JsValue::includes(const JsValue& item, int64_t from) const {
     if (is_array()) return std::get<JsArray>(inner).includes(item, from);
     if (is_string()) {
         if (!item.is_string()) return false;
-        const auto& s = std::get<JsString>(inner).value;
-        const auto& sub = std::get<JsString>(item.inner).value;
         if (from < 0) from = 0;
-        if ((size_t)from > s.size()) return false;
-        return s.find(sub, (size_t)from) != std::string::npos;
+        return morph::utf16::index_of(
+                   std::get<JsString>(inner).value, std::get<JsString>(item.inner).value, from)
+            != -1;
     }
     return false;
 }
 
 inline int64_t JsValue::indexOf(const JsValue& item, int64_t from) const {
     if (is_array()) return std::get<JsArray>(inner).indexOf(item, from);
+    if (is_string() && item.is_string()) {
+        return morph::utf16::index_of(
+            std::get<JsString>(inner).value, std::get<JsString>(item.inner).value, from);
+    }
     return -1;
 }
 
 inline int64_t JsValue::lastIndexOf(const JsValue& item) const {
     if (is_array()) return std::get<JsArray>(inner).lastIndexOf(item);
+    if (is_string() && item.is_string()) {
+        return morph::utf16::last_index_of(
+            std::get<JsString>(inner).value, std::get<JsString>(item.inner).value);
+    }
     return -1;
 }
 
 inline int64_t JsValue::lastIndexOf(const JsValue& item, int64_t from) const {
     if (is_array()) return std::get<JsArray>(inner).lastIndexOf(item, from);
+    if (is_string() && item.is_string()) {
+        return morph::utf16::last_index_of(
+            std::get<JsString>(inner).value, std::get<JsString>(item.inner).value, from);
+    }
     return -1;
 }
 
@@ -1028,7 +1158,7 @@ static std::string _js_to_string(const JsValue& v) {
     if (v.is_number()) return std::get<JsNumber>(v.inner).as_string();
     if (v.is_string()) return std::get<JsString>(v.inner).value;
     if (v.is_array()) return "[object Array]";
-    if (v.is_object()) return "[object Object]";
+    if (v.is_object()) return v.toString().value;
     if (v.is_function()) return "function";
     if (v.is_constructor()) return std::get<JsConstructor>(v.inner).name;
     return "undefined";
@@ -1037,7 +1167,7 @@ static std::string _js_to_string(const JsValue& v) {
 // Recursive join element for Array join/String(array): null/undefined
 // vanish, nested arrays join with ",", everything else coerces.
 static std::string js_join_element(const JsValue& v) {
-    if (v.is_undefined() || v.is_null()) return "";
+    if (v.is_undefined() || v.is_hole() || v.is_null()) return "";
     if (v.is_array()) {
         const auto& arr = std::get<JsArray>(v.inner);
         std::string out;
@@ -1509,11 +1639,11 @@ namespace morph {
     // Keys stringify like property access. Deleting a missing key is a
     // no-op that still reports success, matching JS for plain objects.
     inline bool js_delete_property(JsObject& obj, const JsValue& key) {
-        obj.properties->erase(key.as_string());
+        obj.erase(key.as_string());
         return true;
     }
     inline bool js_delete_property(const JsObject& obj, const JsValue& key) {
-        obj.properties->erase(key.as_string());
+        obj.erase(key.as_string());
         return true;
     }
 
@@ -1893,6 +2023,110 @@ namespace morph {
     inline JsArray js_array_from(const JsString& source)
     {
         return js_array_from_string(source.value);
+    }
+
+    /// Object.keys/values/entries share JS's key model: objects use own
+    /// property order, arrays expose present indices (holes are skipped by
+    /// Object.keys), strings expose UTF-16 code-unit indices.
+    inline void js_own_keys_into(JsArray& out, const JsValue& value)
+    {
+        if (value.is_object())
+        {
+            for (const auto& key : std::get<JsObject>(value.inner).keys())
+            {
+                out.push(JsString(key));
+            }
+        }
+        else if (value.is_array())
+        {
+            const auto& array = std::get<JsArray>(value.inner);
+            for (size_t i = 0; i < array.length(); ++i)
+            {
+                if (array[static_cast<int64_t>(i)].is_hole()) continue;
+                out.push(JsString(std::to_string(i)));
+            }
+        }
+        else if (value.is_string())
+        {
+            const auto units = morph::utf16::decode(std::get<JsString>(value.inner).value);
+            for (size_t i = 0; i < units.size(); ++i)
+            {
+                out.push(JsString(std::to_string(i)));
+            }
+        }
+    }
+
+    inline JsArray js_object_keys(const JsValue& value)
+    {
+        JsArray out;
+        js_own_keys_into(out, value);
+        return out;
+    }
+
+    inline JsArray js_object_values(const JsValue& value)
+    {
+        JsArray out;
+        if (value.is_object())
+        {
+            const auto& object = std::get<JsObject>(value.inner);
+            for (const auto& key : object.keys())
+            {
+                out.push(object.get(key));
+            }
+        }
+        else if (value.is_array())
+        {
+            const auto& array = std::get<JsArray>(value.inner);
+            for (size_t i = 0; i < array.length(); ++i)
+            {
+                // Holes are not own enumerable properties, so Object.values
+                // skips them (unlike `for-of`, which reads undefined).
+                if (array[static_cast<int64_t>(i)].is_hole()) continue;
+                out.push(array[static_cast<int64_t>(i)]);
+            }
+        }
+        else if (value.is_string())
+        {
+            const auto units = morph::utf16::decode(std::get<JsString>(value.inner).value);
+            for (char16_t unit : units)
+            {
+                out.push(JsString(morph::utf16::encode(std::u16string(1, unit))));
+            }
+        }
+        return out;
+    }
+
+    inline JsArray js_object_entries(const JsValue& value)
+    {
+        JsArray out;
+        if (value.is_object())
+        {
+            const auto& object = std::get<JsObject>(value.inner);
+            for (const auto& key : object.keys())
+            {
+                out.push(JsArray{JsString(key), object.get(key)});
+            }
+        }
+        else if (value.is_array())
+        {
+            const auto& array = std::get<JsArray>(value.inner);
+            for (size_t i = 0; i < array.length(); ++i)
+            {
+                if (array[static_cast<int64_t>(i)].is_hole()) continue;
+                out.push(JsArray{JsString(std::to_string(i)),
+                                 array[static_cast<int64_t>(i)]});
+            }
+        }
+        else if (value.is_string())
+        {
+            const auto units = morph::utf16::decode(std::get<JsString>(value.inner).value);
+            for (size_t i = 0; i < units.size(); ++i)
+            {
+                out.push(JsArray{JsString(std::to_string(i)),
+                                 JsString(morph::utf16::encode(std::u16string(1, units[i])))});
+            }
+        }
+        return out;
     }
 
     inline void js_object_add_entry(JsObject& target, const JsValue& entry)

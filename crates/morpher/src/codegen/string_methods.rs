@@ -133,7 +133,11 @@ impl StringMethod {
             }
             Self::Split => {
                 let sep = args.first().cloned().unwrap_or("\"\"".to_string());
-                format!("morph::strutil::split({}, {})", receiver, sep)
+                if let Some(limit) = args.get(1) {
+                    format!("morph::strutil::split({}, {}, {})", receiver, sep, limit)
+                } else {
+                    format!("morph::strutil::split({}, {})", receiver, sep)
+                }
             }
             Self::Match => {
                 let regex = args.first().cloned().unwrap_or("\"\"".to_string());
@@ -163,15 +167,31 @@ impl StringMethod {
             }
             Self::StartsWith => {
                 let prefix = args.first().cloned().unwrap_or("\"\"".to_string());
-                format!("morph::strutil::starts_with({}, {})", receiver, prefix)
+                match args.get(1) {
+                    Some(position) => format!(
+                        "morph::strutil::starts_with({}, {}, {})",
+                        receiver, prefix, position
+                    ),
+                    None => format!("morph::strutil::starts_with({}, {})", receiver, prefix),
+                }
             }
             Self::EndsWith => {
                 let suffix = args.first().cloned().unwrap_or("\"\"".to_string());
-                format!("morph::strutil::ends_with({}, {})", receiver, suffix)
+                match args.get(1) {
+                    Some(position) => {
+                        format!("morph::strutil::ends_with({}, {}, {})", receiver, suffix, position)
+                    }
+                    None => format!("morph::strutil::ends_with({}, {})", receiver, suffix),
+                }
             }
             Self::Includes => {
                 let substr = args.first().cloned().unwrap_or("\"\"".to_string());
-                format!("morph::strutil::includes({}, {})", receiver, substr)
+                match args.get(1) {
+                    Some(position) => {
+                        format!("morph::strutil::includes({}, {}, {})", receiver, substr, position)
+                    }
+                    None => format!("morph::strutil::includes({}, {})", receiver, substr),
+                }
             }
             Self::LocaleCompare => {
                 let other = args.first().cloned().unwrap_or("\"\"".to_string());

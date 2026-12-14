@@ -56,7 +56,7 @@ inline void js_array_extend(JsArray& target, const T& source)
     const JsArray items = js_array_view(source);
     for (const auto& item : *items.elements)
     {
-        target.elements->push_back(item);
+        target.push(item);
     }
 }
 
@@ -95,12 +95,12 @@ inline void js_pack_append(JsArray& target, const JsPackArg& arg)
     {
         for (const auto& item : *arg.spread.elements)
         {
-            target.elements->push_back(item);
+            target.push(item);
         }
     }
     else
     {
-        target.elements->push_back(arg.value);
+        target.push(arg.value);
     }
 }
 
@@ -113,6 +113,49 @@ inline JsArray js_array_pack(std::initializer_list<JsPackArg> args)
     for (const auto& arg : args)
     {
         js_pack_append(out, arg);
+    }
+    return out;
+}
+
+/// `for-in` visits own enumerable keys, so an array hole is skipped (unlike
+/// `for-of`, which reads it as undefined). Vectors cannot carry holes.
+inline bool js_for_in_hole(const JsValue& value)
+{
+    return value.is_hole();
+}
+
+template <typename T>
+inline bool js_for_in_hole(const T&)
+{
+    return false;
+}
+
+/// One slot of an array literal. `JsHole{}` marks an elision; every other
+/// value is stored as a dense element (holes read as undefined).
+struct JsArraySlot
+{
+    JsValue value;
+    bool hole = false;
+
+    JsArraySlot(JsHole) : hole(true) {}
+    template <typename T>
+    JsArraySlot(T&& item) : value(std::forward<T>(item)) {}
+};
+
+inline JsArray js_array_literal(std::initializer_list<JsArraySlot> slots)
+{
+    JsArray out;
+    out.elements->reserve(slots.size());
+    for (const auto& slot : slots)
+    {
+        if (slot.hole)
+        {
+            out.push_hole();
+        }
+        else
+        {
+            out.push(slot.value);
+        }
     }
     return out;
 }
@@ -189,8 +232,11 @@ inline JsValue js_array_invoke_value(F&& callback, Args&&... args)
 // ── Callback invocation ───────────────────────────────────────────────
 
 template <typename F>
-inline JsValue js_array_call(F&& callback, const JsValue& item, int64_t index, const JsArray& array)
+inline JsValue js_array_call(F&& callback, const JsValue& item_ref, int64_t index, const JsArray& array)
 {
+    // Holes are visible to `find`/`findIndex` (which visit every index) but
+    // must arrive as undefined, never as the internal marker.
+    const JsValue item = item_ref.is_hole() ? JsValue(JsUndefined{}) : item_ref;
     if constexpr (std::is_invocable_v<F&, JsValue, JsValue, JsArray>)
     {
         return js_array_invoke_value(callback, item, JsValue(index), array);
@@ -280,7 +326,14 @@ inline JsArray js_array_map(const Arr& receiver, F&& callback)
     JsArray out;
     for (int64_t i = 0; i < static_cast<int64_t>(source.length()); ++i)
     {
-        out.push(js_array_call(callback, source[i], i, source));
+        if (source[i].is_hole())
+        {
+            out.push_hole();
+        }
+        else
+        {
+            out.push(js_array_call(callback, source[i], i, source));
+        }
     }
     return out;
 }
@@ -292,6 +345,7 @@ inline JsArray js_array_filter(const Arr& receiver, F&& callback)
     JsArray out;
     for (int64_t i = 0; i < static_cast<int64_t>(source.length()); ++i)
     {
+        if (source[i].is_hole()) continue;
         if (js_array_truthy(js_array_call(callback, source[i], i, source)))
         {
             out.push(source[i]);
@@ -306,6 +360,7 @@ inline JsValue js_array_for_each(const Arr& receiver, F&& callback)
     const JsArray source = js_array_view(receiver);
     for (int64_t i = 0; i < static_cast<int64_t>(source.length()); ++i)
     {
+        if (source[i].is_hole()) continue;
         (void)js_array_call(callback, source[i], i, source);
     }
     return JsValue(JsUndefined{});
@@ -315,13 +370,16 @@ template <typename Arr, typename F>
 inline JsValue js_array_reduce(const Arr& receiver, F&& callback)
 {
     const JsArray source = js_array_view(receiver);
-    if (source.length() == 0)
+    int64_t start = 0;
+    while (start < static_cast<int64_t>(source.length()) && source[start].is_hole()) ++start;
+    if (start >= static_cast<int64_t>(source.length()))
     {
         return JsValue(JsUndefined{});
     }
-    JsValue accumulator = source[0];
-    for (int64_t i = 1; i < static_cast<int64_t>(source.length()); ++i)
+    JsValue accumulator = source[start];
+    for (int64_t i = start + 1; i < static_cast<int64_t>(source.length()); ++i)
     {
+        if (source[i].is_hole()) continue;
         accumulator = js_array_reduce_call(callback, accumulator, source[i], i, source);
     }
     return accumulator;
@@ -334,6 +392,7 @@ inline JsValue js_array_reduce(const Arr& receiver, F&& callback, Init&& initial
     JsValue accumulator = js_array_value(std::forward<Init>(initial));
     for (int64_t i = 0; i < static_cast<int64_t>(source.length()); ++i)
     {
+        if (source[i].is_hole()) continue;
         accumulator = js_array_reduce_call(callback, accumulator, source[i], i, source);
     }
     return accumulator;
@@ -373,6 +432,7 @@ inline bool js_array_some(const Arr& receiver, F&& callback)
     const JsArray source = js_array_view(receiver);
     for (int64_t i = 0; i < static_cast<int64_t>(source.length()); ++i)
     {
+        if (source[i].is_hole()) continue;
         if (js_array_truthy(js_array_call(callback, source[i], i, source)))
         {
             return true;
@@ -387,6 +447,7 @@ inline bool js_array_every(const Arr& receiver, F&& callback)
     const JsArray source = js_array_view(receiver);
     for (int64_t i = 0; i < static_cast<int64_t>(source.length()); ++i)
     {
+        if (source[i].is_hole()) continue;
         if (!js_array_truthy(js_array_call(callback, source[i], i, source)))
         {
             return false;
@@ -399,6 +460,9 @@ inline bool js_array_every(const Arr& receiver, F&& callback)
 
 inline bool js_array_default_less(const JsValue& a, const JsValue& b)
 {
+    // Spec SortCompare: undefined sorts after every defined value.
+    if (a.is_undefined() || a.is_hole()) return false;
+    if (b.is_undefined() || b.is_hole()) return true;
     return js_to_string(a).value < js_to_string(b).value;
 }
 
@@ -427,16 +491,24 @@ inline double js_array_sort_result(F&& callback, const JsValue& a, const JsValue
 
 inline JsArray js_array_sort(JsArray array)
 {
-    std::stable_sort(
-        array.elements->begin(), array.elements->end(), js_array_default_less);
+    auto& values = *array.elements;
+    const auto dense_end =
+        std::stable_partition(values.begin(), values.end(),
+                              [](const JsValue& v) { return !v.is_hole(); });
+    std::stable_sort(values.begin(), dense_end, js_array_default_less);
     return array;
 }
 
 template <typename F>
 inline JsArray js_array_sort(JsArray array, F&& callback)
 {
+    auto& values = *array.elements;
+    // JS moves holes to the end without invoking the comparator on them.
+    const auto dense_end =
+        std::stable_partition(values.begin(), values.end(),
+                              [](const JsValue& v) { return !v.is_hole(); });
     std::stable_sort(
-        array.elements->begin(), array.elements->end(),
+        values.begin(), dense_end,
         [&](const JsValue& a, const JsValue& b)
         { return js_array_sort_result(callback, a, b) < 0.0; });
     return array;
@@ -497,7 +569,7 @@ inline int64_t js_array_push(JsArray array, std::initializer_list<JsValue> items
 {
     for (const auto& item : items)
     {
-        array.elements->push_back(item);
+        array.push(item);
     }
     return static_cast<int64_t>(array.length());
 }
@@ -646,6 +718,7 @@ inline void js_array_flatten_into(JsArray& out, const JsArray& source, int64_t d
 {
     for (const auto& item : *source.elements)
     {
+        if (item.is_hole()) continue;
         if (depth > 0 && item.is_array())
         {
             js_array_flatten_into(out, std::get<JsArray>(item.inner), depth - 1);
@@ -679,6 +752,7 @@ inline JsArray js_array_flat_map(const Arr& receiver, F&& callback)
     JsArray out;
     for (int64_t i = 0; i < static_cast<int64_t>(source.length()); ++i)
     {
+        if (source[i].is_hole()) continue;
         const JsValue value = js_array_call(callback, source[i], i, source);
         if (value.is_array())
         {

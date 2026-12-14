@@ -82,7 +82,9 @@ String type with JS-compatible methods:
 
 String concatenation with `+` works: `"count: " + 42` produces `"count: 42"`.
 
-`String.fromCharCode(...codes)` builds a string from UTF-16 code units (each argument is masked to 16 bits, like JS). `String.raw` is supported only as a tagged template (`String.raw\`a\\n${x}\``); calling it directly is rejected. `at` and `codePointAt` index UTF-8 code points, which matches JS for BMP text; astral characters count as one index instead of two surrogate halves, and `codePointAt` returns `undefined` past the end.
+Strings are sequences of UTF-16 code units, like JavaScript. `.length`, bracket access, `charAt`, `indexOf`, `slice`/`substring`/`substr`, `split("")`, and the pad/position methods count code units, so an astral character occupies two indices and slicing can produce a lone surrogate. Lone halves are preserved internally (as WTF-8) and render as U+FFFD when printed. `at` and `codePointAt` are the exception: they index UTF-8 code points, which matches JS for BMP text; astral characters count as one index there, and `codePointAt` returns `undefined` past the end.
+
+`String.fromCharCode(...codes)` builds a string from UTF-16 code units (each argument is masked to 16 bits, like JS). `String.raw` is supported only as a tagged template (`String.raw\`a\\n${x}\``); calling it directly is rejected.
 
 ### String / Number extras
 
@@ -117,11 +119,13 @@ Array backed by `shared_ptr<vector<JsValue>>`:
 | `toString()` | Same as `join()` |
 | `index(i)` | Access by index |
 
+Array literals preserve elisions as holes: `[1, , 3]` has length 3 and a hole at index 1. Reads, string conversion, and equality treat a hole as `undefined`; hole-aware methods (`map`, `filter`, `forEach`, `reduce`, `reduceRight`, `indexOf`, `lastIndexOf`, `sort`, `flat`, `flatMap`) skip holes the way JavaScript does, `includes` treats them as `undefined`, `for...of` yields `undefined`, and `concat` preserves them. `Object.keys`/`values`/`entries` and `for...in` omit holes, while `JSON.stringify` writes `null`. `push` and other iterable/initializer paths normalize a hole to `undefined`.
+
 `Array.isArray(x)` answers `true` for arrays however they are bound — literal `JsArray`, `JsValue`, or a mutated `shared_ptr<JsArray>` local.
 
 ## JsObject
 
-Object backed by `shared_ptr<unordered_map<string, JsValue>>`:
+Object backed by a shared `unordered_map` for O(1) lookups plus an insertion-order key list:
 
 | Method | Description |
 |---|---|
@@ -130,7 +134,7 @@ Object backed by `shared_ptr<unordered_map<string, JsValue>>`:
 | `index(key)` | Access by key (also `obj["key"]`) |
 | `hasOwnProperty(key)` | Own-property check; also accepts arrays, strings, and `JsValue` receivers |
 
-Object enumeration — `Object.keys`/`values`/`entries` and `JSON.stringify` — walks keys in **sorted order**, not JavaScript insertion order. This is a deliberate trade-off of the unordered-map runtime (O(1) point lookups, see [`docs/future/shipped/kill-runtime-strings.md`](../future/shipped/kill-runtime-strings.md)); output is deterministic, but don't rely on insertion order.
+Object enumeration — `Object.keys`/`values`/`entries`, `for...in`, and `JSON.stringify` — follows JavaScript's own-property order: integer-index keys (`"0"`, `"1"`, … below 2³²−1) ascending first, then every other key in insertion order. `"01"` and `"-1"` are ordinary string keys, not indices. Updating a value keeps its position; deleting and re-adding a key moves it to the end.
 
 ## Conversions
 
@@ -157,7 +161,7 @@ Functions: `min`/`max` (variadic, and `...spread` over arrays), `abs`, `floor`, 
 
 - `parse` is strict JSON — no trailing garbage or comments — depth-capped at 100, and throws a catchable `SyntaxError` on bad input.
 - `stringify` follows JS: `undefined` array elements become `null`, object properties with `undefined` values are omitted, top-level `undefined` returns `undefined`. No reviver or replacer.
-- Key order is sorted (see the JsObject note), not insertion order.
+- Key order follows own-property order: integer-index keys ascending, then insertion order (see the JsObject note).
 - Both return a `JsValue`; dot access reads the same field as bracket access, including on inline call results: `JSON.parse(text).name` is `JSON.parse(text)["name"]`.
 
 Everything on this page is checker-gated: unsupported globals, members, or methods stay a hard `morph check` error rather than compiling to something surprising.
@@ -215,7 +219,7 @@ const seen = new Set([1, 2, 2])   // size 2
 
 Map keys use SameValueZero: `NaN` matches `NaN`, `+0` and `-0` are the same key, and object/array keys compare by reference identity (a fresh `{ id: 1 }` is a different key). Copies share storage, so aliases observe each other's mutations, like JS references.
 
-Map methods: `get(key)`, `set(key, value)`, `has(key)`, `delete(key)`, `clear()`, `keys()`, `values()`, `entries()`, and `forEach(callback)`. Set methods: `add(value)`, `has(value)`, `delete(value)`, `clear()`, `keys()`, `values()`, `entries()`, and `forEach(callback)`. `.size` is a property in JS and is emitted as `.size()`; it is the only member that can be read without calling. `delete` returns a `bool`; `set`, `add`, `clear`, and `forEach` return `void` in this subset, so they must be standalone statements and cannot be chained.
+Map methods: `get(key)`, `set(key, value)`, `has(key)`, `delete(key)`, `clear()`, `keys()`, `values()`, `entries()`, and `forEach(callback)`. Set methods: `add(value)`, `has(value)`, `delete(value)`, `clear()`, `keys()`, `values()`, `entries()`, and `forEach(callback)`. `.size` is a property in JS and is emitted as `.size()`; it is the only member that can be read without calling. `delete` returns a `bool`; `set` and `add` return the collection itself, so calls chain (`m.set("a", 1).set("b", 2)`); `clear` and `forEach` return `void`, so those must be standalone statements.
 
 `keys()`, `values()`, and `entries()` return a `JsArray` snapshot in insertion order. A Map's `entries()` items are `[key, value]` pairs; a Set's `entries()` items are `[value, value]`. `for...of` works directly on the collection: a Map yields `[key, value]` pairs (destructure with `for (const [k, v] of map)`), and a Set yields values. `forEach` callbacks receive `(value, key)` and may declare zero, one, or two parameters — the third JS argument (the collection itself) is rejected because it cannot be represented as a `JsValue`. Callbacks must be inline arrow functions or function expressions. Mutating a collection from inside its own `for...of` body or `forEach` callback (directly or through an alias) is rejected with `mx-js-syntax`: the native iterator cannot reproduce JS's mutation-during-iteration behavior, so Morph refuses rather than returning wrong entries. Mutating a different collection is allowed.
 

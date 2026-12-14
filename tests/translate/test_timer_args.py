@@ -8,7 +8,9 @@ queue through a test-only helper, then checks the printed values:
 * the exit example prints ``3``;
 * extra arguments beyond the callback's parameters are ignored;
 * defaulted parameters still receive the supplied value when provided;
-* intervals receive the same captured values on each tick.
+* intervals receive the same captured values on each tick;
+* due timers fire earliest-deadline first;
+* zero-argument ``clearTimeout``/``clearInterval`` are no-ops.
 
 Run:  pytest tests/translate/test_timer_args.py -q
 """
@@ -54,7 +56,7 @@ def test_timer_trailing_arguments(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-timer-args"
+    binary = project / ".morph" / "bin" / "release" / "pass-timer-args"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -72,4 +74,5 @@ def test_timer_trailing_arguments(tmp_path: Path) -> None:
     assert "defaulted supplied 6" in lines, run.stdout
     assert "dropped extra 3" in lines, run.stdout
     assert "interval tick 7" in lines, run.stdout
+    assert lines.index("deadline early") < lines.index("deadline late"), run.stdout
     assert lines.index("timeout sum 3") < lines.index("interval tick 7"), run.stdout

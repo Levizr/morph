@@ -534,6 +534,52 @@ inline JsArray JsArray::slice(const JsValue& s) const { return slice(morph::js_t
 
 inline JsArray JsArray::slice() const { return slice((int64_t)0); }
 
+inline JsString JsNumber::toString(int64_t radix) const {
+    if (radix == 10) return JsString(as_string());
+#ifdef __cpp_exceptions
+    if (radix < 2 || radix > 36) {
+        throw JsValue(JsObject{{"name", JsValue("RangeError")},
+                               {"message", JsValue("toString() radix must be between 2 and 36")}});
+    }
+#else
+    if (radix < 2 || radix > 36) radix = 10;
+#endif
+    static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    const double d = as_double();
+    if (std::isnan(d)) return JsString("NaN");
+    if (std::isinf(d)) return JsString(d > 0 ? "Infinity" : "-Infinity");
+    const bool negative = d < 0;
+    double mag = negative ? -d : d;
+    std::string out;
+    // Integer part by repeated division; fractional part by repeated
+    // multiplication (52 iterations covers a double's fraction exactly).
+    auto whole = (uint64_t)std::floor(mag);
+    if (whole == 0) {
+        out = "0";
+    } else {
+        std::string body;
+        while (whole > 0) {
+            body += digits[whole % (uint64_t)radix];
+            whole /= (uint64_t)radix;
+        }
+        out.assign(body.rbegin(), body.rend());
+    }
+    double frac = mag - std::floor(mag);
+    if (frac > 0.0 && std::isfinite(frac)) {
+        out += '.';
+        for (int i = 0; i < 52 && frac > 0.0; ++i) {
+            frac *= (double)radix;
+            int digit = (int)std::floor(frac);
+            out += digits[digit];
+            frac -= digit;
+        }
+        while (!out.empty() && out.back() == '0') out.pop_back();
+        if (!out.empty() && out.back() == '.') out.pop_back();
+    }
+    if (negative && out != "0") out.insert(out.begin(), '-');
+    return JsString(out);
+}
+
 inline JsString JsNumber::toFixed(const JsValue& d) const { return toFixed(morph::js_to_integer(d)); }
 
 inline JsString JsNumber::toPrecision(const JsValue& s) const {

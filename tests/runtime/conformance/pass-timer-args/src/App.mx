@@ -8,6 +8,10 @@ export const windowConfig = { title: "pass-timer-args", width: 800, height: 600 
 // callback's parameters are evaluated and ignored. Defaulted parameters are
 // accepted only when every parameter receives a supplied argument; the
 // default is never used to fill in an omitted trailing argument.
+clearTimeout()
+clearInterval()
+setTimeout(() => console.log("deadline late"), 25)
+setTimeout(() => console.log("deadline early"), 0)
 setTimeout((a, b) => console.log("timeout sum", a + b), 0, 1, 2)
 setTimeout(() => console.log("timeout ignored"), 0, 9, 10)
 setTimeout((a, b = 2) => console.log("defaulted supplied", a + b), 0, 1, 5)

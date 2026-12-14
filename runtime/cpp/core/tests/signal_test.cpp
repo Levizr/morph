@@ -45,6 +45,58 @@ int main()
     count.set([](int prev) { return prev + 1; });
     CHECK(count.get() == 3, "numeric value and lambda updater both work");
 
+    // Writing a signal the current value is not a dependency change.
+    morph::Signal<int> stable(1);
+    int stable_runs = 0;
+    auto* stable_node = morph::create_effect([&]() {
+        (void)stable.get();
+        ++stable_runs;
+    });
+    CHECK(stable_runs == 1, "effect runs once at creation");
+    stable.set(1);
+    morph::run_pending_effects();
+    CHECK(stable_runs == 1, "equal signal write does not re-run the effect");
+    stable.set(2);
+    morph::run_pending_effects();
+    CHECK(stable_runs == 2, "changed signal write re-runs the effect");
+    morph::destroy_effect(stable_node);
+
+    // Explicit deps subscribe only the listed signals; reads in the body
+    // must not extend the dependency signature.
+    morph::Signal<int> dep(1);
+    morph::Signal<int> incidental(0);
+    int dep_runs = 0;
+    auto* dep_node = morph::create_effect_deps(
+        [&]() { (void)dep.get(); },
+        [&]() {
+            ++dep_runs;
+            (void)incidental.get();
+        });
+    CHECK(dep_runs == 1, "deps effect runs once at creation");
+    incidental.set(7);
+    morph::run_pending_effects();
+    CHECK(dep_runs == 1, "body read of a non-dependency does not subscribe");
+    dep.set(2);
+    morph::run_pending_effects();
+    CHECK(dep_runs == 2, "listed dependency re-runs the effect");
+    morph::destroy_effect(dep_node);
+
+    // A returned cleanup runs before the next body and at destroy time.
+    morph::Signal<int> cleanup_signal(0);
+    int cleanup_body = 0;
+    int cleanup_runs = 0;
+    auto* cleanup_node = morph::create_effect([&]() -> std::function<void()> {
+        (void)cleanup_signal.get();
+        ++cleanup_body;
+        return [&]() { ++cleanup_runs; };
+    });
+    CHECK(cleanup_body == 1 && cleanup_runs == 0, "cleanup not run before first rerun");
+    cleanup_signal.set(1);
+    morph::run_pending_effects();
+    CHECK(cleanup_body == 2 && cleanup_runs == 1, "cleanup runs before the next body");
+    morph::destroy_effect(cleanup_node);
+    CHECK(cleanup_runs == 2, "cleanup runs when the effect is destroyed");
+
     std::printf("[signal-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

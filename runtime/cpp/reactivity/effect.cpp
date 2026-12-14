@@ -68,6 +68,33 @@ EffectNode* create_effect_cleanup(std::function<std::function<void()>()> fn) {
     return node;
 }
 
+EffectNode* create_effect_deps(std::function<void()> deps, std::function<void()> fn) {
+    auto* node = new EffectNode();
+    node->deps_fn = std::move(deps);
+    node->fn = std::move(fn);
+    {
+        std::lock_guard<std::mutex> lock(s_pending_mutex);
+        s_pool.push_back(node);
+    }
+    node->run();
+    return node;
+}
+
+EffectNode* create_effect_deps_cleanup(std::function<void()> deps,
+                                       std::function<std::function<void()>()> fn) {
+    auto* node = new EffectNode();
+    node->deps_fn = std::move(deps);
+    node->fn = [node, f = std::move(fn)]() {
+        node->cleanup_fn = f();
+    };
+    {
+        std::lock_guard<std::mutex> lock(s_pending_mutex);
+        s_pool.push_back(node);
+    }
+    node->run();
+    return node;
+}
+
 void EffectNode::cleanup() {
     for (auto& dep : deps) {
         std::lock_guard<std::mutex> lock(dep.sig->m_mutex);
@@ -83,9 +110,19 @@ void EffectNode::run() {
         tmp();
     }
     cleanup();
+    if (deps_fn) {
+        // Subscribe to exactly the listed dependencies, then run the body
+        // with tracking off so extra reads cannot extend the signature.
+        track_reads = true;
+        g_effect_ctx.current = this;
+        deps_fn();
+        g_effect_ctx.current = nullptr;
+        track_reads = false;
+    }
     g_effect_ctx.current = this;
     fn();
     g_effect_ctx.current = nullptr;
+    track_reads = true;
     pending = false;
 }
 

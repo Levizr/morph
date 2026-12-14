@@ -1663,7 +1663,6 @@ fn emit_rewire(
     if !channel_subs.is_empty() {
         rewire.push(String::new());
     }
-    let mut guard_idx = 0;
     for (idx, decl) in effect_decls.iter().enumerate() {
         let deps = decl.get("deps").map_or("", String::as_str);
         if deps == "[]" {
@@ -1671,27 +1670,14 @@ fn emit_rewire(
         }
         let lambda = decl.get("lambda").map_or("", String::as_str);
         if let Some(exprs) = guarded.get(&idx) {
-            let sig_expr = exprs
-                .iter()
-                .map(|e| format!("morph::str({e})"))
-                .collect::<Vec<_>>()
-                .join(" + \"|\" + ");
-            rewire.push("    {".to_string());
-            rewire.push(format!("        auto __ef = {lambda};"));
-            rewire.push(
-                "        __effects[__effect_count++] = morph::create_effect([&, __ef]() {"
-                    .to_string(),
-            );
-            rewire.push(format!("            std::string __sig = {sig_expr};"));
-            rewire.push(format!("            if (__sig == __esig_{guard_idx}) return;"));
-            rewire.push(format!("            __esig_{guard_idx} = __sig;"));
-            // A returned cleanup closure is kept on the effect node (plain
-            // `void` bodies run as before) — the documented morphEffect
-            // contract (docs/dev/bugs#4).
-            rewire.push("            morph::run_guarded_effect(__ef);".to_string());
-            rewire.push("        });".to_string());
-            rewire.push("    }".to_string());
-            guard_idx += 1;
+            // Subscribe to exactly the listed dependencies; the runtime runs
+            // the body untracked. Returned cleanups are stored on the effect
+            // node by the deps-cleanup overload.
+            let reads = exprs.iter().map(|e| format!("(void)({e});")).collect::<String>();
+            let deps_lambda = format!("[]() {{ {reads} }}");
+            rewire.push(format!(
+                "    __effects[__effect_count++] = morph::create_effect_deps({deps_lambda}, {lambda});"
+            ));
         } else {
             rewire
                 .push(format!("    __effects[__effect_count++] = morph::create_effect({lambda});"));
@@ -2001,12 +1987,6 @@ pub fn emit_logic_with_app(
     lines.push(String::new());
     lines.push("static int __effect_count = 0;".to_string());
     lines.push(String::new());
-    for i in 0..guarded.len() {
-        lines.push(format!("static std::string __esig_{i};"));
-    }
-    if !guarded.is_empty() {
-        lines.push(String::new());
-    }
 
     // ── morph_logic_rewire ──
     let body_effect_refs: Vec<&str> =

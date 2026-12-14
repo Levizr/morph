@@ -61,6 +61,10 @@ pub struct ClassMetadata {
     /// Constructor shapes for classes visible in this translation unit.
     /// Call sites use them to pack rest arguments into one `JsArray`.
     pub constructors: HashMap<String, CallableSignature>,
+    /// Recorded return types keyed by method name (`Class.method`) or plain
+    /// function name. Chained static factories (`Counter.make(1).inc()`)
+    /// need the class pointer shape before the call is emitted.
+    pub fn_return_types: HashMap<String, String>,
     /// Visible user functions keyed by their local name. Rest-parameter
     /// declarations need call-site packing even when the call has no spread,
     /// so every direct call must know the callee's shape.
@@ -80,6 +84,9 @@ impl ClassMetadata {
             self.field_types.remove(name);
             self.accessors.remove(name);
             self.constructors.remove(name);
+            self.fn_return_types.remove(name);
+            let method_prefix = format!("{name}.");
+            self.fn_return_types.retain(|key, _| !key.starts_with(&method_prefix));
         }
         self.local_names.clear();
     }
@@ -101,6 +108,15 @@ impl ClassMetadata {
         if let Some(ctor) = other.constructors.get(from) {
             self.constructors.insert(to.to_string(), ctor.clone());
         }
+        if let Some(ret) = other.fn_return_types.get(from) {
+            self.fn_return_types.insert(to.to_string(), ret.clone());
+        }
+        let method_prefix = format!("{from}.");
+        for (key, ret) in &other.fn_return_types {
+            if let Some(method) = key.strip_prefix(&method_prefix) {
+                self.fn_return_types.insert(format!("{to}.{method}"), ret.clone());
+            }
+        }
         if let Some(sig) = other.functions.get(from) {
             self.functions.insert(to.to_string(), sig.clone());
         }
@@ -115,6 +131,7 @@ impl ClassMetadata {
             && self.field_types.is_empty()
             && self.accessors.is_empty()
             && self.constructors.is_empty()
+            && self.fn_return_types.is_empty()
             && self.functions.is_empty()
             && self.enums.is_empty()
     }
@@ -294,6 +311,9 @@ pub struct SnippetOutput {
 pub struct ExpressionOutput {
     /// Leading `#include` lines the expression needs.
     pub includes: String,
+    /// Namespace-scope helper definitions the expression references
+    /// (`morph::js_cmp` when it compares values that need JS semantics).
+    pub prelude: String,
     /// The C++ expression, usable as an initializer.
     pub body: String,
     /// Inferred C++ type (`JsObject`, `std::vector<…>`, `bool`, …), when known.

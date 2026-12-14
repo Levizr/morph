@@ -56,7 +56,7 @@ def test_regexp_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-regexp"
+    binary = project / ".morph" / "bin" / "release" / "pass-regexp"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],

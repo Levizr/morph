@@ -86,21 +86,30 @@ void process_tasks() {
     // deadlocking on the non-recursive mutex. Looking each id up again keeps
     // JavaScript cancellation semantics: an earlier callback that clears a
     // later due timer prevents it from running.
-    std::vector<int> due;
+    // JavaScript fires due timers in deadline order, then insertion order
+    // (ids are monotonic). Collect before re-arming intervals so a burst
+    // processed in one pump runs earliest-deadline-first; otherwise a
+    // later-scheduled short timeout could be cancelled by an earlier
+    // insertion that was due later.
+    std::vector<std::pair<std::chrono::steady_clock::time_point, int>> due;
     auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(s_timer_mutex);
         for (auto& t : s_timers) {
             if (!t.active) continue;
             if (now >= t.next_fire) {
-                due.push_back(t.id);
+                due.emplace_back(t.next_fire, t.id);
                 if (t.interval_ms > 0) {
                     t.next_fire = now + std::chrono::milliseconds(t.interval_ms);
                 }
             }
         }
     }
-    for (int id : due) {
+    std::sort(due.begin(), due.end(), [](const auto& a, const auto& b) {
+        return a.first != b.first ? a.first < b.first : a.second < b.second;
+    });
+    for (const auto& [fire_at, id] : due) {
+        (void)fire_at;
         std::function<void()> fn;
         {
             std::lock_guard<std::mutex> lock(s_timer_mutex);
@@ -169,14 +178,18 @@ int set_timeout(std::function<void()> fn, int ms) {
 
 int set_interval(std::function<void()> fn, int ms) {
     int id = s_next_timer_id++;
+    // `interval_ms == 0` marks a one-shot entry, so a zero (or negative)
+    // interval must clamp to the smallest real period. Browsers clamp too;
+    // without this, `setInterval(fn, 0)` fired once and stopped.
+    const int period = std::max(ms, 1);
     auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(s_timer_mutex);
         s_timers.push_back(TimerEntry{
             .id = id,
             .fn = std::move(fn),
-            .next_fire = now + std::chrono::milliseconds(ms),
-            .interval_ms = ms,
+            .next_fire = now + std::chrono::milliseconds(period),
+            .interval_ms = period,
             .active = true,
         });
     }

@@ -53,13 +53,16 @@ template <typename Arr, typename F>
 inline JsValue js_array_reduce_right(const Arr& receiver, F&& callback)
 {
     const JsArray source = js_array_view(receiver);
-    if (source.length() == 0)
+    int64_t last = static_cast<int64_t>(source.length()) - 1;
+    while (last >= 0 && source[last].is_hole()) --last;
+    if (last < 0)
     {
         return JsValue(JsUndefined{});
     }
-    JsValue accumulator = source[int64_t(source.length()) - 1];
-    for (int64_t i = static_cast<int64_t>(source.length()) - 2; i >= 0; --i)
+    JsValue accumulator = source[last];
+    for (int64_t i = last - 1; i >= 0; --i)
     {
+        if (source[i].is_hole()) continue;
         accumulator = js_array_reduce_call(callback, accumulator, source[i], i, source);
     }
     return accumulator;
@@ -72,6 +75,7 @@ inline JsValue js_array_reduce_right(const Arr& receiver, F&& callback, Init&& i
     JsValue accumulator = js_array_value(std::forward<Init>(initial));
     for (int64_t i = static_cast<int64_t>(source.length()) - 1; i >= 0; --i)
     {
+        if (source[i].is_hole()) continue;
         accumulator = js_array_reduce_call(callback, accumulator, source[i], i, source);
     }
     return accumulator;

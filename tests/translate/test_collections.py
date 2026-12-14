@@ -6,6 +6,7 @@ covers:
 * ``new Map()`` / ``new Set()`` from array literals, including duplicate
   keys/values and same-value-zero (``NaN``) keys;
 * ``get``/``set``/``has``/``delete``/``clear``/``size``;
+* chainable ``set``/``add`` returning the collection;
 * ``keys``/``values``/``entries`` and direct ``for...of`` iteration;
 * ``forEach`` with zero, one, and two callback parameters;
 * aliases, reassignment, module-scope collections, and component consts.
@@ -55,7 +56,7 @@ def test_collections_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-collections"
+    binary = project / ".morph" / "bin" / "release" / "pass-collections"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -70,13 +71,15 @@ def test_collections_subset(tmp_path: Path) -> None:
 
     lines = run.stdout.splitlines()
     for expected in [
-        "size 2 1 true true",
-        "delete true 1 false false",
+        "size 4 1 true true",
+        "chain 3 4",
+        "delete true 3 false false",
         "clear 0",
         "nan true nan",
         "object-key obj true",
-        "set 2 true false",
-        "set-delete true 1 false",
+        "set 4 true false",
+        "set-chain true true",
+        "set-delete true 3 false",
         "set-clear 0",
         "entries 2 20",
         "pair x 10",

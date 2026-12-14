@@ -140,6 +140,8 @@ setInterval((label, n) => console.log(label, n), 500, "tick", 7)
 
 Trailing arguments require an inline arrow callback with a parameter for each value. Extra arguments beyond the parameter list are evaluated and ignored. Every callback parameter needs a supplied value — a defaulted parameter is not filled in when its argument is omitted. Identifier/function-expression callbacks, rest-parameter callbacks, and callbacks that declare more parameters than supplied arguments are rejected by `morph check` — pass values through a closure instead.
 
+Due timers fire in deadline order, with scheduling order breaking ties. A delay below 1 ms is treated as 1 ms for `setInterval`; non-positive `setTimeout` delays are due immediately. `clearTimeout()` and `clearInterval()` with no argument are no-ops.
+
 ## Coroutines
 
 Async functions compile to C++ coroutines (`morph::Result<T>` for `Promise<T>`, `morph::Task` for `Promise<void>`). Each `await` point suspends the coroutine and resumes it when the result is available, without blocking the UI thread.

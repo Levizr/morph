@@ -64,7 +64,7 @@ def test_imported_module_side_effects_run_once_in_import_order(tmp_path: Path) -
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-module-side-effects"
+    binary = project / ".morph" / "bin" / "release" / "pass-module-side-effects"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],

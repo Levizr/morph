@@ -262,7 +262,22 @@ fn pattern_bound_names(pat: &BindingPattern, out: &mut HashSet<String>) {
             out.insert(id.name.to_string());
         }
         BindingPattern::AssignmentPattern(a) => pattern_bound_names(&a.left, out),
-        _ => {}
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                pattern_bound_names(&property.value, out);
+            }
+            if let Some(rest) = &object.rest {
+                pattern_bound_names(&rest.argument, out);
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for element in array.elements.iter().flatten() {
+                pattern_bound_names(element, out);
+            }
+            if let Some(rest) = &array.rest {
+                pattern_bound_names(&rest.argument, out);
+            }
+        }
     }
 }
 
@@ -425,12 +440,11 @@ impl EscapeAnalyzer {
     /// A method chain needs a JsString base only when some link lacks a
     /// native `morph::str` helper. Known string methods nest natively, and
     /// `.length` lowers to `.size()` on any native receiver.
-    fn chain_needs_js_string(inner_method: &str, outer_method: &str) -> bool {
-        if inner_method == "length" || outer_method == "length" {
-            return false;
-        }
-        !StringMethodHandler::is_string_method(inner_method)
-            || !StringMethodHandler::is_string_method(outer_method)
+    fn chain_needs_js_string(_inner_method: &str, outer_method: &str) -> bool {
+        // Only a final String method needs a JS string carrier. Chaining
+        // arbitrary methods (`map.set(...).set(...)`) must not widen the
+        // receiver to JsString just because both names are unknown.
+        StringMethodHandler::is_string_method(outer_method)
     }
 
     /// Check if an expression contains a chaining pattern:
@@ -446,8 +460,14 @@ impl EscapeAnalyzer {
                             let base_name = base_id.name.to_string();
                             let inner_name = inner_method.property.name.as_str();
                             let outer_name = m.property.name.as_str();
+                            let already_array =
+                                matches!(self.widens.get(&base_name), Some(WidenedType::ToJsArray));
                             if Self::chain_needs_js_string(inner_name, outer_name)
                                 && self.var_infos.contains_key(&base_name)
+                                && !self.collections.contains(&base_name)
+                                && !already_array
+                                && !super::cpp::JS_ARRAY_METHODS.contains(&inner_name)
+                                && !matches!(outer_name, "join" | "concat")
                             {
                                 self.widens.insert(base_name, WidenedType::ToJsString);
                             }
@@ -586,7 +606,16 @@ impl EscapeAnalyzer {
     fn analyze_statement(&mut self, stmt: &Statement) {
         self.statement_index += 1;
         match stmt {
-            Statement::FunctionDeclaration(f) => self.analyze_function(f),
+            Statement::FunctionDeclaration(f) => {
+                // Nested function declarations lower to `[&]` lambdas.
+                // Their reads of enclosing bindings still need shared
+                // ownership when the lambda can outlive the frame; scan
+                // before analyze_function switches the current scope.
+                if self.func_depth > 0 {
+                    self.scan_function_captures(f);
+                }
+                self.analyze_function(f);
+            }
             Statement::VariableDeclaration(d) => self.analyze_variable_declaration(d),
             Statement::ExpressionStatement(e) => self.analyze_expression(&e.expression),
             Statement::ReturnStatement(r) => {
@@ -764,8 +793,20 @@ impl EscapeAnalyzer {
             }
         }
         self.func_depth += 1;
+        // A closure only captures bindings from *outside* its own body.
+        // Collecting the method's parameters and top-level locals here
+        // prevents ordinary locals (array literals in particular) from
+        // being boxed as if a nested closure owned them.
+        let mut locals = HashSet::new();
+        for param in &method.params.items {
+            pattern_bound_names(&param.pattern, &mut locals);
+        }
+        if let Some(body) = &method.body {
+            collect_block_declared(&body.statements, &mut locals);
+        }
         let mut captured = HashSet::new();
         self.find_captured_vars_in_function_body(method, &mut captured);
+        captured.retain(|var| !locals.contains(var));
         for var in &captured {
             self.mark_escape(var, EscapeKind::ClosureCapture);
             self.closure_vars
@@ -1471,8 +1512,6 @@ impl EscapeAnalyzer {
                 if matches!(
                     method,
                     "toString"
-                        | "toFixed"
-                        | "toPrecision"
                         | "toLocaleString"
                         | "toUpperCase"
                         | "toLowerCase"
@@ -1776,7 +1815,7 @@ impl EscapeAnalyzer {
         if let Some(block) = f.body.as_function_body() {
             collect_block_declared(&block.statements, &mut arrow_locals);
         }
-        self.arrow_scope_names.push(arrow_locals);
+        self.arrow_scope_names.push(arrow_locals.clone());
         self.func_depth += 1;
         // Find captured variables
         let mut captured = HashSet::new();
@@ -1790,6 +1829,10 @@ impl EscapeAnalyzer {
             }
         }
 
+        // A closure does not capture bindings it declares itself. Nested
+        // closures are analyzed separately during body analysis, where this
+        // arrow's scope stays visible for their capture scans.
+        captured.retain(|var| !arrow_locals.contains(var));
         for var in &captured {
             self.mark_escape(var, EscapeKind::ClosureCapture);
             self.closure_vars
@@ -1798,22 +1841,54 @@ impl EscapeAnalyzer {
                 .insert(var.clone());
             self.note_self_capture(var);
         }
-        self.arrow_scope_names.pop();
 
         if let Some(body) = f.body.as_expression() {
             self.analyze_expression(body);
         } else if let Some(body) = f.body.as_function_body() {
             self.analyze_function_body(body);
         }
+        self.arrow_scope_names.pop();
         self.func_depth -= 1;
+    }
+
+    /// Mark bindings read by a nested function declaration as captured by
+    /// the enclosing scope. Its own parameters and top-level locals are not
+    /// captures.
+    fn scan_function_captures(&mut self, f: &Function) {
+        let mut locals = HashSet::new();
+        for param in &f.params.items {
+            pattern_bound_names(&param.pattern, &mut locals);
+        }
+        if let Some(body) = &f.body {
+            collect_block_declared(&body.statements, &mut locals);
+        }
+        let mut captured = HashSet::new();
+        self.find_captured_vars_in_function_body(f, &mut captured);
+        captured.retain(|var| !locals.contains(var));
+        for var in &captured {
+            self.mark_escape(var, EscapeKind::ClosureCapture);
+            self.closure_vars
+                .entry(self.current_function.clone().unwrap_or_default())
+                .or_default()
+                .insert(var.clone());
+            self.note_self_capture(var);
+        }
     }
 
     fn analyze_function_expression(&mut self, f: &Function) {
         // Function expressions may outlive the expression that created
         // them, so reads of enclosing bindings are closure captures just
         // like arrow reads.
+        let mut locals = HashSet::new();
+        for param in &f.params.items {
+            pattern_bound_names(&param.pattern, &mut locals);
+        }
+        if let Some(body) = &f.body {
+            collect_block_declared(&body.statements, &mut locals);
+        }
         let mut captured = HashSet::new();
         self.find_captured_vars_in_function_body(f, &mut captured);
+        captured.retain(|var| !locals.contains(var));
         for var in &captured {
             self.mark_escape(var, EscapeKind::ClosureCapture);
             self.closure_vars
@@ -1838,22 +1913,10 @@ impl EscapeAnalyzer {
                     self.find_captured_vars_in_arg(arg, captured);
                 }
             }
-            Expression::ArrowFunctionExpression(f) => {
-                if let Some(body) = f.body.as_expression() {
-                    self.find_captured_vars_in_expr(body, captured);
-                } else if let Some(block) = f.body.as_function_body() {
-                    for stmt in &block.statements {
-                        self.find_captured_vars_in_stmt(stmt, captured);
-                    }
-                }
-            }
-            Expression::FunctionExpression(f) => {
-                if let Some(body) = &f.body {
-                    for stmt in &body.statements {
-                        self.find_captured_vars_in_stmt(stmt, captured);
-                    }
-                }
-            }
+            // Nested closures are analyzed by their own capture scan during
+            // body analysis. Looking inside them here would attribute their
+            // parameters and locals to the enclosing closure.
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {}
             Expression::BinaryExpression(b) => {
                 self.find_captured_vars_in_expr(&b.left, captured);
                 self.find_captured_vars_in_expr(&b.right, captured);
@@ -2247,17 +2310,11 @@ impl EscapeAnalyzer {
             Statement::LabeledStatement(l) => {
                 self.find_captured_vars_in_stmt(&l.body, captured);
             }
-            Statement::FunctionDeclaration(f) => {
-                self.find_captured_vars_in_function_body(f, captured);
-            }
+            // Deferred code gets its own capture scan when analyzed.
+            Statement::FunctionDeclaration(_) => {}
             Statement::ClassDeclaration(c) => {
                 if let Some(heritage) = &c.heritage {
                     self.find_captured_vars_in_expr(&heritage.expression, captured);
-                }
-                for element in &c.body.body {
-                    if let ClassElement::MethodDefinition(method) = element {
-                        self.find_captured_vars_in_function_body(&method.value, captured);
-                    }
                 }
             }
             _ => {}
@@ -2835,7 +2892,7 @@ mod tests {
 
     #[test]
     fn unknown_method_widens_to_js_string() {
-        let result = analyze_source("let amount = 100;\nconsole.log(amount.toFixed(2));");
+        let result = analyze_source("let amount = 100;\nconsole.log(amount.toLocaleString());");
         assert_eq!(result.widens.get("amount"), Some(&WidenedType::ToJsString));
     }
 
@@ -3347,5 +3404,46 @@ mod lifespan_tests {
         let top = result.last_read_spans.get("").unwrap();
         let expected = source.rfind("thing);").unwrap() as u32;
         assert_eq!(top.get("thing"), Some(&expected));
+    }
+}
+
+#[cfg(test)]
+mod tmp_dbg_tests {
+    use super::*;
+    use oxc_allocator::Allocator;
+    use oxc_parser::Parser;
+
+    fn analyze_source(source: &str) -> AnalysisResult {
+        let allocator = Allocator::default();
+        let source_type =
+            SourceType::from_path("file.ts").unwrap_or_default().with_typescript(true);
+        let parsed = Parser::new(&allocator, source, source_type).parse();
+        assert!(parsed.diagnostics.is_empty());
+        EscapeAnalyzer::new().analyze_program(&parsed.program)
+    }
+
+    fn show(label: &str, src: &str) {
+        let result = analyze_source(src);
+        eprintln!("{label}: escapes={:?} captures={:?}", result.escapes, result.closure_captures);
+    }
+
+    #[test]
+    fn tmp_dbg_effect_array() {
+        show(
+            "plain-arrow",
+            "function App() {\n  const f = () => {\n    const items = [3, 1, 2]\n    console.log(items[0])\n  }\n  f()\n}\n",
+        );
+        show(
+            "effect-simple",
+            "function App() {\n  morphEffect(() => {\n    const items = [3, 1, 2]\n    console.log(items[0])\n  }, [])\n}\n",
+        );
+        show(
+            "effect-sort",
+            "function App() {\n  morphEffect(() => {\n    const items = [3, 1, 2]\n    const sorted = [...items].sort((a, b) => a - b)\n    console.log(sorted.join(\",\"), items[0], items.length)\n  }, [])\n}\n",
+        );
+        show(
+            "arrow-sort",
+            "function App() {\n  const f = () => {\n    const items = [3, 1, 2]\n    const sorted = [...items].sort((a, b) => a - b)\n    console.log(sorted.join(\",\"), items[0], items.length)\n  }\n  f()\n}\n",
+        );
     }
 }

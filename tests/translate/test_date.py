@@ -54,7 +54,7 @@ def test_date_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-date"
+    binary = project / ".morph" / "bin" / "release" / "pass-date"
     assert binary.exists(), f"missing build output: {binary}"
     env = {**os.environ, "TZ": "UTC"}
     run = subprocess.run(

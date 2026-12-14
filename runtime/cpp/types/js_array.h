@@ -49,6 +49,9 @@ struct JsArray {
     // ── JS Array methods ──
 
     void push(const JsValue& item);
+    /// Append one JS array hole (elision). Normal `push` converts holes to
+    /// undefined, so only literal lowering should call this.
+    void push_hole();
     JsValue pop();
 
     // Drop every element. See JsObject::clear: the manual edge-breaker

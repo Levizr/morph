@@ -33,6 +33,48 @@ inline JsValue entry_value(const JsValue& entry)
     return entry[1];
 }
 
+inline bool list_contains(const std::vector<JsValue>& items, const JsValue& value)
+{
+    for (const auto& item : items)
+    {
+        if (js_same_value_zero(item, value))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Live iteration queue for `forEach`: start from the current entries,
+/// look values up at visit time, and append entries added by the callback.
+/// This mirrors JS's live iteration without holding iterators across user
+/// code (which would dangle when the callback deletes an entry).
+inline std::vector<JsValue> iteration_queue(const std::vector<JsValue>& entries,
+                                            bool map_keys)
+{
+    std::vector<JsValue> queue;
+    queue.reserve(entries.size());
+    for (const auto& entry : entries)
+    {
+        queue.push_back(map_keys ? entry[0] : entry);
+    }
+    return queue;
+}
+
+inline void append_new_keys(std::vector<JsValue>& queue,
+                            const std::vector<JsValue>& entries,
+                            bool map_keys)
+{
+    for (const auto& entry : entries)
+    {
+        const JsValue& key = map_keys ? entry[0] : entry;
+        if (!list_contains(queue, key))
+        {
+            queue.push_back(key);
+        }
+    }
+}
+
 [[noreturn]] inline void throw_type_error(const char* what)
 {
 #ifdef __cpp_exceptions
@@ -72,17 +114,18 @@ public:
     Map(const Map&) = default;
     Map& operator=(const Map&) = default;
 
-    void set(const JsValue& key, const JsValue& value)
+    Map& set(const JsValue& key, const JsValue& value)
     {
         for (auto& entry : *m_entries)
         {
             if (js_same_value_zero(entry[0], key))
             {
                 entry[1] = value;
-                return;
+                return *this;
             }
         }
         m_entries->push_back(collection_detail::pair_value(key, value));
+        return *this;
     }
 
     JsValue get(const JsValue& key) const
@@ -170,20 +213,34 @@ public:
     template <typename F>
     void forEach(F&& callback) const
     {
-        for (const auto& entry : *m_entries)
+        auto queue = collection_detail::iteration_queue(*m_entries, true);
+        std::vector<JsValue> visited;
+        for (std::size_t i = 0; i < queue.size(); ++i)
         {
-            if constexpr (std::is_invocable_v<F&, JsValue, JsValue>)
+            const JsValue key = queue[i];
+            if (!has(key) || collection_detail::list_contains(visited, key))
             {
-                (void)callback(entry[1], entry[0]);
+                continue;
+            }
+            visited.push_back(key);
+            const JsValue value = get(key);
+            if constexpr (std::is_invocable_v<F&, JsValue, JsValue, Map>)
+            {
+                (void)callback(value, key, *this);
+            }
+            else if constexpr (std::is_invocable_v<F&, JsValue, JsValue>)
+            {
+                (void)callback(value, key);
             }
             else if constexpr (std::is_invocable_v<F&, JsValue>)
             {
-                (void)callback(entry[1]);
+                (void)callback(value);
             }
             else
             {
                 (void)callback();
             }
+            collection_detail::append_new_keys(queue, *m_entries, true);
         }
     }
 
@@ -223,12 +280,13 @@ public:
     Set(const Set&) = default;
     Set& operator=(const Set&) = default;
 
-    void add(const JsValue& value)
+    Set& add(const JsValue& value)
     {
         if (!has(value))
         {
             m_values->push_back(value);
         }
+        return *this;
     }
 
     bool has(const JsValue& value) const
@@ -294,9 +352,21 @@ public:
     template <typename F>
     void forEach(F&& callback) const
     {
-        for (const auto& value : *m_values)
+        auto queue = collection_detail::iteration_queue(*m_values, false);
+        std::vector<JsValue> visited;
+        for (std::size_t i = 0; i < queue.size(); ++i)
         {
-            if constexpr (std::is_invocable_v<F&, JsValue, JsValue>)
+            const JsValue value = queue[i];
+            if (!has(value) || collection_detail::list_contains(visited, value))
+            {
+                continue;
+            }
+            visited.push_back(value);
+            if constexpr (std::is_invocable_v<F&, JsValue, JsValue, Set>)
+            {
+                (void)callback(value, value, *this);
+            }
+            else if constexpr (std::is_invocable_v<F&, JsValue, JsValue>)
             {
                 (void)callback(value, value);
             }
@@ -308,6 +378,7 @@ public:
             {
                 (void)callback();
             }
+            collection_detail::append_new_keys(queue, *m_values, false);
         }
     }
 

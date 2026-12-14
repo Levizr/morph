@@ -21,6 +21,15 @@ function run() {
   const word = "hello"
   console.log("string-at", word.at(0), word.at(-1), word.at(9))
   console.log("code-point", "héllo".codePointAt(1), "abc".codePointAt(0))
+  const astral = "a😀b"
+  console.log(
+    "utf16",
+    astral.length,
+    astral.charAt(1) === "\ud83d",
+    astral.slice(1, 3) === "😀",
+    astral.split("").length,
+    astral.indexOf("b"),
+  )
   console.log("concat", "a".concat("b", 1, true), ["x"].concat(["y"], "z").join(","))
   console.log("from-char-code", String.fromCharCode(72, 105, 33))
   console.log("raw", String.raw`line\n${1 + 1} end`)

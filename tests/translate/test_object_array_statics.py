@@ -10,6 +10,8 @@ covers:
 * ``Array.from`` from arrays, strings (code points), array-likes, ``Map``,
   ``Set``, and ``JsValue`` sources;
 * ``Array.of`` values, nested array values, and module-scope results;
+* own-property key order (indices ascending, then insertion order);
+* array holes: length, reads, hole-aware methods, and ``for...in`` enumeration;
 * dot access on module-scope statics results (type inference at use sites).
 
 Run:  pytest tests/translate/test_object_array_statics.py -q
@@ -57,7 +59,7 @@ def test_object_array_statics_subset(tmp_path: Path) -> None:
     )
     assert build.returncode == 0, build.stdout + build.stderr
 
-    binary = project / ".morph" / "output" / "pass-object-array-statics"
+    binary = project / ".morph" / "bin" / "release" / "pass-object-array-statics"
     assert binary.exists(), f"missing build output: {binary}"
     run = subprocess.run(
         [str(binary), "--morph-self-test"],
@@ -88,6 +90,9 @@ def test_object_array_statics_subset(tmp_path: Path) -> None:
         "from-value 2 y",
         "of 3 1 two true",
         "of-nested 1 2 2",
+        "key-order 1,2,b,a",
+        "holes 3 true 2,,6",
+        "holes-keys 0,2 true 02",
         "module 1 2 3 4 2 y",
     ]:
         assert expected in lines, f"missing {expected!r} in:\n{run.stdout}"

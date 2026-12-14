@@ -51,7 +51,7 @@ template <>
 struct std::formatter<JsString> {
     constexpr auto parse(auto& ctx) { return ctx.begin(); }
     auto format(const JsString& v, auto& ctx) const {
-        return std::format_to(ctx.out(), "{}", v.value);
+        return std::format_to(ctx.out(), "{}", morph::utf16::display(v.value));
     }
 };
 
@@ -93,7 +93,8 @@ struct std::formatter<JsObject> {
         if (has_props) {
             *out++ = ' ';
             bool first = true;
-            for (auto& [key, val] : *v.properties) {
+            for (const auto& key : v.keys()) {
+                const JsValue val = v.get(key);
                 if (!first) { *out++ = ','; *out++ = ' '; }
                 first = false;
                 out = std::format_to(out, "{}", key);
@@ -101,7 +102,9 @@ struct std::formatter<JsObject> {
                 *out++ = ' ';
                 if (val.is_string()) {
                     *out++ = '\'';
-                    out = std::format_to(out, "{}", std::get<JsString>(val.inner).value);
+                    out = std::format_to(
+                        out, "{}",
+                        morph::utf16::display(std::get<JsString>(val.inner).value));
                     *out++ = '\'';
                 } else {
                     out = std::format_to(out, "{}", val);

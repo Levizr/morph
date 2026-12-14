@@ -98,6 +98,7 @@ morphEffect(() => {
 
 - Effects are implemented via `create_effect` in the C++ runtime (`runtime/cpp/reactivity/signal.h`)
 - Each effect tracks its dependencies by reading signal values during execution
+- An explicit dependency list subscribes only the signals it reads; reads in the effect body do not add dependencies. Reads inside a cleanup function never subscribe
 - When a dependency signal changes, the effect is scheduled to re-run on the next frame
 - Cleanup functions are stored and called before the next effect execution or on unmount
 - Effects run after layout + paint, so DOM measurements are accurate

@@ -13,7 +13,7 @@ type the checker can prove (a literal, or state with a type argument or
 literal initializer):
 
 ```
-error : mx-js-method : Method `.toSorted()` is not implemented for arrays
+error : mx-js-method : Method `.toLocaleString()` is not implemented for arrays
   hint: Check the runtime type docs for supported methods, or use a `.cpp` helper
   Learn more: https://morph.levizr.com/docs/errors/mx-js-method
 ```
@@ -22,8 +22,9 @@ Supported today: strings (`toUpperCase`, `toLowerCase`, `charAt`,
 `indexOf`, `substring`, `slice`, `trim`, `replace`, `split`, `includes`,
 `startsWith`, `padStart`, `repeat`, `match`, … — the full translator
 table), arrays (`push`, `pop`, `join`, `slice`, `concat`, `map`, `filter`,
-`forEach`, `reduce`, `find`, `findIndex`, `some`, `every`, `sort`,
-`splice`, `shift`, `unshift`, `fill`, `flat`, `flatMap`, …), objects
+`forEach`, `reduce`, `reduceRight`, `find`, `findIndex`, `findLast`,
+`some`, `every`, `sort`, `toSorted`, `toReversed`, `toSpliced`, `with`,
+`copyWithin`, `splice`, `shift`, `unshift`, `fill`, `flat`, `flatMap`, …), objects
 (`has`, `keys`, `get`), numbers/booleans (`toString`). Everything else on a
 proven receiver errors; unprovable receivers (params, call results, `any`)
 stay quiet.
@@ -44,8 +45,8 @@ import { morphState } from 'morph';
 
 export default function App() {
   const [items, setItems] = morphState([3, 1, 2]);
-  // ❌ `.toSorted()` has no native lowering — mx-js-method
-  return <div>{items.toSorted().join(",")}</div>;
+  // ❌ `.toLocaleString()` has no native lowering — mx-js-method
+  return <div>{items.toLocaleString()}</div>;
 }
 ```
 
