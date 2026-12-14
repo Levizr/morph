@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdio>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -115,6 +116,12 @@ struct DevTools {
 
     // ── Damage overlay (forge damage rects, drawn under the panel) ──
     bool m_showDamage = false;
+
+    // ── Inspect overlays ──
+    // Browser-style debug aids: numeric box-model labels around the
+    // highlighted element and blue flex/grid flow lines inside containers.
+    bool m_showBoxLabels = true;
+    bool m_showLayoutOverlay = true;
 
     // ── Scroll state (Network + Logs tabs) ──
     struct ScrollState {
@@ -513,6 +520,10 @@ struct DevTools {
             JsonValue root = JsonValue::parse(text);
             if (root.has("auto_build_logic"))
                 autoBuildLogic = root["auto_build_logic"].asBool();
+            if (root.has("show_box_labels"))
+                m_showBoxLabels = root["show_box_labels"].asBool();
+            if (root.has("show_layout_overlay"))
+                m_showLayoutOverlay = root["show_layout_overlay"].asBool();
             if (root.has("dock")) {
                 const std::string dock = root["dock"].asString();
                 if (dock == "bottom") m_dock = Dock::Bottom;
@@ -562,6 +573,8 @@ struct DevTools {
         f << "{\n"
           << "  \"version\": 2,\n"
           << "  \"auto_build_logic\": " << (autoBuildLogic ? "true" : "false") << ",\n"
+          << "  \"show_box_labels\": " << (m_showBoxLabels ? "true" : "false") << ",\n"
+          << "  \"show_layout_overlay\": " << (m_showLayoutOverlay ? "true" : "false") << ",\n"
           << "  \"dock\": \"" << dock << "\",\n"
           << "  \"panel_width\": " << m_panelW << ",\n"
           << "  \"panel_height\": " << m_panelH << ",\n"
@@ -829,6 +842,18 @@ struct DevTools {
                 if (!m_highlightRepaints) m_repaintTimers.clear();
                 return true;
             }
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= toggleY + 56.0f &&
+                my <= toggleY + 86.0f && my >= top) {
+                m_showLayoutOverlay = !m_showLayoutOverlay;
+                saveConfig(m_mainWinW, m_mainWinH);
+                return true;
+            }
+            if (mx >= px + 10 && mx <= px + pw - 10 && my >= toggleY + 84.0f &&
+                my <= toggleY + 114.0f && my >= top) {
+                m_showBoxLabels = !m_showBoxLabels;
+                saveConfig(m_mainWinW, m_mainWinH);
+                return true;
+            }
         } else if (m_activeTab == 2) {
             if (netDetailOpen()) {
                 // Back button
@@ -969,10 +994,10 @@ struct DevTools {
 
         if (!open) return;
 
-        if (inspecting && hoveredNode)
-            drawOverlay(r, hoveredNode);
+        if (inspecting && hoveredNode && hoveredNode != selectedNode)
+            drawOverlay(r, hoveredNode, false);
         if (selectedNode)
-            drawOverlay(r, selectedNode);
+            drawOverlay(r, selectedNode, true);
 
         // Undocked panels render in their own window via renderPanel().
         if (m_dock != Dock::Window) drawPanel(r, winW, winH);
@@ -1061,62 +1086,614 @@ private:
                    CSS::FontWeight::Normal);
     }
 
-    void drawOverlay(GLRenderer& r, MorphNode* n) {
-        if (!n) return;
+    // ── Inspect overlay geometry ──
+    // Local-space box metrics from the latest layout pass (auto margins and
+    // resolved percentages included — the values users actually see).
+    struct BoxMetrics
+    {
+        float ml = 0, mr = 0, mt = 0, mb = 0;
+        float pl = 0, pr = 0, pt = 0, pb = 0;
+        float bw = 0;
+        float w = 0, h = 0;
+        float pdx = 0, pdy = 0, pdw = 0, pdh = 0;
+        float cx = 0, cy = 0, cw = 0, ch = 0;
+        float mx = 0, my = 0, mw = 0, mh = 0;
+    };
 
-        float ml = n->m_computedMargin[3], mr = n->m_computedMargin[1];
-        float mt = n->m_computedMargin[0], mb = n->m_computedMargin[2];
-        float pl = n->m_computedPadding[3], pr = n->m_computedPadding[1];
-        float pt = n->m_computedPadding[0], pb = n->m_computedPadding[2];
-        float bw = 0.0f;
+    static BoxMetrics measureBox(MorphNode* n)
+    {
+        BoxMetrics b;
+        b.ml = n->m_computedMargin[3];
+        b.mr = n->m_computedMargin[1];
+        b.mt = n->m_computedMargin[0];
+        b.mb = n->m_computedMargin[2];
+        b.pl = n->m_computedPadding[3];
+        b.pr = n->m_computedPadding[1];
+        b.pt = n->m_computedPadding[0];
+        b.pb = n->m_computedPadding[2];
+        b.w = n->w;
+        b.h = n->h;
 #ifdef MORPH_FEATURE_BORDER
-        bw = n->resolvedBorderWidth();
+        b.bw = n->resolvedBorderWidth();
+#endif
+        b.pdx = b.bw;
+        b.pdy = b.bw;
+        b.pdw = std::max(0.0f, b.w - b.bw * 2.0f);
+        b.pdh = std::max(0.0f, b.h - b.bw * 2.0f);
+        b.cx = b.pdx + b.pl;
+        b.cy = b.pdy + b.pt;
+        b.cw = std::max(0.0f, b.pdw - b.pl - b.pr);
+        b.ch = std::max(0.0f, b.pdh - b.pt - b.pb);
+        b.mx = -b.ml;
+        b.my = -b.mt;
+        b.mw = b.w + b.ml + b.mr;
+        b.mh = b.h + b.mt + b.mb;
+        return b;
+    }
+
+    /// Accumulated local-to-screen matrix, matching flatten.cpp:
+    /// A(node) = A(parent) × S(parent scroll) × T(rel) × T(origin) × M × T(-origin).
+    /// The selection overlay must use this or a rotated element is outlined
+    /// at its untransformed layout box (the old behavior).
+    static void worldMatrix(MorphNode* n, float out[16])
+    {
+        float parentAcc[16];
+        if (n->parent)
+        {
+            worldMatrix(n->parent, parentAcc);
+            float sx = n->parent->effScrollX(n->parent->w);
+            float sy = n->parent->effScrollY(n->parent->h);
+            float scroll[16];
+            morph::mat4Identity(scroll);
+            scroll[12] = -sx;
+            scroll[13] = -sy;
+            float tmp[16];
+            morph::mat4Multiply(tmp, parentAcc, scroll);
+            memcpy(parentAcc, tmp, sizeof(float) * 16);
+        }
+        else
+        {
+            morph::mat4Identity(parentAcc);
+        }
+
+        float rel[16];
+        morph::mat4Identity(rel);
+        rel[12] = n->x - (n->parent ? n->parent->x : 0.0f);
+        rel[13] = n->y - (n->parent ? n->parent->y : 0.0f);
+        float acc[16];
+        morph::mat4Multiply(acc, parentAcc, rel);
+#ifdef MORPH_FEATURE_TRANSFORM
+        if (n->style.transformSet)
+        {
+            float ox = n->style.originX * n->w;
+            float oy = n->style.originY * n->h;
+            float t0[16], t1[16], t2[16];
+            morph::mat4Identity(t0);
+            t0[12] = ox;
+            t0[13] = oy;
+            morph::mat4Identity(t1);
+            t1[12] = -ox;
+            t1[13] = -oy;
+            morph::mat4Multiply(t2, acc, t0);
+            morph::mat4Multiply(t0, t2, n->style.matrix);
+            morph::mat4Multiply(acc, t0, t1);
+        }
+#endif
+        memcpy(out, acc, sizeof(float) * 16);
+    }
+
+    static void mapPoint(const float m[16], float x, float y, float& sx, float& sy)
+    {
+        float sz = 0.0f;
+        if (!morph::mat4TransformPoint(m, x, y, 0.0f, sx, sy, sz))
+        {
+            sx = x;
+            sy = y;
+        }
+    }
+
+    static void boundsOf(const float m[16], float x, float y, float w, float h,
+                         float& minX, float& minY, float& maxX, float& maxY)
+    {
+        minX = minY = 1.0e30f;
+        maxX = maxY = -1.0e30f;
+        const float pts[4][2] = {{x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}};
+        for (const auto& p : pts)
+        {
+            float px, py;
+            mapPoint(m, p[0], p[1], px, py);
+            minX = std::min(minX, px);
+            minY = std::min(minY, py);
+            maxX = std::max(maxX, px);
+            maxY = std::max(maxY, py);
+        }
+    }
+
+    static void fmtPx(char* out, size_t n, float v)
+    {
+        float rounded = std::round(v);
+        if (std::fabs(v - rounded) < 0.05f)
+            snprintf(out, n, "%.0f", rounded);
+        else
+            snprintf(out, n, "%.1f", v);
+    }
+
+    static void drawOutline(GLRenderer& r, float x, float y, float w, float h, float t,
+                            float color[4])
+    {
+        if (w <= 0.0f || h <= 0.0f) return;
+        float th = std::max(0.5f, t);
+        r.drawRect(x, y, w, th, color);
+        r.drawRect(x, y + h - th, w, th, color);
+        r.drawRect(x, y, th, h, color);
+        r.drawRect(x + w - th, y, th, h, color);
+    }
+
+    static void drawDashedH(GLRenderer& r, float x, float y, float len, float t, float dash,
+                            float gap, float color[4])
+    {
+        for (float p = 0.0f; p < len; p += dash + gap)
+            r.drawRect(x + p, y, std::min(dash, len - p), t, color);
+    }
+
+    static void drawDashedV(GLRenderer& r, float x, float y, float len, float t, float dash,
+                            float gap, float color[4])
+    {
+        for (float p = 0.0f; p < len; p += dash + gap)
+            r.drawRect(x, y + p, t, std::min(dash, len - p), color);
+    }
+
+    static void drawDashedOutline(GLRenderer& r, float x, float y, float w, float h, float t,
+                                  float dash, float gap, float color[4])
+    {
+        if (w <= 0.0f || h <= 0.0f) return;
+        float th = std::max(0.5f, t);
+        drawDashedH(r, x, y, w, th, dash, gap, color);
+        drawDashedH(r, x, y + h - th, w, th, dash, gap, color);
+        drawDashedV(r, x, y, h, th, dash, gap, color);
+        drawDashedV(r, x + w - th, y, h, th, dash, gap, color);
+    }
+
+    /// Keep overlay chrome inside the app viewport and clear of a docked
+    /// panel, so labels never disappear under the DevTools chrome.
+    void overlayLimits(float& maxX, float& maxY) const
+    {
+        maxX = m_mainWinW - 6.0f;
+        maxY = m_mainWinH - 6.0f;
+        if (open && dock() == Dock::Right && m_panelWActual > 0.0f)
+            maxX = std::min(maxX, m_panelX - 6.0f);
+        if (open && dock() == Dock::Bottom && m_panelHActual > 0.0f)
+            maxY = std::min(maxY, m_panelY - 6.0f);
+    }
+
+    void clampOverlayRect(float w, float h, float& x, float& y) const
+    {
+        float limX, limY;
+        overlayLimits(limX, limY);
+        float hiX = std::max(4.0f, limX - w);
+        float hiY = std::max(4.0f, limY - h);
+        x = std::min(std::max(x, 4.0f), hiX);
+        y = std::min(std::max(y, 4.0f), hiY);
+    }
+
+    static void drawOverlayValue(GLRenderer& r, const float m[16], float lx, float ly,
+                                 const char* text)
+    {
+        float sx, sy;
+        mapPoint(m, lx, ly, sx, sy);
+        float tw = r.measureTextWidth(text, 9.0f, CSS::FontWeight::Bold);
+        float x = sx - tw * 0.5f;
+        float y = sy - 5.5f;
+        float shadow[4] = {0.0f, 0.0f, 0.0f, 0.55f};
+        drawTextAt(r, text, x + 1.0f, y + 1.0f, shadow, 9.0f, CSS::FontWeight::Bold);
+        float fg[4] = {1.0f, 1.0f, 1.0f, 0.96f};
+        drawTextAt(r, text, x, y, fg, 9.0f, CSS::FontWeight::Bold);
+    }
+
+    void drawContentSize(GLRenderer& r, const BoxMetrics& b, const float m[16])
+    {
+        char ws[16], hs[16], text[48];
+        fmtPx(ws, sizeof(ws), b.cw);
+        fmtPx(hs, sizeof(hs), b.ch);
+        snprintf(text, sizeof(text), "%s \xC3\x97 %s", ws, hs);
+        float sx, sy;
+        mapPoint(m, b.cx + b.cw * 0.5f, b.cy + b.ch * 0.5f, sx, sy);
+        float tw = r.measureTextWidth(text, 9.5f, CSS::FontWeight::Bold);
+        float pw = tw + 14.0f, ph = 20.0f;
+        float x = sx - pw * 0.5f, y = sy - ph * 0.5f;
+        clampOverlayRect(pw, ph, x, y);
+        float bg[4] = {0.055f, 0.061f, 0.082f, 0.80f};
+        float border[4] = {0.30f, 0.60f, 1.0f, 0.60f};
+        float fg[4] = {0.92f, 0.95f, 1.0f, 1.0f};
+        r.drawBorderedRoundedRect(x, y, pw, ph, inspRadii(5.0f), bg, 1.0f, border);
+        drawTextAt(r, text, x + 7.0f, y + 4.0f, fg, 9.5f, CSS::FontWeight::Bold);
+    }
+
+    void drawBandLabels(GLRenderer& r, const BoxMetrics& b, const float m[16])
+    {
+        char buf[24];
+        bool wide = b.w >= 22.0f;
+        bool tall = b.h >= 22.0f;
+        auto label = [&](float lx, float ly, float value) {
+            fmtPx(buf, sizeof(buf), value);
+            drawOverlayValue(r, m, lx, ly, buf);
+        };
+        if (wide && b.mt >= 9.0f) label(b.w * 0.5f, -b.mt * 0.5f, b.mt);
+        if (wide && b.mb >= 9.0f) label(b.w * 0.5f, b.h + b.mb * 0.5f, b.mb);
+        if (tall && b.ml >= 12.0f) label(-b.ml * 0.5f, b.h * 0.5f, b.ml);
+        if (tall && b.mr >= 12.0f) label(b.w + b.mr * 0.5f, b.h * 0.5f, b.mr);
+        if (wide && b.bw >= 9.0f) label(b.w * 0.5f, b.bw * 0.5f, b.bw);
+        if (wide && b.pt >= 9.0f) label(b.w * 0.5f, b.bw + b.pt * 0.5f, b.pt);
+        if (wide && b.pb >= 9.0f) label(b.w * 0.5f, b.h - b.bw - b.pb * 0.5f, b.pb);
+        if (tall && b.pl >= 12.0f) label(b.bw + b.pl * 0.5f, b.h * 0.5f, b.pl);
+        if (tall && b.pr >= 12.0f) label(b.w - b.bw - b.pr * 0.5f, b.h * 0.5f, b.pr);
+        if (b.cw >= 54.0f && b.ch >= 22.0f) drawContentSize(r, b, m);
+    }
+
+    struct FlowItem
+    {
+        float x = 0, y = 0, w = 0, h = 0;
+    };
+
+    static void collectFlowItems(MorphNode* parent, float originX, float originY,
+                                 std::vector<FlowItem>& out)
+    {
+        for (auto* c : parent->children)
+        {
+            if (c->style.display == CSS::Display::None) continue;
+            if (c->isLayoutTransparent())
+            {
+                collectFlowItems(c, originX, originY, out);
+                continue;
+            }
+            out.push_back({c->x - originX, c->y - originY, c->w, c->h});
+        }
+    }
+
+    /// Blue browser-style layout flow overlay: content box, item boxes,
+    /// flex main/cross axes with spacing bands, or inferred grid tracks.
+    /// Returns the chip label (empty for plain block/inline containers).
+    std::string drawLayoutFlow(GLRenderer& r, MorphNode* n, float ox, float oy,
+                               const BoxMetrics& b)
+    {
+        std::vector<FlowItem> items;
+        collectFlowItems(n, n->x, n->y, items);
+
+        float blue[4] = {0.32f, 0.66f, 1.0f, 0.95f};
+        float blueSoft[4] = {0.32f, 0.66f, 1.0f, 0.55f};
+        float tint[4] = {0.32f, 0.66f, 1.0f, 0.055f};
+        float childFill[4] = {0.32f, 0.66f, 1.0f, 0.07f};
+        float gapCol[4] = {0.62f, 0.40f, 1.0f, 0.22f};
+        float gapEdge[4] = {0.62f, 0.40f, 1.0f, 0.60f};
+        float cbx = ox + b.cx, cby = oy + b.cy;
+
+        bool flex = false;
+        bool grid = false;
+#ifdef MORPH_FEATURE_FLEX
+        flex = n->style.display == CSS::Display::Flex;
+#endif
+#ifdef MORPH_FEATURE_GRID
+        grid = n->style.display == CSS::Display::Grid;
 #endif
 
-        float sx = screenX(n), sy = screenY(n);
+        std::string label;
+        char buf[220];
 
-        float bx = sx, by = sy, bwdt = n->w, bhgt = n->h;
+#ifdef MORPH_FEATURE_GRID
+        if (grid)
+        {
+            // Track lines inferred from item edges: every aligned edge is a
+            // boundary, so minmax()/fr templates are visible even though the
+            // resolved track list is not persisted on the node.
+            std::vector<float> xs, ys;
+            for (auto& it : items)
+            {
+                xs.push_back(std::max(0.0f, std::min(b.cw, it.x)));
+                xs.push_back(std::max(0.0f, std::min(b.cw, it.x + it.w)));
+                ys.push_back(std::max(0.0f, std::min(b.ch, it.y)));
+                ys.push_back(std::max(0.0f, std::min(b.ch, it.y + it.h)));
+            }
+            xs.push_back(0.0f);
+            xs.push_back(b.cw);
+            ys.push_back(0.0f);
+            ys.push_back(b.ch);
+            auto uniqueSorted = [](std::vector<float>& v) {
+                std::sort(v.begin(), v.end());
+                v.erase(std::unique(v.begin(), v.end(),
+                                    [](float a, float c) { return std::fabs(a - c) < 1.0f; }),
+                        v.end());
+            };
+            uniqueSorted(xs);
+            uniqueSorted(ys);
+            for (size_t i = 0; i + 1 < xs.size(); i++)
+                if (i % 2 == 0)
+                    r.drawRect(cbx + xs[i], cby, xs[i + 1] - xs[i], b.ch, tint);
+            for (size_t i = 0; i + 1 < ys.size(); i++)
+                if (i % 2 == 0)
+                    r.drawRect(cbx, cby + ys[i], b.cw, ys[i + 1] - ys[i], tint);
+            for (float x : xs)
+                drawDashedV(r, cbx + x, cby, b.ch, 1.0f, 4.0f, 4.0f, blueSoft);
+            for (float y : ys)
+                drawDashedH(r, cbx, cby + y, b.cw, 1.0f, 4.0f, 4.0f, blueSoft);
 
-        float pdx = bx + bw, pdy = by + bw;
-        float pdw = bwdt - bw * 2.0f, pdh = bhgt - bw * 2.0f;
-        if (pdw < 0.0f) pdw = 0.0f;
-        if (pdh < 0.0f) pdh = 0.0f;
+            UnitEnv colEnv = n->unitEnv(b.cw, &r);
+            UnitEnv rowEnv = n->unitEnv(b.ch, &r);
+            const CssLength& cg = n->style.columnGapSet ? n->style.columnGap : n->style.gap;
+            const CssLength& rg = n->style.rowGapSet ? n->style.rowGap : n->style.gap;
+            char cgs[16], rgs[16];
+            fmtPx(cgs, sizeof(cgs), resolveUnits(cg, colEnv));
+            fmtPx(rgs, sizeof(rgs), resolveUnits(rg, rowEnv));
+            snprintf(buf, sizeof(buf), "grid \xC2\xB7 %d \xC3\x97 %d \xC2\xB7 gap %s / %s",
+                     (int)xs.size() - 1, (int)ys.size() - 1, cgs, rgs);
+            label = buf;
+        }
+#endif
 
-        float cx = pdx + pl, cy = pdy + pt;
-        float cw = pdw - pl - pr, ch = pdh - pt - pb;
-        if (cw < 0.0f) cw = 0.0f;
-        if (ch < 0.0f) ch = 0.0f;
+#ifdef MORPH_FEATURE_FLEX
+        if (flex)
+        {
+            CSS::FlexDirection dir = n->style.flexDirection;
+            bool row = dir == CSS::FlexDirection::Row || dir == CSS::FlexDirection::RowReverse;
+            bool reverse =
+                dir == CSS::FlexDirection::RowReverse || dir == CSS::FlexDirection::ColumnReverse;
+            bool wrap = n->style.flexWrap != CSS::FlexWrap::Nowrap;
+            float mcx = cbx + b.cw * 0.5f;
+            float mcy = cby + b.ch * 0.5f;
 
-        float mdx = bx - ml, mdy = by - mt;
-        float mdw = bwdt + ml + mr, mdh = bhgt + mt + mb;
+            if (row)
+            {
+                drawDashedH(r, cbx, mcy, b.cw, 1.5f, 7.0f, 4.0f, blue);
+                drawDashedV(r, mcx, cby, b.ch, 1.0f, 4.0f, 5.0f, blueSoft);
+                r.drawRect(cbx + 1.0f, mcy - 4.0f, 1.0f, 8.0f, blue);
+                r.drawRect(cbx + b.cw - 2.0f, mcy - 4.0f, 1.0f, 8.0f, blue);
+            }
+            else
+            {
+                drawDashedV(r, mcx, cby, b.ch, 1.5f, 7.0f, 4.0f, blue);
+                drawDashedH(r, cbx, mcy, b.cw, 1.0f, 4.0f, 5.0f, blueSoft);
+                r.drawRect(mcx - 4.0f, cby + 1.0f, 8.0f, 1.0f, blue);
+                r.drawRect(mcx - 4.0f, cby + b.ch - 2.0f, 8.0f, 1.0f, blue);
+            }
 
-        float colMargin[4]  = {1.0f, 0.6f, 0.0f, 0.22f};
-        float colBorder[4]  = {1.0f, 0.85f, 0.0f, 0.25f};
-        float colPadding[4] = {0.0f, 0.8f, 0.2f, 0.20f};
+            // Actual spacing between adjacent items: explicit gap plus
+            // distributed free space, which is what the user sees on screen.
+            std::sort(items.begin(), items.end(), [row](const FlowItem& a, const FlowItem& c) {
+                return row ? a.x < c.x : a.y < c.y;
+            });
+            for (size_t i = 1; i < items.size(); i++)
+            {
+                const FlowItem& a = items[i - 1];
+                const FlowItem& c = items[i];
+                float aEnd = row ? a.x + a.w : a.y + a.h;
+                float cStart = row ? c.x : c.y;
+                float gap = cStart - aEnd;
+                if (gap <= 0.5f) continue;
+                float a0 = row ? a.y : a.x;
+                float a1 = a0 + (row ? a.h : a.w);
+                float c0 = row ? c.y : c.x;
+                float c1 = c0 + (row ? c.h : c.w);
+                float lo = std::max(a0, c0);
+                float hi = std::min(a1, c1);
+                if (hi <= lo) continue;
+                if (row)
+                {
+                    r.drawRect(ox + aEnd, oy + lo, gap, hi - lo, gapCol);
+                    r.drawRect(ox + aEnd, oy + lo, 1.0f, hi - lo, gapEdge);
+                    r.drawRect(ox + cStart - 1.0f, oy + lo, 1.0f, hi - lo, gapEdge);
+                }
+                else
+                {
+                    r.drawRect(ox + lo, oy + aEnd, hi - lo, gap, gapCol);
+                    r.drawRect(ox + lo, oy + aEnd, hi - lo, 1.0f, gapEdge);
+                    r.drawRect(ox + lo, oy + cStart - 1.0f, hi - lo, 1.0f, gapEdge);
+                }
+            }
+
+            UnitEnv env = n->unitEnv(row ? b.cw : b.ch, &r);
+            char gs[16];
+            fmtPx(gs, sizeof(gs), resolveUnits(n->style.gap, env));
+            snprintf(buf, sizeof(buf), "flex %s%s \xC2\xB7 gap %s \xC2\xB7 %s / %s",
+                     row ? (reverse ? "row-reverse" : "row")
+                         : (reverse ? "column-reverse" : "column"),
+                     wrap ? " wrap" : "", gs, CSS::toString(n->style.justifyContent),
+                     CSS::toString(n->style.alignItems));
+            label = buf;
+        }
+#endif
+
+        // Item border boxes are useful for every container type, not only
+        // flex/grid, so plain block and inline flow get them too.
+        for (auto& it : items)
+        {
+            r.drawRect(ox + it.x, oy + it.y, it.w, it.h, childFill);
+            drawOutline(r, ox + it.x, oy + it.y, it.w, it.h, 1.0f, blueSoft);
+        }
+        drawDashedOutline(r, cbx, cby, b.cw, b.ch, 1.0f, 5.0f, 4.0f, blue);
+        return label;
+    }
+
+    void drawFlowChip(GLRenderer& r, const BoxMetrics& b, const float m[16],
+                      const std::string& text)
+    {
+        if (text.empty()) return;
+        float sx, sy;
+        mapPoint(m, b.cx, b.cy, sx, sy);
+        float tw = r.measureTextWidth(text, 9.5f, CSS::FontWeight::Normal);
+        float w = tw + 14.0f, h = 20.0f;
+        float x = sx + 2.0f;
+        float y = sy - h - 6.0f;
+        clampOverlayRect(w, h, x, y);
+        float bg[4] = {0.055f, 0.061f, 0.082f, 0.92f};
+        float border[4] = {0.32f, 0.66f, 1.0f, 0.65f};
+        float fg[4] = {0.84f, 0.90f, 1.0f, 1.0f};
+        r.drawBorderedRoundedRect(x, y, w, h, inspRadii(5.0f), bg, 1.0f, border);
+        drawTextAt(r, text, x + 7.0f, y + 4.5f, fg, 9.5f, CSS::FontWeight::Normal);
+    }
+
+    static void drawMetricRow(GLRenderer& r, float x, float y, const float color[4],
+                              const char* label, const char* values)
+    {
+        float dot[4] = {color[0], color[1], color[2], 1.0f};
+        r.drawRoundedRect(x + 12.0f, y + 4.0f, 6.0f, 6.0f, inspRadii(3.0f), dot);
+        float lbl[4] = {0.55f, 0.57f, 0.66f, 1.0f};
+        drawTextAt(r, label, x + 24.0f, y, lbl, 8.5f, CSS::FontWeight::Bold);
+        float val[4] = {0.86f, 0.88f, 0.94f, 1.0f};
+        drawTextAt(r, values, x + 84.0f, y, val, 8.5f, CSS::FontWeight::Normal);
+    }
+
+    /// Compact box-model card next to the highlight. Band labels cover the
+    /// common case; this guarantees every value stays readable when bands
+    /// are too thin (1px borders, zero margins, tiny elements).
+    void drawBoxCard(GLRenderer& r, MorphNode* n, const BoxMetrics& b, const float m[16])
+    {
+        char mt[16], mr[16], mb[16], ml[16];
+        char pt[16], pr[16], pb[16], pl[16];
+        char bws[16], cws[16], chs[16];
+        fmtPx(mt, sizeof(mt), b.mt);
+        fmtPx(mr, sizeof(mr), b.mr);
+        fmtPx(mb, sizeof(mb), b.mb);
+        fmtPx(ml, sizeof(ml), b.ml);
+        fmtPx(pt, sizeof(pt), b.pt);
+        fmtPx(pr, sizeof(pr), b.pr);
+        fmtPx(pb, sizeof(pb), b.pb);
+        fmtPx(pl, sizeof(pl), b.pl);
+        fmtPx(bws, sizeof(bws), b.bw);
+        fmtPx(cws, sizeof(cws), b.cw);
+        fmtPx(chs, sizeof(chs), b.ch);
+
+        char margins[96], borders[96], paddings[96], content[64];
+        snprintf(margins, sizeof(margins), "T:%s  R:%s  B:%s  L:%s", mt, mr, mb, ml);
+        snprintf(borders, sizeof(borders), "T:%s  R:%s  B:%s  L:%s", bws, bws, bws, bws);
+        snprintf(paddings, sizeof(paddings), "T:%s  R:%s  B:%s  L:%s", pt, pr, pb, pl);
+        snprintf(content, sizeof(content), "W:%s  H:%s", cws, chs);
+
+        char rot[32];
+        bool showRot = false;
+#ifdef MORPH_FEATURE_TRANSFORM
+        if (n->style.transformSet)
+        {
+            float angle = std::atan2(m[1], m[0]) * 57.2957795f;
+            while (angle > 180.0f) angle -= 360.0f;
+            while (angle < -180.0f) angle += 360.0f;
+            char a[16];
+            fmtPx(a, sizeof(a), angle);
+            snprintf(rot, sizeof(rot), "%s\xC2\xB0", a);
+            showRot = true;
+        }
+#endif
+
+        float rowH = 15.0f;
+        float rows = showRot ? 5.0f : 4.0f;
+        float cardW = 196.0f;
+        float cardH = 24.0f + rows * rowH + 8.0f;
+
+        float minX, minY, maxX, maxY;
+        boundsOf(m, b.mx, b.my, b.mw, b.mh, minX, minY, maxX, maxY);
+        float x = maxX + 10.0f;
+        float y = minY;
+        float limX, limY;
+        overlayLimits(limX, limY);
+        if (x + cardW > limX && minX - cardW - 10.0f >= 4.0f)
+            x = minX - cardW - 10.0f;
+        if (x + cardW > limX)
+        {
+            x = minX;
+            y = maxY + 10.0f;
+        }
+        if (y + cardH > limY)
+            y = minY - cardH - 10.0f;
+        clampOverlayRect(cardW, cardH, x, y);
+
+        drawCard(r, x, y, cardW, cardH);
+        drawSectionLabel(r, x + 10.0f, y + 6.0f, "BOX MODEL");
+        float ry = y + 24.0f;
+        float colMargin[4] = {1.0f, 0.60f, 0.10f, 1.0f};
+        float colBorder[4] = {1.0f, 0.85f, 0.15f, 1.0f};
+        float colPadding[4] = {0.12f, 0.80f, 0.30f, 1.0f};
+        float colContent[4] = {0.30f, 0.60f, 1.0f, 1.0f};
+        drawMetricRow(r, x, ry, colMargin, "MARGIN", margins);
+        ry += rowH;
+        drawMetricRow(r, x, ry, colBorder, "BORDER", borders);
+        ry += rowH;
+        drawMetricRow(r, x, ry, colPadding, "PADDING", paddings);
+        ry += rowH;
+        drawMetricRow(r, x, ry, colContent, "CONTENT", content);
+        ry += rowH;
+        if (showRot)
+            drawMetricRow(r, x, ry, colContent, "ROTATE", rot);
+    }
+
+    void drawOverlay(GLRenderer& r, MorphNode* n, bool locked)
+    {
+        if (!n) return;
+        BoxMetrics b = measureBox(n);
+
+        float m[16];
+        worldMatrix(n, m);
+
+        // Push the node's real world transform so every ring, layout line,
+        // and selection edge rotates/scales exactly like the element. The
+        // old overlay used the untransformed layout box, which put the
+        // highlight in the wrong place for rotated elements.
+        bool pushed = false;
+#ifdef MORPH_FEATURE_TRANSFORM
+        r.pushTransform(m, 0.0f, 0.0f);
+        pushed = true;
+#endif
+        float ox = 0.0f, oy = 0.0f;
+#ifndef MORPH_FEATURE_TRANSFORM
+        ox = screenX(n);
+        oy = screenY(n);
+#endif
+
+        float colMargin[4] = {1.0f, 0.60f, 0.10f, 0.22f};
+        float colBorder[4] = {1.0f, 0.85f, 0.15f, 0.25f};
+        float colPadding[4] = {0.0f, 0.80f, 0.20f, 0.20f};
         float colContent[4] = {0.2f, 0.4f, 1.0f, 0.18f};
 
-        auto drawRing = [&](float ox, float oy, float ow, float oh,
-                            float top, float right, float bottom, float left,
-                            float col[4]) {
-            if (ow < 0.01f || oh < 0.01f) return;
-            if (top > 0.0f)    r.drawRect(ox, oy, ow, top, col);
-            if (bottom > 0.0f) r.drawRect(ox, oy + oh - bottom, ow, bottom, col);
-            float innerH = oh - top - bottom;
+        auto drawRing = [&](float rx, float ry, float rw, float rh, float top, float right,
+                            float bottom, float left, float col[4]) {
+            if (rw < 0.01f || rh < 0.01f) return;
+            if (top > 0.0f) r.drawRect(rx, ry, rw, top, col);
+            if (bottom > 0.0f) r.drawRect(rx, ry + rh - bottom, rw, bottom, col);
+            float innerH = rh - top - bottom;
             if (innerH > 0.0f && left > 0.0f)
-                r.drawRect(ox, oy + top, left, innerH, col);
+                r.drawRect(rx, ry + top, left, innerH, col);
             if (innerH > 0.0f && right > 0.0f)
-                r.drawRect(ox + ow - right, oy + top, right, innerH, col);
+                r.drawRect(rx + rw - right, ry + top, right, innerH, col);
         };
 
-        // Margin ring (outside border)
-        drawRing(mdx, mdy, mdw, mdh, mt, mr, mb, ml, colMargin);
-        // Border ring (between border edge and padding edge)
-        drawRing(bx, by, bwdt, bhgt, bw, bw, bw, bw, colBorder);
-        // Padding ring (between padding edge and content edge)
-        drawRing(pdx, pdy, pdw, pdh, pt, pr, pb, pl, colPadding);
-        // Content (innermost fill)
-        if (cw > 0.01f && ch > 0.01f)
-            r.drawRect(cx, cy, cw, ch, colContent);
+        // Non-overlapping box-model rings, drawn in node-local space.
+        drawRing(ox + b.mx, oy + b.my, b.mw, b.mh, b.mt, b.mr, b.mb, b.ml, colMargin);
+        drawRing(ox, oy, b.w, b.h, b.bw, b.bw, b.bw, b.bw, colBorder);
+        drawRing(ox + b.pdx, oy + b.pdy, b.pdw, b.pdh, b.pt, b.pr, b.pb, b.pl, colPadding);
+        if (b.cw > 0.01f && b.ch > 0.01f)
+            r.drawRect(ox + b.cx, oy + b.cy, b.cw, b.ch, colContent);
+
+        // Browser-style selection wash on the border box.
+        float wash[4] = {0.27f, 0.56f, 1.0f, locked ? 0.10f : 0.055f};
+        r.drawRect(ox, oy, b.w, b.h, wash);
+
+        std::string flow;
+        if (m_showLayoutOverlay)
+            flow = drawLayoutFlow(r, n, ox, oy, b);
+
+        float edge[4] = {0.32f, 0.64f, 1.0f, locked ? 0.98f : 0.80f};
+        drawOutline(r, ox, oy, b.w, b.h, locked ? 1.5f : 1.0f, edge);
+
+        if (pushed) r.popTransform();
+
+        if (m_showBoxLabels)
+        {
+            drawBandLabels(r, b, m);
+            // Hovering shows the full card while nothing is locked; once an
+            // element is selected only it gets the card, so two highlights
+            // never fight over the same corner.
+            if (locked || !selectedNode)
+                drawBoxCard(r, n, b, m);
+        }
+        if (!flow.empty())
+            drawFlowChip(r, b, m, flow);
     }
 
     // drawText treats y as "top of text area" — baseline = y + fontSize.
@@ -1924,13 +2501,18 @@ private:
         // ── Inspector toggles (scroll with the content; previously pinned
         // to the window bottom and overlapping the cards above) ──
         const float ty = y;
-        drawCard(r, cardX, ty, cardW, 62);
+        drawCard(r, cardX, ty, cardW, 118);
         float lbl[4] = {0.80f, 0.82f, 0.89f, 1.0f};
         drawTextAt(r, "Show damage", px + 22, ty + 8.0f, lbl, 11.0f, CSS::FontWeight::Normal);
         drawSwitch(r, px + pw - 58.0f, ty + 6.0f, m_showDamage);
         drawTextAt(r, "Highlight repaints", px + 22, ty + 36.0f, lbl, 11.0f, CSS::FontWeight::Normal);
         drawSwitch(r, px + pw - 58.0f, ty + 34.0f, m_highlightRepaints);
-        return ty + 62.0f + 8.0f - y0;
+        drawTextAt(r, "Layout overlay", px + 22, ty + 64.0f, lbl, 11.0f, CSS::FontWeight::Normal);
+        drawSwitch(r, px + pw - 58.0f, ty + 62.0f, m_showLayoutOverlay);
+        drawTextAt(r, "Box model labels", px + 22, ty + 92.0f, lbl, 11.0f,
+                   CSS::FontWeight::Normal);
+        drawSwitch(r, px + pw - 58.0f, ty + 90.0f, m_showBoxLabels);
+        return ty + 118.0f + 8.0f - y0;
     }
 
     void drawRendererCard(GLRenderer& r, float px, float y0, float pw) {
