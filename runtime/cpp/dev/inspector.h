@@ -1137,6 +1137,12 @@ private:
     /// at its untransformed layout box (the old behavior).
     static void worldMatrix(MorphNode* n, float out[16])
     {
+#ifdef MORPH_FEATURE_TRANSFORM
+        // Layout resolves % transforms, but a flex/grid parent can stretch
+        // the item after its own pass. Same safety net flatten.cpp uses, so
+        // the overlay never reads a matrix resolved for the old box size.
+        morph::resolveCssTransform(n->style, n->w, n->h);
+#endif
         float parentAcc[16];
         if (n->parent)
         {
@@ -1218,6 +1224,25 @@ private:
             snprintf(out, n, "%.1f", v);
     }
 
+    /// CSS shorthand for four side values, exactly how browsers surface
+    /// margin/padding in computed styles: one, two, three, or four numbers.
+    static void fmtSides(char* out, size_t n, float top, float right, float bottom, float left)
+    {
+        char t[16], r[16], b[16], l[16];
+        fmtPx(t, sizeof(t), top);
+        fmtPx(r, sizeof(r), right);
+        fmtPx(b, sizeof(b), bottom);
+        fmtPx(l, sizeof(l), left);
+        if (!strcmp(t, r) && !strcmp(t, b) && !strcmp(t, l))
+            snprintf(out, n, "%s", t);
+        else if (!strcmp(t, b) && !strcmp(r, l))
+            snprintf(out, n, "%s %s", t, r);
+        else if (!strcmp(r, l))
+            snprintf(out, n, "%s %s %s", t, r, b);
+        else
+            snprintf(out, n, "%s %s %s %s", t, r, b, l);
+    }
+
     static void drawOutline(GLRenderer& r, float x, float y, float w, float h, float t,
                             float color[4])
     {
@@ -1252,6 +1277,41 @@ private:
         drawDashedH(r, x, y + h - th, w, th, dash, gap, color);
         drawDashedV(r, x, y, h, th, dash, gap, color);
         drawDashedV(r, x + w - th, y, h, th, dash, gap, color);
+    }
+
+    /// Dark halo under the accent line. A single blue edge disappears on
+    /// blue/dark app surfaces; the near-black under-stroke keeps the same
+    /// browser-style blue readable on light and dark backgrounds alike.
+    static void drawHaloOutline(GLRenderer& r, float x, float y, float w, float h, float t,
+                                float color[4])
+    {
+        float halo[4] = {0.0f, 0.0f, 0.0f, 0.55f};
+        drawOutline(r, x - 1.0f, y - 1.0f, w + 2.0f, h + 2.0f, t + 2.0f, halo);
+        drawOutline(r, x, y, w, h, t, color);
+    }
+
+    static void drawHaloDashedOutline(GLRenderer& r, float x, float y, float w, float h, float t,
+                                      float dash, float gap, float color[4])
+    {
+        float halo[4] = {0.0f, 0.0f, 0.0f, 0.50f};
+        drawDashedOutline(r, x - 1.0f, y - 1.0f, w + 2.0f, h + 2.0f, t + 2.0f, dash, gap, halo);
+        drawDashedOutline(r, x, y, w, h, t, dash, gap, color);
+    }
+
+    static void drawHaloDashedH(GLRenderer& r, float x, float y, float len, float t, float dash,
+                                float gap, float color[4])
+    {
+        float halo[4] = {0.0f, 0.0f, 0.0f, 0.50f};
+        drawDashedH(r, x, y - 1.0f, len, t + 2.0f, dash, gap, halo);
+        drawDashedH(r, x, y, len, t, dash, gap, color);
+    }
+
+    static void drawHaloDashedV(GLRenderer& r, float x, float y, float len, float t, float dash,
+                                float gap, float color[4])
+    {
+        float halo[4] = {0.0f, 0.0f, 0.0f, 0.50f};
+        drawDashedV(r, x - 1.0f, y, len, t + 2.0f, dash, gap, halo);
+        drawDashedV(r, x, y, len, t, dash, gap, color);
     }
 
     /// Keep overlay chrome inside the app viewport and clear of a docked
@@ -1359,12 +1419,12 @@ private:
         std::vector<FlowItem> items;
         collectFlowItems(n, n->x, n->y, items);
 
-        float blue[4] = {0.32f, 0.66f, 1.0f, 0.95f};
-        float blueSoft[4] = {0.32f, 0.66f, 1.0f, 0.55f};
-        float tint[4] = {0.32f, 0.66f, 1.0f, 0.055f};
-        float childFill[4] = {0.32f, 0.66f, 1.0f, 0.07f};
-        float gapCol[4] = {0.62f, 0.40f, 1.0f, 0.22f};
-        float gapEdge[4] = {0.62f, 0.40f, 1.0f, 0.60f};
+        float blue[4] = {0.38f, 0.74f, 1.0f, 0.98f};
+        float blueSoft[4] = {0.38f, 0.74f, 1.0f, 0.70f};
+        float tint[4] = {0.38f, 0.74f, 1.0f, 0.07f};
+        float childFill[4] = {0.38f, 0.74f, 1.0f, 0.09f};
+        float gapCol[4] = {0.65f, 0.45f, 1.0f, 0.28f};
+        float gapEdge[4] = {0.65f, 0.45f, 1.0f, 0.75f};
         float cbx = ox + b.cx, cby = oy + b.cy;
 
         bool flex = false;
@@ -1442,14 +1502,14 @@ private:
 
             if (row)
             {
-                drawDashedH(r, cbx, mcy, b.cw, 1.5f, 7.0f, 4.0f, blue);
+                drawHaloDashedH(r, cbx, mcy, b.cw, 1.5f, 7.0f, 4.0f, blue);
                 drawDashedV(r, mcx, cby, b.ch, 1.0f, 4.0f, 5.0f, blueSoft);
                 r.drawRect(cbx + 1.0f, mcy - 4.0f, 1.0f, 8.0f, blue);
                 r.drawRect(cbx + b.cw - 2.0f, mcy - 4.0f, 1.0f, 8.0f, blue);
             }
             else
             {
-                drawDashedV(r, mcx, cby, b.ch, 1.5f, 7.0f, 4.0f, blue);
+                drawHaloDashedV(r, mcx, cby, b.ch, 1.5f, 7.0f, 4.0f, blue);
                 drawDashedH(r, cbx, mcy, b.cw, 1.0f, 4.0f, 5.0f, blueSoft);
                 r.drawRect(mcx - 4.0f, cby + 1.0f, 8.0f, 1.0f, blue);
                 r.drawRect(mcx - 4.0f, cby + b.ch - 2.0f, 8.0f, 1.0f, blue);
@@ -1506,9 +1566,9 @@ private:
         for (auto& it : items)
         {
             r.drawRect(ox + it.x, oy + it.y, it.w, it.h, childFill);
-            drawOutline(r, ox + it.x, oy + it.y, it.w, it.h, 1.0f, blueSoft);
+            drawHaloOutline(r, ox + it.x, oy + it.y, it.w, it.h, 1.0f, blueSoft);
         }
-        drawDashedOutline(r, cbx, cby, b.cw, b.ch, 1.0f, 5.0f, 4.0f, blue);
+        drawHaloDashedOutline(r, cbx, cby, b.cw, b.ch, 1.0f, 5.0f, 4.0f, blue);
         return label;
     }
 
@@ -1530,22 +1590,19 @@ private:
         drawTextAt(r, text, x + 7.0f, y + 4.5f, fg, 9.5f, CSS::FontWeight::Normal);
     }
 
-    static void drawMetricRow(GLRenderer& r, float x, float y, const float color[4],
-                              const char* label, const char* values)
+    static void drawSideValue(GLRenderer& r, float cx, float y, const char* text,
+                              float color[4], float size, CSS::FontWeight weight)
     {
-        float dot[4] = {color[0], color[1], color[2], 1.0f};
-        r.drawRoundedRect(x + 12.0f, y + 4.0f, 6.0f, 6.0f, inspRadii(3.0f), dot);
-        float lbl[4] = {0.55f, 0.57f, 0.66f, 1.0f};
-        drawTextAt(r, label, x + 24.0f, y, lbl, 8.5f, CSS::FontWeight::Bold);
-        float val[4] = {0.86f, 0.88f, 0.94f, 1.0f};
-        drawTextAt(r, values, x + 84.0f, y, val, 8.5f, CSS::FontWeight::Normal);
+        float tw = r.measureTextWidth(text, size, weight);
+        drawTextAt(r, text, cx - tw * 0.5f, y, color, size, weight);
     }
 
-    /// Compact box-model card next to the highlight. Band labels cover the
-    /// common case; this guarantees every value stays readable when bands
-    /// are too thin (1px borders, zero margins, tiny elements).
+    /// Browser-style box-model diagram: nested margin, border, padding and
+    /// content boxes with the resolved value on each side. This replaces the
+    /// old T/R/B/L shorthand and shows the content W x H where browsers do.
     void drawBoxCard(GLRenderer& r, MorphNode* n, const BoxMetrics& b, const float m[16])
     {
+        (void)n;
         char mt[16], mr[16], mb[16], ml[16];
         char pt[16], pr[16], pb[16], pl[16];
         char bws[16], cws[16], chs[16];
@@ -1561,31 +1618,11 @@ private:
         fmtPx(cws, sizeof(cws), b.cw);
         fmtPx(chs, sizeof(chs), b.ch);
 
-        char margins[96], borders[96], paddings[96], content[64];
-        snprintf(margins, sizeof(margins), "T:%s  R:%s  B:%s  L:%s", mt, mr, mb, ml);
-        snprintf(borders, sizeof(borders), "T:%s  R:%s  B:%s  L:%s", bws, bws, bws, bws);
-        snprintf(paddings, sizeof(paddings), "T:%s  R:%s  B:%s  L:%s", pt, pr, pb, pl);
-        snprintf(content, sizeof(content), "W:%s  H:%s", cws, chs);
+        char content[40];
+        snprintf(content, sizeof(content), "%s \xC3\x97 %s", cws, chs);
 
-        char rot[32];
-        bool showRot = false;
-#ifdef MORPH_FEATURE_TRANSFORM
-        if (n->style.transformSet)
-        {
-            float angle = std::atan2(m[1], m[0]) * 57.2957795f;
-            while (angle > 180.0f) angle -= 360.0f;
-            while (angle < -180.0f) angle += 360.0f;
-            char a[16];
-            fmtPx(a, sizeof(a), angle);
-            snprintf(rot, sizeof(rot), "%s\xC2\xB0", a);
-            showRot = true;
-        }
-#endif
-
-        float rowH = 15.0f;
-        float rows = showRot ? 5.0f : 4.0f;
-        float cardW = 196.0f;
-        float cardH = 24.0f + rows * rowH + 8.0f;
+        const float cardW = 232.0f;
+        const float cardH = 178.0f;
 
         float minX, minY, maxX, maxY;
         boundsOf(m, b.mx, b.my, b.mw, b.mh, minX, minY, maxX, maxY);
@@ -1606,21 +1643,74 @@ private:
 
         drawCard(r, x, y, cardW, cardH);
         drawSectionLabel(r, x + 10.0f, y + 6.0f, "BOX MODEL");
-        float ry = y + 24.0f;
-        float colMargin[4] = {1.0f, 0.60f, 0.10f, 1.0f};
-        float colBorder[4] = {1.0f, 0.85f, 0.15f, 1.0f};
-        float colPadding[4] = {0.12f, 0.80f, 0.30f, 1.0f};
-        float colContent[4] = {0.30f, 0.60f, 1.0f, 1.0f};
-        drawMetricRow(r, x, ry, colMargin, "MARGIN", margins);
-        ry += rowH;
-        drawMetricRow(r, x, ry, colBorder, "BORDER", borders);
-        ry += rowH;
-        drawMetricRow(r, x, ry, colPadding, "PADDING", paddings);
-        ry += rowH;
-        drawMetricRow(r, x, ry, colContent, "CONTENT", content);
-        ry += rowH;
-        if (showRot)
-            drawMetricRow(r, x, ry, colContent, "ROTATE", rot);
+
+        const float dx = x + 14.0f;
+        const float dy = y + 26.0f;
+        const float dw = cardW - 28.0f;
+        const float dh = cardH - 40.0f;
+        const float bx = dx + 30.0f;
+        const float by = dy + 22.0f;
+        const float bw = dw - 60.0f;
+        const float bh = dh - 44.0f;
+        const float px = bx + 14.0f;
+        const float py = by + 12.0f;
+        const float pw = bw - 28.0f;
+        const float ph = bh - 24.0f;
+        const float cx = px + 14.0f;
+        const float cy = py + 12.0f;
+        const float cw = pw - 28.0f;
+        const float ch = ph - 24.0f;
+
+        float marginFill[4] = {1.0f, 0.62f, 0.18f, 0.10f};
+        float marginEdge[4] = {1.0f, 0.62f, 0.18f, 0.45f};
+        float borderFill[4] = {1.0f, 0.84f, 0.20f, 0.10f};
+        float borderEdge[4] = {1.0f, 0.84f, 0.20f, 0.45f};
+        float padFill[4] = {0.10f, 0.84f, 0.42f, 0.10f};
+        float padEdge[4] = {0.10f, 0.84f, 0.42f, 0.45f};
+        float contentFill[4] = {0.25f, 0.55f, 1.0f, 0.18f};
+        float contentEdge[4] = {0.40f, 0.70f, 1.0f, 0.55f};
+        float valueCol[4] = {0.90f, 0.92f, 0.97f, 1.0f};
+        float marginLbl[4] = {1.0f, 0.70f, 0.30f, 1.0f};
+        float borderLbl[4] = {1.0f, 0.88f, 0.38f, 1.0f};
+        float padLbl[4] = {0.30f, 0.90f, 0.55f, 1.0f};
+        float contentLbl[4] = {0.55f, 0.75f, 1.0f, 1.0f};
+
+        r.drawBorderedRoundedRect(dx, dy, dw, dh, inspRadii(4.0f), marginFill, 1.0f, marginEdge);
+        r.drawBorderedRoundedRect(bx, by, bw, bh, inspRadii(3.0f), borderFill, 1.0f, borderEdge);
+        r.drawBorderedRoundedRect(px, py, pw, ph, inspRadii(3.0f), padFill, 1.0f, padEdge);
+        r.drawBorderedRoundedRect(cx, cy, cw, ch, inspRadii(2.0f), contentFill, 1.0f, contentEdge);
+
+        drawTextAt(r, "margin", dx + 5.0f, dy + 2.0f, marginLbl, 8.0f, CSS::FontWeight::Bold);
+        drawSideValue(r, dx + dw * 0.5f, dy + 2.0f, mt, valueCol, 8.0f, CSS::FontWeight::Normal);
+        drawSideValue(r, dx + dw * 0.5f, dy + dh - 11.0f, mb, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+        drawSideValue(r, dx + 15.0f, dy + dh * 0.5f - 4.0f, ml, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+        drawSideValue(r, dx + dw - 15.0f, dy + dh * 0.5f - 4.0f, mr, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+
+        drawTextAt(r, "border", bx + 4.0f, by + 1.0f, borderLbl, 8.0f, CSS::FontWeight::Bold);
+        drawSideValue(r, bx + bw * 0.5f, by + 1.0f, bws, valueCol, 8.0f, CSS::FontWeight::Normal);
+        drawSideValue(r, bx + bw * 0.5f, by + bh - 10.0f, bws, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+        drawSideValue(r, bx + 7.0f, by + bh * 0.5f - 4.0f, bws, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+        drawSideValue(r, bx + bw - 7.0f, by + bh * 0.5f - 4.0f, bws, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+
+        drawTextAt(r, "padding", px + 4.0f, py + 1.0f, padLbl, 8.0f, CSS::FontWeight::Bold);
+        drawSideValue(r, px + pw * 0.5f, py + 1.0f, pt, valueCol, 8.0f, CSS::FontWeight::Normal);
+        drawSideValue(r, px + pw * 0.5f, py + ph - 10.0f, pb, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+        drawSideValue(r, px + 7.0f, py + ph * 0.5f - 4.0f, pl, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+        drawSideValue(r, px + pw - 7.0f, py + ph * 0.5f - 4.0f, pr, valueCol, 8.0f,
+                      CSS::FontWeight::Normal);
+
+        drawSideValue(r, cx + cw * 0.5f, cy + 3.0f, "content", contentLbl, 7.5f,
+                      CSS::FontWeight::Bold);
+        drawSideValue(r, cx + cw * 0.5f, cy + ch * 0.5f - 3.0f, content, valueCol, 10.0f,
+                      CSS::FontWeight::Bold);
     }
 
     void drawOverlay(GLRenderer& r, MorphNode* n, bool locked)
@@ -1646,10 +1736,10 @@ private:
         oy = screenY(n);
 #endif
 
-        float colMargin[4] = {1.0f, 0.60f, 0.10f, 0.22f};
-        float colBorder[4] = {1.0f, 0.85f, 0.15f, 0.25f};
-        float colPadding[4] = {0.0f, 0.80f, 0.20f, 0.20f};
-        float colContent[4] = {0.2f, 0.4f, 1.0f, 0.18f};
+        float colMargin[4] = {1.0f, 0.62f, 0.18f, 0.34f};
+        float colBorder[4] = {1.0f, 0.84f, 0.20f, 0.40f};
+        float colPadding[4] = {0.10f, 0.84f, 0.42f, 0.32f};
+        float colContent[4] = {0.25f, 0.55f, 1.0f, 0.30f};
 
         auto drawRing = [&](float rx, float ry, float rw, float rh, float top, float right,
                             float bottom, float left, float col[4]) {
@@ -1663,6 +1753,11 @@ private:
                 r.drawRect(rx + rw - right, ry + top, right, innerH, col);
         };
 
+        // Browser-style selection wash first: the box-model rings and the
+        // layout overlay then stay crisp instead of being tinted blue.
+        float wash[4] = {0.35f, 0.68f, 1.0f, locked ? 0.14f : 0.085f};
+        r.drawRect(ox, oy, b.w, b.h, wash);
+
         // Non-overlapping box-model rings, drawn in node-local space.
         drawRing(ox + b.mx, oy + b.my, b.mw, b.mh, b.mt, b.mr, b.mb, b.ml, colMargin);
         drawRing(ox, oy, b.w, b.h, b.bw, b.bw, b.bw, b.bw, colBorder);
@@ -1670,16 +1765,12 @@ private:
         if (b.cw > 0.01f && b.ch > 0.01f)
             r.drawRect(ox + b.cx, oy + b.cy, b.cw, b.ch, colContent);
 
-        // Browser-style selection wash on the border box.
-        float wash[4] = {0.27f, 0.56f, 1.0f, locked ? 0.10f : 0.055f};
-        r.drawRect(ox, oy, b.w, b.h, wash);
-
         std::string flow;
         if (m_showLayoutOverlay)
             flow = drawLayoutFlow(r, n, ox, oy, b);
 
-        float edge[4] = {0.32f, 0.64f, 1.0f, locked ? 0.98f : 0.80f};
-        drawOutline(r, ox, oy, b.w, b.h, locked ? 1.5f : 1.0f, edge);
+        float edge[4] = {0.55f, 0.80f, 1.0f, locked ? 1.0f : 0.90f};
+        drawHaloOutline(r, ox, oy, b.w, b.h, locked ? 1.5f : 1.0f, edge);
 
         if (pushed) r.popTransform();
 
@@ -3130,22 +3221,32 @@ private:
         y += cardH + 8.0f;
 
         // ── LAYOUT card ──
-        cardH = 34.0f + 4 * 17.0f;
+        BoxMetrics bm = measureBox(n);
+#ifdef MORPH_FEATURE_BORDER
+        int layoutRows = 6;
+#else
+        int layoutRows = 5;
+#endif
+        cardH = 34.0f + layoutRows * 17.0f;
         drawCard(r, cardX, y, cardW, cardH);
         drawSectionLabel(r, px + 22, y + 6, "LAYOUT");
         float ry = y + 26.0f;
-        snprintf(buf, sizeof(buf), "%.0f \xC3\x97 %.0f", n->w, n->h);
+        snprintf(buf, sizeof(buf), "%.0f \xC3\x97 %.0f", bm.w, bm.h);
         drawRow(r, px + 22, ry, "Size", buf, valCol); ry += 17.0f;
+        snprintf(buf, sizeof(buf), "%.0f \xC3\x97 %.0f", bm.cw, bm.ch);
+        drawRow(r, px + 22, ry, "Content", buf, valCol); ry += 17.0f;
         snprintf(buf, sizeof(buf), "(%.0f, %.0f)", n->x, n->y);
         drawRow(r, px + 22, ry, "Position", buf, valCol); ry += 17.0f;
-        snprintf(buf, sizeof(buf), "T:%.0f R:%.0f B:%.0f L:%.0f",
-                 n->m_computedMargin[0], n->m_computedMargin[1],
-                 n->m_computedMargin[2], n->m_computedMargin[3]);
-        drawRow(r, px + 22, ry, "Margin", buf, valCol); ry += 17.0f;
-        snprintf(buf, sizeof(buf), "T:%.0f R:%.0f B:%.0f L:%.0f",
-                 n->m_computedPadding[0], n->m_computedPadding[1],
-                 n->m_computedPadding[2], n->m_computedPadding[3]);
-        drawRow(r, px + 22, ry, "Padding", buf, valCol);
+        char marginS[64], padS[64];
+        fmtSides(marginS, sizeof(marginS), bm.mt, bm.mr, bm.mb, bm.ml);
+        drawRow(r, px + 22, ry, "Margin", marginS, valCol); ry += 17.0f;
+#ifdef MORPH_FEATURE_BORDER
+        char bwS[16];
+        fmtPx(bwS, sizeof(bwS), bm.bw);
+        drawRow(r, px + 22, ry, "Border", bwS, valCol); ry += 17.0f;
+#endif
+        fmtSides(padS, sizeof(padS), bm.pt, bm.pr, bm.pb, bm.pl);
+        drawRow(r, px + 22, ry, "Padding", padS, valCol);
         y += cardH + 8.0f;
 
         // ── DISPLAY card ──
