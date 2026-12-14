@@ -848,7 +848,7 @@
         "file": "api/overview",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Overview of all Morph APIs: the morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, and morphDialog imports, plus native requestAnimationFrame and JavaScript global helpers, scope rules, and the module-path identity model.",
+        "description": "Overview of all Morph APIs: the morphState, morphShared, morphEvent, morphEffect, morphStorage, morphClipboard, and morphDialog imports, plus native requestAnimationFrame and JavaScript global helpers, scope rules, and the module-path identity model, and morphRef imperative element handles.",
         "keywords": [
           "morph api reference",
           "morphState morphShared morphEvent",
@@ -856,9 +856,10 @@
           "morphDialog",
           "requestAnimationFrame",
           "morph javascript globals",
-          "morph api overview"
+          "morph api overview",
+          "morphRef"
         ],
-        "lastUpdated": "2026-12-11",
+        "lastUpdated": "2026-12-14",
         "publishedAt": "2026-09-16",
         "priority": "0.9",
         "changefreq": "monthly"
@@ -960,6 +961,26 @@
         "publishedAt": "2026-09-16",
         "priority": 0.9,
         "changefreq": "monthly"
+      },
+      {
+        "title": "morphRef — Imperative Element Handle",
+        "sidebarTitle": "morphRef",
+        "slug": "api/morph-ref",
+        "file": "api/morphRef",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "How to use morphRef in Morph: attach a handle to a native element, read scroll metrics, call scrollTo/scrollBy/scrollIntoView, and understand current limits and coming ref capabilities.",
+        "keywords": [
+          "morphRef",
+          "morph ref api",
+          "morph scroll ref",
+          "morph scrollTo scrollBy",
+          "morph ref handle"
+        ],
+        "lastUpdated": "2026-12-14",
+        "publishedAt": "2026-12-14",
+        "priority": 0.8,
+        "changefreq": "weekly"
       },
       {
         "title": "morphStorage API Reference",

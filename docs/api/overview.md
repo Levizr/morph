@@ -10,6 +10,7 @@ This section documents all core Morph APIs. Morph-owned APIs are imported from t
 | [`morphShared`](morphShared.md) | Per-window shared module-scoped state | Module scope (top level) |
 | [`morphEvent`](morphEvent.md) | App-global fire-and-forget event channels (cross-window bus) | Module scope (top level) |
 | [`morphEffect`](morphEffect.md) | Side effects with cleanup | Inside component function |
+| [`morphRef`](morphRef.md) | Imperative handle to a native element (scroll metrics/methods today) | Inside component function (top-level declaration) |
 | [`morphStorage`](morphStorage.md) | Synchronous per-app persistent string storage | Anywhere (import from `'morph'`) |
 | [`morphClipboard`](morphClipboard.md) | Synchronous OS clipboard text and HTML read/write | Anywhere (import from `'morph'`; needs a live window) |
 | [`requestAnimationFrame` / `cancelAnimationFrame`](requestAnimationFrame.md) | One-shot callback scheduling on the next native frame | Anywhere (native globals) |
@@ -22,7 +23,7 @@ This section documents all core Morph APIs. Morph-owned APIs are imported from t
 These APIs are imported from the `'morph'` package:
 
 ```tsx
-import { morphState, morphShared, morphEvent, morphEffect } from 'morph'
+import { morphState, morphShared, morphEvent, morphEffect, morphRef } from 'morph'
 import { morphStorage, morphClipboard, morphDialog } from 'morph'
 import { Window, useWindow } from 'morph'
 ```
