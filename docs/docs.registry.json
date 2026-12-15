@@ -100,11 +100,13 @@
         "file": "getting-started/project-structure",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How a Morph project is structured: the src/ folder, .mx entry files, style.css, morph.config.json, morph.lock runtime pinning, .morph/ generated output, and how the compiler builds the native binary.",
+        "description": "How a Morph project is structured: the src/ folder, .mx entry and component files, style.css, morph.config.json, morph.lock runtime pinning, .morph/ generated output, and how the compiler builds the native binary.",
         "keywords": [
           "morph project structure",
           "morph src folder",
           "morph mx file layout",
+          "morph components folder",
+          "morph component imports",
           "morph lock file",
           "morph .morph directory",
           "morph project layout"
@@ -438,7 +440,7 @@
           "morphEvent",
           "morph component state"
         ],
-        "lastUpdated": "2026-11-24",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-09-15",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1388,6 +1390,28 @@
   {
     "category": "Guides",
     "items": [
+      {
+        "title": "How to Create and Use Components in Morph",
+        "sidebarTitle": "Creating Components",
+        "slug": "guides/components",
+        "file": "guides/components",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Step-by-step guide to creating and using .mx components in Morph: file layout, default and named imports, typed props and callbacks, per-instance state, morphShared stores and morphEvent channels, styling, validation, and component constraints.",
+        "keywords": [
+          "morph components guide",
+          "create component morph",
+          "import component mx",
+          "morph component props",
+          "morph component state",
+          "morph component example",
+          "morph component test"
+        ],
+        "lastUpdated": "2026-12-15",
+        "publishedAt": "2026-12-15",
+        "priority": 0.8,
+        "changefreq": "weekly"
+      },
       {
         "title": "How to Call C++ from Morph JSX",
         "sidebarTitle": "Calling C++",

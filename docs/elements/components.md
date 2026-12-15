@@ -4,6 +4,12 @@ Split your UI into `.mx` files and reuse them like React components. Each
 instance gets its own local state — two `<Counter />` on one page never share
 a `count`.
 
+> **New to components?** Start with the step-by-step
+> [How to Create and Use Components](../guides/components.md) guide for
+> creating files, importing them, passing props, sharing state with
+> `morphShared`/`morphEvent`, and validating with `morph check`. This page is
+> the complete reference for the component contract.
+
 ## Declaring components
 
 A component is any top-level function that returns JSX. Declaration style and

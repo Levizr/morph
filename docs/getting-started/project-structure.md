@@ -105,24 +105,63 @@ Generated C++ lives here. `entry.cpp` is a small event-loop skeleton (GLFW boots
 
 ### Components
 
-> **Not supported yet.** Importing other `.mx` files (`import Card from './Card.mx'`) is on the roadmap — the linter currently warns with `mx-import-type`. Keep your app in one entry file, or share logic via C++ imports (below).
-
-You can still organize CSS per component:
+Reusable components are `.mx` files exported from your source tree. Put them under `src/components/` (or any folder under `src/`) and import them from `App.mx` or from other components:
 
 ```
 src/
 ├── App.mx
-├── components/
-│   ├── Header.css
-│   └── Card.css
-└── style.css
+├── style.css
+└── components/
+    ├── Hero.mx
+    ├── Counter.mx
+    ├── Store.mx
+    └── counter.css
+```
+
+```tsx
+// src/components/Hero.mx
+import { morphState } from 'morph'
+
+export default function Hero(props: { title: string }) {
+  const [count, setCount] = morphState(0)
+  return (
+    <div className="hero">
+      <text>{props.title}</text>
+      <text>Clicks: {count}</text>
+      <button onClick={() => setCount(count + 1)}>Cheer</button>
+    </div>
+  )
+}
 ```
 
 ```tsx
 // src/App.mx
-import "./components/Header.css"
-import "./components/Card.css"
+import Hero from './components/Hero.mx'
+import { Counter } from './components/Counter.mx'
+import './components/counter.css'
+import './style.css'
+
+export const windowConfig = { title: "My App", width: 800, height: 600 }
+
+export default function App() {
+  return (
+    <body>
+      <Hero title="Components work" />
+      <Counter label="Ones" step={1} onStep={(next) => console.log(next)} />
+    </body>
+  )
+}
 ```
+
+- **Default export → default import:** `import Hero from './components/Hero.mx'` binds `export default function Hero`.
+- **Named export → named import:** `export function Counter(...)` is imported as `import { Counter } from './components/Counter.mx'`.
+- **Only the entry file's default export renders as a window.** Imported components render only where their tags appear.
+- **Each component instance has its own `morphState`.** For shared data, export `morphShared` stores and `morphEvent` channels from a module such as `Store.mx`.
+- **Components do not accept children in v1.** Pass content through typed props.
+- **Only `route.mx` files become routes.** Files under `src/components/` are regular components, not pages.
+- `morph check` validates imports and props before you build.
+
+See [How to Create and Use Components](../guides/components.md) for the step-by-step guide and [Reusable Components](../elements/components.md) for the full reference.
 
 ### CSS
 
@@ -130,18 +169,16 @@ Load stylesheets with a plain import:
 
 ```tsx
 import "./style.css"
-import "./components/Header.css"
+import "./components/counter.css"
 ```
 
-Remote stylesheets work too — pass a URL and Morph fetches it, MD5-caches it in `.morph/cache/css/`, and downloads any `@font-face` font files it references:
+Component files can import their own CSS too. Remote stylesheets work — pass a URL and Morph fetches it, MD5-caches it in `.morph/cache/css/`, and downloads any `@font-face` font files it references:
 
 ```tsx
 import "https://cdn.example.com/theme.css"
 ```
 
 Clear the cache with `morph cache`.
-
-> **Note:** importing other `.mx` files (`import Card from './Card.mx'`) is not supported yet — keep your app in one entry file, or share logic via C++ imports.
 
 ### Custom C++ Code
 
