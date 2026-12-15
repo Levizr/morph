@@ -68,7 +68,7 @@ morph/
 | Reason | Detail |
 |---|---|
 | **Speed** | Oxc parser = 3× SWC, arena-allocated, zero-copy |
-| **Single binary** | `cargo install morph` → no Python/Node deps |
+| **Single binary** | `cargo install morphc` → no Python/Node deps |
 | **Parallelism** | Rayon-based parallel parsing, CSS resolution, codegen |
 | **Type safety** | AST → IR → Codegen with compile-time guarantees |
 
@@ -238,7 +238,7 @@ Project:
 
 | Artifact | How It's Built |
 |---|---|
-| `morph` binary | `cargo install --locked` → static musl on Linux, native on macOS/Windows |
+| `morph` binary | `cargo install morphc` (or checksum-verified release tarball) → Rust binary on Linux/macOS/Windows |
 | C++ runtime | GitHub Actions: `g++-14` build → tar.gz → GitHub Release (tagged by `versions/runtime/cpp.json`) |
 | Version files | `versions/{morph,version.json}` + `versions/runtime/cpp.json` — push to `main` = auto-release |
 

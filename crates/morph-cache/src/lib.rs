@@ -373,8 +373,12 @@ pub fn sync_cached_runtime_from_local(runtime_type: &str, version: &str) -> Resu
 }
 
 fn download_bytes(url: &str) -> Result<Vec<u8>> {
+    // Allow slow connections to finish the full release tarball; the 60s total
+    // timeout this used to have aborted bodies mid-download ("error decoding
+    // response body: operation timed out"). Still fail fast when connecting.
     let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(30 * 60))
         .user_agent(format!("morphc/{}", env!("CARGO_PKG_VERSION")))
         .build()?;
 
@@ -441,16 +445,19 @@ pub fn fetch_latest_runtime_version(runtime_type: &str) -> Result<String> {
         .user_agent(format!("morphc/{}", env!("CARGO_PKG_VERSION")))
         .build()?;
 
+    let url = "https://api.github.com/repos/Levizr/morph/releases?per_page=100";
     let resp = client
-        .get("https://api.github.com/repos/Levizr/morph/releases")
+        .get(url)
         .header("Accept", "application/vnd.github.v3+json")
-        .send()?;
+        .send()
+        .context("failed to request GitHub releases")?;
 
     if !resp.status().is_success() {
-        anyhow::bail!("GitHub API returned HTTP {}", resp.status());
+        anyhow::bail!("GitHub API returned HTTP {} for {}", resp.status(), url);
     }
 
-    let releases: serde_json::Value = resp.json()?;
+    let releases: serde_json::Value =
+        resp.json().context("failed to decode GitHub releases response")?;
     let prefix = format!("runtime-{runtime_type}-v");
     let mut versions: Vec<semver::Version> = releases
         .as_array()

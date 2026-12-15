@@ -5,6 +5,7 @@ Build native desktop applications with HTML, CSS, and JavaScript. No browser, no
 ```
 morph new my-app
 cd my-app
+morph install
 morph dev
 ```
 

@@ -40,14 +40,14 @@ morph new my-app --width 1024 --height 768 --title "My App" --ext mx -y
 morph new . --ext tsx    # scaffold into current directory
 ```
 
-**`morph install`** — Downloads C++ runtime matching `morph.config.json` `runtime.version` into `~/.morph/cache/runtimes/cpp/vX.Y.Z/` and symlinks to `.morph/runtime/`. Creates/updates `morph.lock`.
+**`morph install`** — Downloads C++ runtime matching `morph.config.json` `runtime.version` into `~/.morph/cache/runtimes/cpp/vX.Y.Z/` and symlinks to `.morph/runtime/`. Creates/updates `morph.lock`. Run it after `morph new` if you declined the prompt or used `-y`, before `morph dev` or `morph build`.
 
 **`morph update`**
 
 ```bash
 morph update              # show current + available versions
 morph update --runtime    # upgrade runtime (downloads from GitHub Releases)
-morph update --self       # upgrade morph (downloads the release tarball)
+morph update --self       # upgrade morph (verifies checksums.txt, replaces binary)
 ```
 
 **`morph dev`** — 100ms debounce, loopback TCP IPC (port 39573, ephemeral fallback on collision), `morph_devrt` hot reload.
@@ -61,12 +61,12 @@ morph update --self       # upgrade morph (downloads the release tarball)
 ## Version System
 
 Two independent versions:
-- **morph binary** — the CLI tool (e.g., `v0.5.0`)
+- **morph binary** — the CLI tool (e.g., `v0.5.1`)
 - **Runtime** — the C++ runtime source (e.g., `v0.5.0`)
 
 ```bash
 morph --version
-# morph 0.5.0 (CLI)
+# morph 0.5.1 (CLI)
 # Runtime: cpp v0.5.0 (from morph.lock)
 ```
 

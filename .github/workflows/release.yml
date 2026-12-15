@@ -200,7 +200,22 @@ jobs:
       - name: Build
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --target ${{ matrix.target }} -p morphc
+        shell: bash
+        run: |
+          # Keep shipped x86_64 binaries compatible with baseline CPUs (no
+          # AVX2/BMI). ring's bundled C is compiled through cc, so both Rust
+          # codegen and the C/C++ compiler must target generic x86-64.
+          case "${{ matrix.target }}" in
+            x86_64-unknown-linux-gnu)
+              export RUSTFLAGS="-C target-cpu=x86-64"
+              export CFLAGS="-march=x86-64 -mtune=generic"
+              export CXXFLAGS="-march=x86-64 -mtune=generic"
+              ;;
+            x86_64-pc-windows-msvc)
+              export RUSTFLAGS="-C target-cpu=x86-64"
+              ;;
+          esac
+          cargo build --release --target ${{ matrix.target }} -p morphc
 
       - name: Package (unix)
         if: runner.os != 'Windows'

@@ -33,7 +33,7 @@ Three small JSON files drive the release machinery:
 
 | File | Current | Meaning |
 |---|---|---|
-| `versions/morphc/version.json` | `0.5.0` | The toolchain release; `morph update` reads this |
+| `versions/morphc/version.json` | `0.5.1` | The toolchain release; `morph update` reads this |
 | `versions/runtime/cpp.json` | `0.5.0` | The C++ runtime release |
 | `versions/runtime/rust.json` | `0.0.1` | Placeholder for a future Rust runtime |
 

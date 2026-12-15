@@ -1,5 +1,5 @@
 {
-  "version": "0.5.0",
-  "changelog": "Major release: CSS Grid, window routing, expanded JavaScript support, Forge renderer, platform APIs, DevTools, and a new project layout. See CHANGELOG.md for details.",
-  "breaking": true
+  "version": "0.5.1",
+  "changelog": "Patch release: rebuild prebuilt binaries for baseline x86-64 CPUs (fixes Illegal instruction on CPUs without AVX2/BMI1), fix morph update status and lookup error handling, make self-update replace the running binary safely, and allow slow downloads to finish. See CHANGELOG.md for details.",
+  "breaking": false
 }

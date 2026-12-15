@@ -17,29 +17,34 @@
           "morph native ui framework",
           "morph 162KB binary"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-08-18",
         "priority": 0.9,
         "changefreq": "weekly"
       },
       {
-        "title": "How to Install Morph on Linux",
+        "title": "How to Install Morph",
         "sidebarTitle": "Installation",
         "slug": "getting-started/installation",
         "file": "getting-started/installation",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to install Morph on Linux with zero runtime: no Python or Node.js — the one-line curl installer or cargo install morphc, a C++23 toolchain, and every step to set up OpenGL, GLFW, and your first native build.",
+        "description": "How to install Morph 0.5.1 on Linux, macOS, or Windows: the checksum-verified one-line installer, cargo install morphc from crates.io, prebuilt GitHub binaries, C++23 prerequisites, and setting up the runtime for your first project.",
         "keywords": [
           "install morph linux",
+          "install morph macos",
+          "install morph windows",
           "install morph",
           "morph requirements",
           "morph toolchain setup",
           "morph g++ cmake",
           "curl install morph",
-          "cargo install morphc"
+          "cargo install morphc",
+          "morph checksums.txt",
+          "morph crates.io",
+          "morph install runtime"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-08-18",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -51,15 +56,16 @@
         "file": "getting-started/quick-start",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to create your first Morph app in minutes: run morph new, write an .mx file, and run morph dev to see a native OpenGL window on screen from the terminal.",
+        "description": "How to create your first Morph app in minutes: run morph new, install the C++ runtime with morph install, write an .mx file, and run morph dev to see a native OpenGL window.",
         "keywords": [
           "morph quick start",
           "create first morph app",
           "morph new example",
           "morph hello world",
+          "morph install runtime",
           "morph dev first run"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-08-18",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -71,17 +77,18 @@
         "file": "getting-started/configuration",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to configure a Morph project: edit morph.config.json to set the entry file, window title and size, renderer, types (infer or strict), build-time env constants for import.meta.env, CSS, and compiler build options in one place.",
+        "description": "How to configure a Morph project: edit morph.config.json to set the entry file, window title and size, renderer, runtime version, types (infer or strict), build-time env constants for import.meta.env, CSS, and compiler build options in one place.",
         "keywords": [
           "morph.config.json",
           "morph project config",
           "configure morph renderer",
+          "morph runtime version",
           "morph build options",
           "morph config reference",
           "morph import.meta.env",
           "morph env constants"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-08-19",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -93,15 +100,16 @@
         "file": "getting-started/project-structure",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How a Morph project is structured: understand the src/ folder, .mx entry files, style.css, morph.config.json, and how the compiler turns them into a dist binary.",
+        "description": "How a Morph project is structured: the src/ folder, .mx entry files, style.css, morph.config.json, morph.lock runtime pinning, .morph/ generated output, and how the compiler builds the native binary.",
         "keywords": [
           "morph project structure",
           "morph src folder",
           "morph mx file layout",
-          "morph dist output",
+          "morph lock file",
+          "morph .morph directory",
           "morph project layout"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-09-05",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -158,14 +166,17 @@
         "file": "guides/migration",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to migrate from the legacy Python morph CLI to the new Rust morph binary: command mapping, config changes, runtime system, file structure, CI/CD updates, and rollback.",
+        "description": "How to migrate from the legacy Python morph CLI to the new Rust morph binary: command mapping, config changes, runtime system, file structure, CI/CD updates, and v0.1 to v0.5 upgrade steps.",
         "keywords": [
           "morph migration",
           "morph python to rust",
           "morphc to morph",
-          "morph upgrade guide"
+          "morph upgrade guide",
+          "morph 0.1 to 0.5",
+          "morph update self",
+          "morph update runtime"
         ],
-        "lastUpdated": "2026-09-14",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-09-05",
         "priority": 0.8,
         "changefreq": "monthly"
@@ -231,7 +242,7 @@
           "morph source to binary",
           "how morph works"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -294,7 +305,7 @@
           "morph crate structure",
           "morph version system"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-09-05",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1744,9 +1755,11 @@
           "morph new install dev build run",
           "morph dev command",
           "morph update command",
+          "morph update self",
+          "morph install runtime",
           "morph command reference"
         ],
-        "lastUpdated": "2026-12-12",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-08-19",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -4121,7 +4134,7 @@
           "morphc oxc",
           "morph compiler rewrite"
         ],
-        "lastUpdated": "2026-09-14",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-08-25",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -4369,16 +4382,19 @@
         "file": "faq/q-installation",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to install Morph: one-line curl installer or single binary via cargo install, system requirements, verify with morph doctor, no Python or Node.js needed.",
+        "description": "How to install Morph: checksum-verified one-line curl installer, cargo install morphc from crates.io, prebuilt binaries, system requirements, runtime setup with morph install, verify with morph doctor, no Python or Node.js needed.",
         "keywords": [
           "install morph",
           "morph installation",
           "morph requirements",
           "morph doctor",
           "cargo install morphc",
+          "morph crates.io",
+          "morph checksums.txt",
+          "morph install runtime",
           "curl install morph"
         ],
-        "lastUpdated": "2026-09-25",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-09-05",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -4390,15 +4406,16 @@
         "file": "faq/q-cli-commands",
         "status": "production",
         "author": "PIYUSH",
-        "description": "What are the new morph CLI commands: direct file morphing (morph app.ts --to cpp), project commands (new, install, dev, build, run, update, check, doctor), version system, and migration from Python morph.",
+        "description": "What are the new morph CLI commands: direct file morphing (morph app.ts --to cpp), project commands (new, install, dev, build, run, update, check, doctor), checksum-verified self-updates, version system, and migration from Python morph.",
         "keywords": [
           "morph commands",
           "morph cli",
           "morph new dev build run",
           "morph file morphing",
+          "morph update self",
           "morph version system"
         ],
-        "lastUpdated": "2026-10-22",
+        "lastUpdated": "2026-12-15",
         "publishedAt": "2026-09-05",
         "priority": 0.8,
         "changefreq": "weekly"

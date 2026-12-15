@@ -3,6 +3,37 @@
 All notable changes to Morph are recorded here. The project follows semantic
 versioning for the compiler (`morphc`) and the C++ runtime independently.
 
+## [0.5.1] - 2026-12-15
+
+Patch release for `morphc`; the C++ runtime remains at 0.5.0.
+
+### Fixed
+
+- **Baseline x86-64 prebuilt binaries.** The release workflow now builds the
+  shipped Linux and Windows x64 binaries with an explicit baseline x86-64
+  target (`RUSTFLAGS=-C target-cpu=x86-64`, plus
+  `CFLAGS/CXXFLAGS=-march=x86-64 -mtune=generic` on Linux), preventing
+  AVX2/BMI instructions from `ring`'s bundled C code on newer runners. This
+  fixes `Illegal instruction` crashes from `morph update` (`--self`,
+  `--runtime`) on CPUs without AVX2/BMI1.
+- **Update status and lookup failures.** `morph update` no longer prints
+  `vunknown` or false "up to date" / update-available notices. Running outside
+  a project now reports that no `morph.config.json` was found, failed GitHub
+  lookups show the error and manual guidance instead of assuming the current
+  version is latest, and `morph update --self` exits non-zero when lookup or
+  download fails.
+- **Self-update replaces the running binary safely.** `morph update --self`
+  now stages the downloaded binary next to the current executable and swaps it
+  in with a rename (moving the old binary aside on Windows), instead of copying
+  over the running executable. This avoids `Text file busy` errors on Linux.
+- **Slow downloads complete.** `morph update --self`, `morph update --runtime`,
+  and `morph install` now use a connect timeout plus a 30-minute total timeout
+  for release tarballs instead of a 60-second total timeout, avoiding
+  `error decoding response body: operation timed out` on slow connections.
+- **Release lookups include a full page.** Both morphc and runtime update
+  checks read `?per_page=100` releases and pick the highest matching semver
+  tag.
+
 ## [0.5.0] - 2026-12-15
 
 Morph 0.5.0 is the first release since v0.1.0. It includes 262 commits and is a

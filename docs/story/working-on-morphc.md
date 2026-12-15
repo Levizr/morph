@@ -92,7 +92,7 @@ morph/
 
 ### Two separate versions
 
-- **morph binary** — the CLI tool (e.g., `v0.5.0`)
+- **morph binary** — the CLI tool (e.g., `v0.5.1`)
 - **Runtime** — the C++ runtime source (e.g., `v0.5.0`)
 
 ### Version files (release triggers)

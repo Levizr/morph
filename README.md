@@ -21,7 +21,7 @@ No browser. No Electron. No WebView. Just a lightweight native binary.
 [![Rust](https://img.shields.io/badge/Rust-1.85+-f74c00?style=flat-square&logo=rust&logoColor=white)](https://rust-lang.org)
 [![C++](https://img.shields.io/badge/C++-23-4da6ff?style=flat-square&logo=cplusplus&logoColor=white)](https://isocpp.org)
 [![OpenGL](https://img.shields.io/badge/OpenGL-3.3-f06449?style=flat-square)](https://opengl.org)
-[![Version](https://img.shields.io/badge/version-0.5.0-7c6af5?style=flat-square)]()
+[![Version](https://img.shields.io/badge/version-0.5.1-7c6af5?style=flat-square)]()
 [![Sponsor](https://img.shields.io/badge/Sponsor-morph.levizr.com-3395ff?style=flat-square&logo=razorpay)](https://morph.levizr.com/sponsor)
 
 <br/>
@@ -36,9 +36,8 @@ Morph is a UI framework that compiles `.mx` files (JSX-like syntax with TypeScri
 
 ```tsx
 // src/App.mx
-import { CSS, morphState } from 'morph'
-
-CSS.load("./style.css")
+import { morphState } from 'morph'
+import "./style.css"
 
 export const windowConfig = { title: "My App", width: 800, height: 600 }
 
@@ -111,7 +110,7 @@ Morph is a great fit when you need:
 - A project where you want HTML/CSS for layout but don't want the overhead of a browser engine
 - A learning project to explore how compilers, renderers, and UI frameworks work under the hood
 
-Morph may **not** be the right choice yet if you need a battle-tested production framework — it's still in early development (v0.5.0).
+Morph may **not** be the right choice yet if you need a battle-tested production framework — it's still in early development (v0.5.1).
 
 ---
 
@@ -122,6 +121,9 @@ Morph may **not** be the right choice yet if you need a battle-tested production
 curl -fsSL https://morph.levizr.com/install.sh | sh
 morph doctor          # verify system dependencies
 ```
+
+The installer resolves the highest `vX.Y.Z` compiler release and verifies the
+archive against release `checksums.txt` before installing.
 
 Or via Cargo:
 ```bash
@@ -135,7 +137,7 @@ Prebuilt binaries are published for Linux (x64/arm64), macOS (arm64), and Window
 ```bash
 morph new my-app
 cd my-app
-morph install         # downloads the C++ runtime
+morph install         # downloads the C++ runtime (or accept the prompt in morph new)
 ```
 
 **3. Start dev mode**
@@ -196,7 +198,7 @@ To dive deeper, see:
 
 ---
 
-## Current Status (v0.5.0)
+## Current Status (v0.5.1)
 
 Morph is in **early development** and actively being built. Here's where things stand:
 
@@ -215,14 +217,14 @@ For a full breakdown, see the [development guide](help/development.md) or browse
 
 ---
 
-## Roadmap (v0.5.0)
+## Roadmap (v0.5)
 
 - [ ] Full CSS cascade and broader selector coverage
 - [ ] Broader TS→C++ translator coverage
 - [ ] `margin` collapse and remaining CSS properties
 - [ ] Harden keyed list reconciliation and semantic linting
 
-See the full [roadmap](docs/roadmap/under-construction.md) and [future proposals](docs/future/index.md) for what's beyond v0.5.0.
+See the full [roadmap](docs/roadmap/under-construction.md) and [future proposals](docs/future/index.md) for what's beyond v0.5.
 
 ---
 
@@ -266,7 +268,7 @@ Contributions are very welcome — whether it's code, docs, bug reports, or idea
 
 **Easiest ways to get started:**
 
-1. Pick up one of the [needs-help areas](#current-status-v010) listed above
+1. Pick up one of the [needs-help areas](#current-status-v051) listed above
 2. Check for [open issues](https://github.com/levizr/morph/issues) labeled `good first issue`
 3. Improve documentation — the [docs](docs/) are always growing
 4. Report bugs or suggest features by opening an issue

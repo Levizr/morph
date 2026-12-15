@@ -124,6 +124,26 @@ pub(crate) fn log_version(label: &str, current: &str, latest: &str) {
     );
 }
 
+pub(crate) fn log_version_check_failed(label: &str, current: &str, reason: &str) {
+    println!(
+        "    {:<14} {} {} {}",
+        label.bold(),
+        format!("v{current}").cyan(),
+        "(latest: unavailable)".yellow(),
+        "⚠ check failed".yellow().bold(),
+    );
+    println!("      {}", format!("reason: {reason}").dimmed());
+}
+
+pub(crate) fn log_version_not_configured(label: &str, reason: &str) {
+    println!(
+        "    {:<14} {} {}",
+        label.bold(),
+        "not configured".yellow(),
+        format!("({reason})").dimmed(),
+    );
+}
+
 // ── Visual dividers ──
 
 pub(crate) fn divider() {

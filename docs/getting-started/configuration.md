@@ -144,7 +144,7 @@ Controls which runtime version is downloaded and linked.
 }
 ```
 
-Run `morph update --runtime` to upgrade. The lock file (`morph.lock`) records the exact version + SHA256 hash for reproducibility.
+Run `morph install` to download and link the pinned runtime into the project. Run `morph update --runtime` to upgrade to the latest runtime (it rewrites this field and `morph.lock`). The lock file records the exact version + SHA256 hash for reproducibility.
 
 ## `native`
 

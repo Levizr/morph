@@ -178,7 +178,7 @@ Project:
 
 | Artifact | How It's Built |
 |---|---|
-| `morph` binary | `cargo install --locked` → static musl on Linux, native on macOS/Windows |
+| `morph` binary | `cargo install morphc` (or checksum-verified release tarball) → Rust binary on Linux/macOS/Windows |
 | C++ runtime | GitHub Actions: `g++-14` build → tar.gz → GitHub Release (tagged by `versions/runtime/cpp.json`) |
 | Version files | `versions/{morph,version.json}` + `versions/runtime/cpp.json` — push to `main` = auto-release |
 
