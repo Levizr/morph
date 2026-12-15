@@ -1394,13 +1394,24 @@ private:
             // Track lines inferred from item edges: every aligned edge is a
             // boundary, so minmax()/fr templates are visible even though the
             // resolved track list is not persisted on the node.
+            //
+            // collectFlowItems() reports boxes relative to the container's
+            // border box, but the track grid is measured against the content
+            // box. Shift by the border+padding offset first; otherwise every
+            // line lands one inset too far and invents phantom tracks.
+            auto trackX = [&](float v) {
+                return std::max(0.0f, std::min(b.cw, v - b.cx));
+            };
+            auto trackY = [&](float v) {
+                return std::max(0.0f, std::min(b.ch, v - b.cy));
+            };
             std::vector<float> xs, ys;
             for (auto& it : items)
             {
-                xs.push_back(std::max(0.0f, std::min(b.cw, it.x)));
-                xs.push_back(std::max(0.0f, std::min(b.cw, it.x + it.w)));
-                ys.push_back(std::max(0.0f, std::min(b.ch, it.y)));
-                ys.push_back(std::max(0.0f, std::min(b.ch, it.y + it.h)));
+                xs.push_back(trackX(it.x));
+                xs.push_back(trackX(it.x + it.w));
+                ys.push_back(trackY(it.y));
+                ys.push_back(trackY(it.y + it.h));
             }
             xs.push_back(0.0f);
             xs.push_back(b.cw);
@@ -1432,8 +1443,14 @@ private:
             char cgs[16], rgs[16];
             fmtPx(cgs, sizeof(cgs), resolveUnits(cg, colEnv));
             fmtPx(rgs, sizeof(rgs), resolveUnits(rg, rowEnv));
+            // Boundaries alternate track-start / track-end, so the boundary
+            // count is twice the track count (with a possible extra content
+            // edge). Do not count edges directly: left+right+gap edges made
+            // a 2-column grid read as 3 or 4 tracks.
+            int cols = std::max(1, (int)(xs.size() / 2));
+            int rows = std::max(1, (int)(ys.size() / 2));
             snprintf(buf, sizeof(buf), "grid \xC2\xB7 %d \xC3\x97 %d \xC2\xB7 gap %s / %s",
-                     (int)xs.size() - 1, (int)ys.size() - 1, cgs, rgs);
+                     cols, rows, cgs, rgs);
             label = buf;
         }
 #endif
