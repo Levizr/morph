@@ -120,7 +120,7 @@ struct DevTools {
     // ── Inspect overlays ──
     // Browser-style debug aids: numeric box-model labels around the
     // highlighted element and blue flex/grid flow lines inside containers.
-    bool m_showBoxLabels = true;
+    bool m_showElementTooltip = true;
     bool m_showLayoutOverlay = true;
 
     // ── Scroll state (Network + Logs tabs) ──
@@ -520,8 +520,10 @@ struct DevTools {
             JsonValue root = JsonValue::parse(text);
             if (root.has("auto_build_logic"))
                 autoBuildLogic = root["auto_build_logic"].asBool();
-            if (root.has("show_box_labels"))
-                m_showBoxLabels = root["show_box_labels"].asBool();
+            if (root.has("show_element_tooltip"))
+                m_showElementTooltip = root["show_element_tooltip"].asBool();
+            else if (root.has("show_box_labels"))
+                m_showElementTooltip = root["show_box_labels"].asBool();
             if (root.has("show_layout_overlay"))
                 m_showLayoutOverlay = root["show_layout_overlay"].asBool();
             if (root.has("dock")) {
@@ -573,7 +575,8 @@ struct DevTools {
         f << "{\n"
           << "  \"version\": 2,\n"
           << "  \"auto_build_logic\": " << (autoBuildLogic ? "true" : "false") << ",\n"
-          << "  \"show_box_labels\": " << (m_showBoxLabels ? "true" : "false") << ",\n"
+          << "  \"show_element_tooltip\": " << (m_showElementTooltip ? "true" : "false")
+          << ",\n"
           << "  \"show_layout_overlay\": " << (m_showLayoutOverlay ? "true" : "false") << ",\n"
           << "  \"dock\": \"" << dock << "\",\n"
           << "  \"panel_width\": " << m_panelW << ",\n"
@@ -850,7 +853,7 @@ struct DevTools {
             }
             if (mx >= px + 10 && mx <= px + pw - 10 && my >= toggleY + 84.0f &&
                 my <= toggleY + 114.0f && my >= top) {
-                m_showBoxLabels = !m_showBoxLabels;
+                m_showElementTooltip = !m_showElementTooltip;
                 saveConfig(m_mainWinW, m_mainWinH);
                 return true;
             }
@@ -1336,60 +1339,6 @@ private:
         y = std::min(std::max(y, 4.0f), hiY);
     }
 
-    static void drawOverlayValue(GLRenderer& r, const float m[16], float lx, float ly,
-                                 const char* text)
-    {
-        float sx, sy;
-        mapPoint(m, lx, ly, sx, sy);
-        float tw = r.measureTextWidth(text, 9.0f, CSS::FontWeight::Bold);
-        float x = sx - tw * 0.5f;
-        float y = sy - 5.5f;
-        float shadow[4] = {0.0f, 0.0f, 0.0f, 0.55f};
-        drawTextAt(r, text, x + 1.0f, y + 1.0f, shadow, 9.0f, CSS::FontWeight::Bold);
-        float fg[4] = {1.0f, 1.0f, 1.0f, 0.96f};
-        drawTextAt(r, text, x, y, fg, 9.0f, CSS::FontWeight::Bold);
-    }
-
-    void drawContentSize(GLRenderer& r, const BoxMetrics& b, const float m[16])
-    {
-        char ws[16], hs[16], text[48];
-        fmtPx(ws, sizeof(ws), b.cw);
-        fmtPx(hs, sizeof(hs), b.ch);
-        snprintf(text, sizeof(text), "%s \xC3\x97 %s", ws, hs);
-        float sx, sy;
-        mapPoint(m, b.cx + b.cw * 0.5f, b.cy + b.ch * 0.5f, sx, sy);
-        float tw = r.measureTextWidth(text, 9.5f, CSS::FontWeight::Bold);
-        float pw = tw + 14.0f, ph = 20.0f;
-        float x = sx - pw * 0.5f, y = sy - ph * 0.5f;
-        clampOverlayRect(pw, ph, x, y);
-        float bg[4] = {0.055f, 0.061f, 0.082f, 0.80f};
-        float border[4] = {0.30f, 0.60f, 1.0f, 0.60f};
-        float fg[4] = {0.92f, 0.95f, 1.0f, 1.0f};
-        r.drawBorderedRoundedRect(x, y, pw, ph, inspRadii(5.0f), bg, 1.0f, border);
-        drawTextAt(r, text, x + 7.0f, y + 4.0f, fg, 9.5f, CSS::FontWeight::Bold);
-    }
-
-    void drawBandLabels(GLRenderer& r, const BoxMetrics& b, const float m[16])
-    {
-        char buf[24];
-        bool wide = b.w >= 22.0f;
-        bool tall = b.h >= 22.0f;
-        auto label = [&](float lx, float ly, float value) {
-            fmtPx(buf, sizeof(buf), value);
-            drawOverlayValue(r, m, lx, ly, buf);
-        };
-        if (wide && b.mt >= 9.0f) label(b.w * 0.5f, -b.mt * 0.5f, b.mt);
-        if (wide && b.mb >= 9.0f) label(b.w * 0.5f, b.h + b.mb * 0.5f, b.mb);
-        if (tall && b.ml >= 12.0f) label(-b.ml * 0.5f, b.h * 0.5f, b.ml);
-        if (tall && b.mr >= 12.0f) label(b.w + b.mr * 0.5f, b.h * 0.5f, b.mr);
-        if (wide && b.bw >= 9.0f) label(b.w * 0.5f, b.bw * 0.5f, b.bw);
-        if (wide && b.pt >= 9.0f) label(b.w * 0.5f, b.bw + b.pt * 0.5f, b.pt);
-        if (wide && b.pb >= 9.0f) label(b.w * 0.5f, b.h - b.bw - b.pb * 0.5f, b.pb);
-        if (tall && b.pl >= 12.0f) label(b.bw + b.pl * 0.5f, b.h * 0.5f, b.pl);
-        if (tall && b.pr >= 12.0f) label(b.w - b.bw - b.pr * 0.5f, b.h * 0.5f, b.pr);
-        if (b.cw >= 54.0f && b.ch >= 22.0f) drawContentSize(r, b, m);
-    }
-
     struct FlowItem
     {
         float x = 0, y = 0, w = 0, h = 0;
@@ -1572,22 +1521,151 @@ private:
         return label;
     }
 
-    void drawFlowChip(GLRenderer& r, const BoxMetrics& b, const float m[16],
-                      const std::string& text)
+    static void drawOverlayValue(GLRenderer& r, const float m[16], float lx, float ly,
+                                 const char* text)
     {
-        if (text.empty()) return;
         float sx, sy;
-        mapPoint(m, b.cx, b.cy, sx, sy);
-        float tw = r.measureTextWidth(text, 9.5f, CSS::FontWeight::Normal);
-        float w = tw + 14.0f, h = 20.0f;
-        float x = sx + 2.0f;
-        float y = sy - h - 6.0f;
+        mapPoint(m, lx, ly, sx, sy);
+        float tw = r.measureTextWidth(text, 9.0f, CSS::FontWeight::Bold);
+        float x = sx - tw * 0.5f;
+        float y = sy - 5.5f;
+        float shadow[4] = {0.0f, 0.0f, 0.0f, 0.55f};
+        drawTextAt(r, text, x + 1.0f, y + 1.0f, shadow, 9.0f, CSS::FontWeight::Bold);
+        float fg[4] = {1.0f, 1.0f, 1.0f, 0.96f};
+        drawTextAt(r, text, x, y, fg, 9.0f, CSS::FontWeight::Bold);
+    }
+
+    void drawContentSize(GLRenderer& r, const BoxMetrics& b, const float m[16])
+    {
+        char ws[16], hs[16], text[48];
+        fmtPx(ws, sizeof(ws), b.cw);
+        fmtPx(hs, sizeof(hs), b.ch);
+        snprintf(text, sizeof(text), "%s \xC3\x97 %s", ws, hs);
+        float sx, sy;
+        mapPoint(m, b.cx + b.cw * 0.5f, b.cy + b.ch * 0.5f, sx, sy);
+        float tw = r.measureTextWidth(text, 9.5f, CSS::FontWeight::Bold);
+        float pw = tw + 14.0f, ph = 20.0f;
+        float x = sx - pw * 0.5f, y = sy - ph * 0.5f;
+        clampOverlayRect(pw, ph, x, y);
+        float bg[4] = {0.055f, 0.061f, 0.082f, 0.80f};
+        float border[4] = {0.30f, 0.60f, 1.0f, 0.60f};
+        float fg[4] = {0.92f, 0.95f, 1.0f, 1.0f};
+        r.drawBorderedRoundedRect(x, y, pw, ph, inspRadii(5.0f), bg, 1.0f, border);
+        drawTextAt(r, text, x + 7.0f, y + 4.0f, fg, 9.5f, CSS::FontWeight::Bold);
+    }
+
+    void drawBandLabels(GLRenderer& r, const BoxMetrics& b, const float m[16])
+    {
+        char buf[24];
+        bool wide = b.w >= 22.0f;
+        bool tall = b.h >= 22.0f;
+        auto label = [&](float lx, float ly, float value) {
+            fmtPx(buf, sizeof(buf), value);
+            drawOverlayValue(r, m, lx, ly, buf);
+        };
+        if (wide && b.mt >= 9.0f) label(b.w * 0.5f, -b.mt * 0.5f, b.mt);
+        if (wide && b.mb >= 9.0f) label(b.w * 0.5f, b.h + b.mb * 0.5f, b.mb);
+        if (tall && b.ml >= 12.0f) label(-b.ml * 0.5f, b.h * 0.5f, b.ml);
+        if (tall && b.mr >= 12.0f) label(b.w + b.mr * 0.5f, b.h * 0.5f, b.mr);
+        if (wide && b.bw >= 9.0f) label(b.w * 0.5f, b.bw * 0.5f, b.bw);
+        if (wide && b.pt >= 9.0f) label(b.w * 0.5f, b.bw + b.pt * 0.5f, b.pt);
+        if (wide && b.pb >= 9.0f) label(b.w * 0.5f, b.h - b.bw - b.pb * 0.5f, b.pb);
+        if (tall && b.pl >= 12.0f) label(b.bw + b.pl * 0.5f, b.h * 0.5f, b.pl);
+        if (tall && b.pr >= 12.0f) label(b.w - b.bw - b.pr * 0.5f, b.h * 0.5f, b.pr);
+        if (b.cw >= 54.0f && b.ch >= 22.0f) drawContentSize(r, b, m);
+    }
+
+    static std::string nodeSelector(MorphNode* n)
+    {
+        std::string tag = n->type == NodeType::Text ? "text" : ::toString(n->type);
+        if (!n->nodeId.empty()) tag += "#" + n->nodeId;
+        if (!n->className.empty()) tag += "." + n->className;
+        return tag;
+    }
+
+    /// Compact browser-style tooltip for the highlighted element: selector
+    /// (tag/id/classes), border-box size, and the live layout/transform
+    /// styles. Numeric box-model values live in the DevTools panel instead.
+    void drawElementTooltip(GLRenderer& r, MorphNode* n, const BoxMetrics& b, const float m[16],
+                            const std::string& flow)
+    {
+        if (!m_showElementTooltip) return;
+        std::vector<std::string> lines;
+        lines.push_back(nodeSelector(n));
+        char sizeBuf[48];
+        snprintf(sizeBuf, sizeof(sizeBuf), "%.0f \xC3\x97 %.0f", b.w, b.h);
+        lines.push_back(sizeBuf);
+
+        if (!flow.empty())
+        {
+            lines.push_back(flow);
+        }
+        else
+        {
+            std::string disp = "display: ";
+            disp += CSS::toString(n->style.display);
+#ifdef MORPH_FEATURE_POSITION
+            if (n->style.position != CSS::Position::Static)
+            {
+                disp += "  position: ";
+                disp += CSS::toString(n->style.position);
+            }
+#endif
+            lines.push_back(disp);
+            char sides[64];
+            fmtSides(sides, sizeof(sides), b.mt, b.mr, b.mb, b.ml);
+            if (strcmp(sides, "0") != 0)
+                lines.push_back("margin: " + std::string(sides));
+            fmtSides(sides, sizeof(sides), b.pt, b.pr, b.pb, b.pl);
+            if (strcmp(sides, "0") != 0)
+                lines.push_back("padding: " + std::string(sides));
+        }
+#ifdef MORPH_FEATURE_TRANSFORM
+        if (n->style.transformSet && !n->style.cssValue.empty())
+            lines.push_back("transform: " + n->style.cssValue);
+#endif
+
+        float w = 0.0f;
+        for (size_t i = 0; i < lines.size(); i++)
+        {
+            float tw = i == 0 ? r.measureTextWidth(lines[i], 10.0f, CSS::FontWeight::Bold)
+                              : r.measureTextWidth(lines[i], 9.0f, CSS::FontWeight::Normal);
+            w = std::max(w, tw);
+        }
+        w += 18.0f;
+        float h = 11.0f + (float)lines.size() * 13.0f;
+
+        float minX, minY, maxX, maxY;
+        boundsOf(m, b.mx, b.my, b.mw, b.mh, minX, minY, maxX, maxY);
+        float x = minX + 2.0f;
+        float y = minY - h - 8.0f;
+        if (y < 4.0f) y = maxY + 8.0f;
         clampOverlayRect(w, h, x, y);
-        float bg[4] = {0.055f, 0.061f, 0.082f, 0.92f};
-        float border[4] = {0.32f, 0.66f, 1.0f, 0.65f};
-        float fg[4] = {0.84f, 0.90f, 1.0f, 1.0f};
-        r.drawBorderedRoundedRect(x, y, w, h, inspRadii(5.0f), bg, 1.0f, border);
-        drawTextAt(r, text, x + 7.0f, y + 4.5f, fg, 9.5f, CSS::FontWeight::Normal);
+
+        float bg[4] = {0.055f, 0.061f, 0.082f, 0.96f};
+        float border[4] = {0.38f, 0.74f, 1.0f, 0.60f};
+        r.drawBorderedRoundedRect(x, y, w, h, inspRadii(6.0f), bg, 1.0f, border);
+
+        float ty = y + 5.0f;
+        for (size_t i = 0; i < lines.size(); i++)
+        {
+            if (i == 0)
+            {
+                float col[4] = {0.95f, 0.96f, 1.0f, 1.0f};
+                drawTextAt(r, lines[i], x + 9.0f, ty, col, 10.0f, CSS::FontWeight::Bold);
+            }
+            else if (i == 1)
+            {
+                float col[4] = {0.62f, 0.65f, 0.74f, 1.0f};
+                drawTextAt(r, lines[i], x + 9.0f, ty, col, 9.0f, CSS::FontWeight::Normal);
+            }
+            else
+            {
+                float col[4] = {0.72f, 0.84f, 1.0f, 1.0f};
+                drawTextAt(r, lines[i], x + 9.0f, ty, col, 9.0f, CSS::FontWeight::Normal);
+            }
+            ty += 13.0f;
+        }
     }
 
     static void drawSideValue(GLRenderer& r, float cx, float y, const char* text,
@@ -1598,11 +1676,12 @@ private:
     }
 
     /// Browser-style box-model diagram: nested margin, border, padding and
-    /// content boxes with the resolved value on each side. This replaces the
-    /// old T/R/B/L shorthand and shows the content W x H where browsers do.
-    void drawBoxCard(GLRenderer& r, MorphNode* n, const BoxMetrics& b, const float m[16])
+    /// content boxes with the resolved value on each side. Drawn inside the
+    /// Elements panel on a fixed square canvas that stays centered, so the
+    /// bands keep their proportions as the panel resizes.
+    static void drawBoxDiagram(GLRenderer& r, float dx, float dy, float dw, float dh,
+                               const BoxMetrics& b)
     {
-        (void)n;
         char mt[16], mr[16], mb[16], ml[16];
         char pt[16], pr[16], pb[16], pl[16];
         char bws[16], cws[16], chs[16];
@@ -1621,45 +1700,23 @@ private:
         char content[40];
         snprintf(content, sizeof(content), "%s \xC3\x97 %s", cws, chs);
 
-        const float cardW = 232.0f;
-        const float cardH = 178.0f;
+        const float side = std::min(dw, dh);
+        const float fs = std::max(8.0f, std::min(12.0f, side * 0.042f));
+        const float band = std::max(16.0f, side * 0.13f);
+        const float inner = band * 0.72f;
 
-        float minX, minY, maxX, maxY;
-        boundsOf(m, b.mx, b.my, b.mw, b.mh, minX, minY, maxX, maxY);
-        float x = maxX + 10.0f;
-        float y = minY;
-        float limX, limY;
-        overlayLimits(limX, limY);
-        if (x + cardW > limX && minX - cardW - 10.0f >= 4.0f)
-            x = minX - cardW - 10.0f;
-        if (x + cardW > limX)
-        {
-            x = minX;
-            y = maxY + 10.0f;
-        }
-        if (y + cardH > limY)
-            y = minY - cardH - 10.0f;
-        clampOverlayRect(cardW, cardH, x, y);
-
-        drawCard(r, x, y, cardW, cardH);
-        drawSectionLabel(r, x + 10.0f, y + 6.0f, "BOX MODEL");
-
-        const float dx = x + 14.0f;
-        const float dy = y + 26.0f;
-        const float dw = cardW - 28.0f;
-        const float dh = cardH - 40.0f;
-        const float bx = dx + 30.0f;
-        const float by = dy + 22.0f;
-        const float bw = dw - 60.0f;
-        const float bh = dh - 44.0f;
-        const float px = bx + 14.0f;
-        const float py = by + 12.0f;
-        const float pw = bw - 28.0f;
-        const float ph = bh - 24.0f;
-        const float cx = px + 14.0f;
-        const float cy = py + 12.0f;
-        const float cw = pw - 28.0f;
-        const float ch = ph - 24.0f;
+        const float bx = dx + band;
+        const float by = dy + band;
+        const float bw = side - band * 2.0f;
+        const float bh = bw;
+        const float px = bx + inner;
+        const float py = by + inner;
+        const float pw = bw - inner * 2.0f;
+        const float ph = pw;
+        const float cx = px + inner;
+        const float cy = py + inner;
+        const float cw = pw - inner * 2.0f;
+        const float ch = cw;
 
         float marginFill[4] = {1.0f, 0.62f, 0.18f, 0.10f};
         float marginEdge[4] = {1.0f, 0.62f, 0.18f, 0.45f};
@@ -1675,42 +1732,57 @@ private:
         float padLbl[4] = {0.30f, 0.90f, 0.55f, 1.0f};
         float contentLbl[4] = {0.55f, 0.75f, 1.0f, 1.0f};
 
-        r.drawBorderedRoundedRect(dx, dy, dw, dh, inspRadii(4.0f), marginFill, 1.0f, marginEdge);
-        r.drawBorderedRoundedRect(bx, by, bw, bh, inspRadii(3.0f), borderFill, 1.0f, borderEdge);
+        r.drawBorderedRoundedRect(dx, dy, side, side, inspRadii(4.0f), marginFill, 1.0f,
+                                  marginEdge);
+        r.drawBorderedRoundedRect(bx, by, bw, bh, inspRadii(3.0f), borderFill, 1.0f,
+                                  borderEdge);
         r.drawBorderedRoundedRect(px, py, pw, ph, inspRadii(3.0f), padFill, 1.0f, padEdge);
-        r.drawBorderedRoundedRect(cx, cy, cw, ch, inspRadii(2.0f), contentFill, 1.0f, contentEdge);
+        r.drawBorderedRoundedRect(cx, cy, cw, ch, inspRadii(2.0f), contentFill, 1.0f,
+                                  contentEdge);
 
-        drawTextAt(r, "margin", dx + 5.0f, dy + 2.0f, marginLbl, 8.0f, CSS::FontWeight::Bold);
-        drawSideValue(r, dx + dw * 0.5f, dy + 2.0f, mt, valueCol, 8.0f, CSS::FontWeight::Normal);
-        drawSideValue(r, dx + dw * 0.5f, dy + dh - 11.0f, mb, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
-        drawSideValue(r, dx + 15.0f, dy + dh * 0.5f - 4.0f, ml, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
-        drawSideValue(r, dx + dw - 15.0f, dy + dh * 0.5f - 4.0f, mr, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
+        // Top-left band caption; the values sit centered in their bands.
+        drawTextAt(r, "margin", dx + 5.0f, dy + 2.0f, marginLbl, fs * 0.72f,
+                   CSS::FontWeight::Bold);
+        drawTextAt(r, "border", bx + 4.0f, by + 1.0f, borderLbl, fs * 0.72f,
+                   CSS::FontWeight::Bold);
+        drawTextAt(r, "padding", px + 4.0f, py + 1.0f, padLbl, fs * 0.72f,
+                   CSS::FontWeight::Bold);
 
-        drawTextAt(r, "border", bx + 4.0f, by + 1.0f, borderLbl, 8.0f, CSS::FontWeight::Bold);
-        drawSideValue(r, bx + bw * 0.5f, by + 1.0f, bws, valueCol, 8.0f, CSS::FontWeight::Normal);
-        drawSideValue(r, bx + bw * 0.5f, by + bh - 10.0f, bws, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
-        drawSideValue(r, bx + 7.0f, by + bh * 0.5f - 4.0f, bws, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
-        drawSideValue(r, bx + bw - 7.0f, by + bh * 0.5f - 4.0f, bws, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
+        // Values sit dead-center in their band. Shrink a value if it would
+        // otherwise run over the band lines (long margin/padding values on
+        // narrow panels), and keep the content size inside its box.
+        auto valueLabel = [&](float cx, float cy, const char* text, float maxW) {
+            float size = fs;
+            float tw = r.measureTextWidth(text, size, CSS::FontWeight::Normal);
+            if (tw > maxW - 4.0f && tw > 0.0f)
+                size = std::max(6.5f, size * (maxW - 4.0f) / tw);
+            drawSideValue(r, cx, cy - size * 0.5f, text, valueCol, size,
+                          CSS::FontWeight::Normal);
+        };
 
-        drawTextAt(r, "padding", px + 4.0f, py + 1.0f, padLbl, 8.0f, CSS::FontWeight::Bold);
-        drawSideValue(r, px + pw * 0.5f, py + 1.0f, pt, valueCol, 8.0f, CSS::FontWeight::Normal);
-        drawSideValue(r, px + pw * 0.5f, py + ph - 10.0f, pb, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
-        drawSideValue(r, px + 7.0f, py + ph * 0.5f - 4.0f, pl, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
-        drawSideValue(r, px + pw - 7.0f, py + ph * 0.5f - 4.0f, pr, valueCol, 8.0f,
-                      CSS::FontWeight::Normal);
+        valueLabel(dx + side * 0.5f, dy + band * 0.5f, mt, bw);
+        valueLabel(dx + side * 0.5f, dy + side - band * 0.5f, mb, bw);
+        valueLabel(dx + band * 0.5f, dy + side * 0.5f, ml, band);
+        valueLabel(dx + side - band * 0.5f, dy + side * 0.5f, mr, band);
 
-        drawSideValue(r, cx + cw * 0.5f, cy + 3.0f, "content", contentLbl, 7.5f,
+        valueLabel(bx + bw * 0.5f, by + inner * 0.5f, bws, bw);
+        valueLabel(bx + bw * 0.5f, by + bh - inner * 0.5f, bws, bw);
+        valueLabel(bx + inner * 0.5f, by + bh * 0.5f, bws, inner);
+        valueLabel(bx + bw - inner * 0.5f, by + bh * 0.5f, bws, inner);
+
+        valueLabel(px + pw * 0.5f, py + inner * 0.5f, pt, pw);
+        valueLabel(px + pw * 0.5f, py + ph - inner * 0.5f, pb, pw);
+        valueLabel(px + inner * 0.5f, py + ph * 0.5f, pl, inner);
+        valueLabel(px + pw - inner * 0.5f, py + ph * 0.5f, pr, inner);
+
+        float contentFs = fs + 1.5f;
+        float contentW = r.measureTextWidth(content, contentFs, CSS::FontWeight::Bold);
+        if (contentW > cw - 8.0f && contentW > 0.0f)
+            contentFs = std::max(7.0f, contentFs * (cw - 8.0f) / contentW);
+        drawSideValue(r, cx + cw * 0.5f, cy + 3.0f, "content", contentLbl, fs * 0.68f,
                       CSS::FontWeight::Bold);
-        drawSideValue(r, cx + cw * 0.5f, cy + ch * 0.5f - 3.0f, content, valueCol, 10.0f,
-                      CSS::FontWeight::Bold);
+        drawSideValue(r, cx + cw * 0.5f, cy + ch * 0.5f - contentFs * 0.5f, content,
+                      valueCol, contentFs, CSS::FontWeight::Bold);
     }
 
     void drawOverlay(GLRenderer& r, MorphNode* n, bool locked)
@@ -1773,18 +1845,8 @@ private:
         drawHaloOutline(r, ox, oy, b.w, b.h, locked ? 1.5f : 1.0f, edge);
 
         if (pushed) r.popTransform();
-
-        if (m_showBoxLabels)
-        {
-            drawBandLabels(r, b, m);
-            // Hovering shows the full card while nothing is locked; once an
-            // element is selected only it gets the card, so two highlights
-            // never fight over the same corner.
-            if (locked || !selectedNode)
-                drawBoxCard(r, n, b, m);
-        }
-        if (!flow.empty())
-            drawFlowChip(r, b, m, flow);
+        if (m_showElementTooltip) drawBandLabels(r, b, m);
+        drawElementTooltip(r, n, b, m, flow);
     }
 
     // drawText treats y as "top of text area" — baseline = y + fontSize.
@@ -2473,10 +2535,11 @@ private:
                    px + 18, y0 + 9.0f, btnCol, 12.0f, CSS::FontWeight::Bold);
 
         float cy = y0 + 42.0f;
+        float infoH = 76.0f;
         if (selectedNode) {
-            drawNodeInfo(r, px, cy, pw, selectedNode);
+            infoH = drawNodeInfo(r, px, cy, pw, selectedNode);
         } else if (hoveredNode) {
-            drawNodeInfo(r, px, cy, pw, hoveredNode);
+            infoH = drawNodeInfo(r, px, cy, pw, hoveredNode);
         } else {
             drawCard(r, px + 10, cy, pw - 20, 76);
             float hintCol[4] = {0.46f, 0.49f, 0.59f, 1.0f};
@@ -2484,7 +2547,6 @@ private:
             drawTextAt(r, "to inspect it live", px + 22, cy + 31, hintCol, 11.0f, CSS::FontWeight::Normal);
             drawTextAt(r, "Click to lock the selection", px + 22, cy + 48, hintCol, 11.0f, CSS::FontWeight::Normal);
         }
-        const float infoH = (selectedNode || hoveredNode) ? 435.0f : 76.0f;
         return 42.0f + infoH + 8.0f;
     }
 
@@ -2600,9 +2662,9 @@ private:
         drawSwitch(r, px + pw - 58.0f, ty + 34.0f, m_highlightRepaints);
         drawTextAt(r, "Layout overlay", px + 22, ty + 64.0f, lbl, 11.0f, CSS::FontWeight::Normal);
         drawSwitch(r, px + pw - 58.0f, ty + 62.0f, m_showLayoutOverlay);
-        drawTextAt(r, "Box model labels", px + 22, ty + 92.0f, lbl, 11.0f,
+        drawTextAt(r, "Element tooltip", px + 22, ty + 92.0f, lbl, 11.0f,
                    CSS::FontWeight::Normal);
-        drawSwitch(r, px + pw - 58.0f, ty + 90.0f, m_showBoxLabels);
+        drawSwitch(r, px + pw - 58.0f, ty + 90.0f, m_showElementTooltip);
         return ty + 118.0f + 8.0f - y0;
     }
 
@@ -3165,8 +3227,8 @@ private:
         }
     }
 
-    void drawNodeInfo(GLRenderer& r, float px, float y0, float pw, MorphNode* n) {
-        if (!n) return;
+    float drawNodeInfo(GLRenderer& r, float px, float y0, float pw, MorphNode* n) {
+        if (!n) return 0.0f;
         auto& s = n->style;
 
         float cardX = px + 10, cardW = pw - 20;
@@ -3174,6 +3236,7 @@ private:
         float white[4] = {0.95f, 0.95f, 0.98f, 1.0f};
         float y = y0;
         char buf[160];
+        BoxMetrics bm = measureBox(n);
 
         // ── ELEMENT card ──
         float cardH = 88.0f;
@@ -3220,8 +3283,18 @@ private:
         drawTextAt(r, idc.empty() ? "div" : idc, px + 22, y + 68, idCol, 10.0f, CSS::FontWeight::Normal);
         y += cardH + 8.0f;
 
+        // ── BOX MODEL card ──
+        // Fixed-size square diagram, centered in the card. It keeps its
+        // proportions and does not stretch or grow when the panel resizes.
+        float boxSide = std::min(cardW - 28.0f, 272.0f);
+        float boxX = cardX + (cardW - boxSide) * 0.5f;
+        cardH = 26.0f + boxSide + 14.0f;
+        drawCard(r, cardX, y, cardW, cardH);
+        drawSectionLabel(r, px + 22, y + 6, "BOX MODEL");
+        drawBoxDiagram(r, boxX, y + 26.0f, boxSide, boxSide, bm);
+        y += cardH + 8.0f;
+
         // ── LAYOUT card ──
-        BoxMetrics bm = measureBox(n);
 #ifdef MORPH_FEATURE_BORDER
         int layoutRows = 6;
 #else
@@ -3285,5 +3358,6 @@ private:
         drawRow(r, px + 22, ry, "Font Size", buf, valCol); ry += 17.0f;
         drawRow(r, px + 22, ry, "Weight", CSS::toString(s.fontWeight), valCol); ry += 17.0f;
         drawRow(r, px + 22, ry, "Align", CSS::toString(s.textAlign), valCol);
+        return y + cardH - y0;
     }
 };
