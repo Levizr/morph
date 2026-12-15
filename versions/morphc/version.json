@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
-  "changelog": "Initial morphc release — Rust rewrite of Python toolchain",
-  "breaking": false
+  "version": "0.5.0",
+  "changelog": "Major release: CSS Grid, window routing, expanded JavaScript support, Forge renderer, platform APIs, DevTools, and a new project layout. See CHANGELOG.md for details.",
+  "breaking": true
 }

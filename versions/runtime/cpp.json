@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
-  "changelog": "Initial C++ runtime release",
-  "breaking": false
+  "version": "0.5.0",
+  "changelog": "Major runtime update: CSS Grid, window APIs, expanded JavaScript types, platform APIs, Forge improvements, and stricter build contracts. See CHANGELOG.md for details.",
+  "breaking": true
 }
