@@ -45,6 +45,7 @@ curl -fsSL https://morph.levizr.com/install.sh | sh
 
 - Detects Linux (x64/arm64), macOS (Apple Silicon), and Windows (x64).
 - Installs `morph` to `~/.local/bin` and prints PATH setup if needed.
+- Verifies the downloaded archive against the release's published `checksums.txt` and refuses to install on a mismatch.
 - Pin an exact version with `MORPH_VERSION=1.2.3` or change the install dir with `MORPH_INSTALL_DIR=/path/to/bin`.
 - If no prebuilt binary exists for your platform (e.g. Intel Macs), the script prints Cargo/source instructions instead.
 

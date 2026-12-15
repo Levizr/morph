@@ -67,7 +67,7 @@ In-bounds:
 - `docs/future/*/*.md` status headers (`production` / `beta` / `development` / `future` — see `docs/future/index.md:36`)
 - `docs/future/index.md` table rows
 - `help/*.md` Python-era leftovers
-- `docs/docs.registry.json` + `docs/dev.registry.json` **only if** you move/delete a page (keep slugs/keywords in sync per `AGENTS.md` §4)
+- `docs/docs.registry.json` + `docs/dev.registry.json` **only if** you move/delete a page (keep slugs/keywords in sync per the docs discipline in `CONTRIBUTING.md`)
 
 Out-of-bounds (do **not** do in this PR):
 
@@ -98,7 +98,7 @@ cargo test --workspace
 
 ### Tips for first-time contributors
 
-- Read `AGENTS.md` §4 (docs discipline) and `CONTRIBUTING.md` before opening the PR.
+- Read the docs discipline and verification sections in `CONTRIBUTING.md` before opening the PR.
 - Keep PRs focused — one page group per PR is fine, e.g. "docs: mark multi-window shipped, drop stale morph-actions claim".
 - If a page is genuinely half-shipped / half-future (like `dynamic-styles.md`), copy its format: `**Status:** future … **Shipped parts:** …` + `## 1. What Works Today (Shipped)` — that's the house style.
 - Open a draft PR early if unsure whether something is "history worth keeping" vs "stale, delete it" — maintainers will guide.

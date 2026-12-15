@@ -1,6 +1,6 @@
 [package]
 name = "morphc"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "Morph Compiler — Rust rewrite of Morph toolchain"
 authors = ["Piyush"]
@@ -12,13 +12,13 @@ name = "morph"
 path = "src/main.rs"
 
 [dependencies]
-morph-config = { path = "../morph-config", version = "0.1.0" }
-morph-cache = { path = "../morph-cache", version = "0.1.0" }
-morph-parser = { path = "../morph-parser", version = "0.1.0" }
-morph-ir = { path = "../morph-ir", version = "0.1.0" }
-morph-codegen = { path = "../morph-codegen", version = "0.1.0" }
-morph-build = { path = "../morph-build", version = "0.1.0" }
-morpher = { path = "../morpher", version = "0.1.0" }
+morph-config = { path = "../morph-config", version = "0.5.0" }
+morph-cache = { path = "../morph-cache", version = "0.5.0" }
+morph-parser = { path = "../morph-parser", version = "0.5.0" }
+morph-ir = { path = "../morph-ir", version = "0.5.0" }
+morph-codegen = { path = "../morph-codegen", version = "0.5.0" }
+morph-build = { path = "../morph-build", version = "0.5.0" }
+morpher = { path = "../morpher", version = "0.5.0" }
 clap = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

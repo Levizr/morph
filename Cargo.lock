@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "morph-build"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "reqwest",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "morph-cache"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "morph-codegen"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "morph-config",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "morph-config"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "semver",
@@ -1441,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "morph-ir"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "morph-parser",
@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "morph-parser"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "lightningcss",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "morphc"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "morpher"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "morph-config",

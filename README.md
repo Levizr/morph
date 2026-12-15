@@ -21,7 +21,7 @@ No browser. No Electron. No WebView. Just a lightweight native binary.
 [![Rust](https://img.shields.io/badge/Rust-1.85+-f74c00?style=flat-square&logo=rust&logoColor=white)](https://rust-lang.org)
 [![C++](https://img.shields.io/badge/C++-23-4da6ff?style=flat-square&logo=cplusplus&logoColor=white)](https://isocpp.org)
 [![OpenGL](https://img.shields.io/badge/OpenGL-3.3-f06449?style=flat-square)](https://opengl.org)
-[![Version](https://img.shields.io/badge/version-0.1.0-7c6af5?style=flat-square)]()
+[![Version](https://img.shields.io/badge/version-0.5.0-7c6af5?style=flat-square)]()
 [![Sponsor](https://img.shields.io/badge/Sponsor-morph.levizr.com-3395ff?style=flat-square&logo=razorpay)](https://morph.levizr.com/sponsor)
 
 <br/>
@@ -111,7 +111,7 @@ Morph is a great fit when you need:
 - A project where you want HTML/CSS for layout but don't want the overhead of a browser engine
 - A learning project to explore how compilers, renderers, and UI frameworks work under the hood
 
-Morph may **not** be the right choice yet if you need a battle-tested production framework — it's still in early development (v0.1.0).
+Morph may **not** be the right choice yet if you need a battle-tested production framework — it's still in early development (v0.5.0).
 
 ---
 
@@ -192,38 +192,37 @@ To dive deeper, see:
 - [Architecture overview](docs/concepts/architecture.md)
 - [How it works (detailed)](docs/concepts/how-it-works.md)
 - [Dev mode vs Build mode](docs/concepts/dev-mode.md)
+- [Changelog](CHANGELOG.md)
 
 ---
 
-## Current Status (v0.1.0)
+## Current Status (v0.5.0)
 
 Morph is in **early development** and actively being built. Here's where things stand:
 
-**Working:** fully Rust-native CLI (`morph`), CSS parsing, Tailwind, flexbox, layout engine, image rendering, event system, scrollbars, hover/active states, CSS transitions and animations, transforms, DevTools panel, reactive state (`morphState`), effects, async/await, coroutine task scheduler, `fetch()` API, TypeScript-to-C++ translator (Oxc + `morpher`), native C++ interop, dual renderers (Flash and Forge), compositor thread, dev-mode hot reload over loopback IPC, and more.
+**Working:** fully Rust-native CLI (`morph`), CSS parsing, Tailwind, flexbox and CSS Grid, browser-grade positioned layout, two-axis scrolling, gradients/shadows/outlines, responsive media queries, image rendering, event system, hover/active states, CSS transitions and animations, transforms, DevTools (docked/windowed panels, inspect overlays, Elements/Rendering/Logs/Network), reactive state (`morphState`), effects, async/await, coroutine task scheduler, `fetch()` API, expanded JavaScript runtime (Date, RegExp, Map/Set, JSON, URL), TypeScript-to-C++ translator (Oxc + `morpher`), native C++ interop, multi-window routing and navigation, platform APIs (storage, clipboard, dialogs), dual renderers (Flash and Forge), compositor thread, and dev-mode hot reload over loopback IPC.
 
 **Needs help — great places to contribute:**
 
 | Area | Difficulty | What's needed |
 |---|---|---|
-| **CSS style resolver** | Medium | Full cascade + selector matching at runtime |
+| **CSS cascade and selectors** | Medium | Full rule merging plus sibling/attribute/structural selectors |
 | **TS→C++ translator** | Medium | Broaden supported JS surface area |
-| **Forge renderer tile pool** | Hard | Content-keyed tile caching, LRU, scroll-shift |
-| **`position: relative/fixed`** | Medium | Offset and viewport-relative positioning |
-| **Tests** | Easy | Increase coverage for layout, translator, runtime |
+| **Keyed list reconciliation** | Medium | Harden insert/remove/reorder edge cases |
+| **Runtime tests** | Easy | Increase coverage for layout, translator, runtime |
 
 For a full breakdown, see the [development guide](help/development.md) or browse the [docs](docs/).
 
 ---
 
-## Roadmap (v0.1.0)
+## Roadmap (v0.5.0)
 
-- [ ] CSS style resolver — full cascade + selector matching
+- [ ] Full CSS cascade and broader selector coverage
 - [ ] Broader TS→C++ translator coverage
-- [ ] `position: relative` / `fixed` / `sticky`
-- [ ] Forge tile pool — LRU caching + scroll-shift remap
-- [ ] `margin` collapse
+- [ ] `margin` collapse and remaining CSS properties
+- [ ] Harden keyed list reconciliation and semantic linting
 
-See the full [roadmap](docs/roadmap/under-construction.md) and [future proposals](docs/future/index.md) for what's beyond v0.1.0.
+See the full [roadmap](docs/roadmap/under-construction.md) and [future proposals](docs/future/index.md) for what's beyond v0.5.0.
 
 ---
 

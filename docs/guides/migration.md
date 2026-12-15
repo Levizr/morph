@@ -53,7 +53,7 @@ cargo install --path crates/morphc
   "output": "dist/",
   "window": { "width": 800, "height": 600, "title": "My App" },
   "renderer": "flash",
-  "runtime": { "type": "cpp", "version": "0.1.0" },
+  "runtime": { "type": "cpp", "version": "0.5.0" },
   "build": {
     "upx": true,
     "cxx": "",
@@ -78,8 +78,8 @@ Generated on first `morph dev`/`build`/`install`. Commits exact runtime version 
 
 ```json
 {
-  "runtime": { "type": "cpp", "version": "0.1.0", "sha256": "...", "downloaded_at": "..." },
-  "generated_by": "morph 0.3.0",
+  "runtime": { "type": "cpp", "version": "0.5.0", "sha256": "...", "downloaded_at": "..." },
+  "generated_by": "morph 0.5.0",
   "generated_at": "..."
 }
 ```
@@ -145,7 +145,7 @@ morph build --static --no-upx --output bin/
 
 - Runtime published as GitHub Releases (tagged by `versions/runtime/cpp.json`)
 - Global cache at `~/.morph/cache/runtimes/cpp/vX.Y.Z/`
-- Project symlinks to cache: `.morph/runtime/ → ~/.morph/cache/runtimes/cpp/v0.1.0/`
+- Project symlinks to cache: `.morph/runtime/ → ~/.morph/cache/runtimes/cpp/v0.5.0/`
 - `morph.lock` pins exact version
 - `morph install` downloads explicitly
 - `morph update --runtime` upgrades

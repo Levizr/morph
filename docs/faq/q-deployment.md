@@ -31,7 +31,7 @@ Pin the runtime version and commit the lock file:
 
 ```json
 {
-  "runtime": { "type": "cpp", "version": "0.2.0" }
+  "runtime": { "type": "cpp", "version": "0.5.0" }
 }
 ```
 

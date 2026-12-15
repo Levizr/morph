@@ -53,6 +53,22 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
+/// Find the SHA-256 entry for `filename` in a `sha256sum`-style checksum list.
+///
+/// Accepts the usual `<hash>  <name>` format, optional `*` binary markers, and
+/// paths that contain the file name.
+pub fn find_checksum(list: &str, filename: &str) -> Option<String> {
+    list.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?;
+        let name = name.strip_prefix('*').unwrap_or(name);
+        let name = name.rsplit('/').next().unwrap_or(name);
+        let valid_hash = hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit());
+        (name == filename && valid_hash).then(|| hash.to_ascii_lowercase())
+    })
+}
+
 /// Download runtime from GitHub Releases, resolving in order:
 ///   1. a *matching-version* nearby local `runtime/{type}/` (dev)
 ///   2. global cache `~/.morph/cache/runtimes/{type}/v{version}/` (version-verified)
@@ -105,6 +121,28 @@ pub fn download_runtime(runtime_type: &str, version: &str) -> Result<PathBuf> {
     // Verify not HTML error page
     if bytes.starts_with(b"<!DOCTYPE") || bytes.starts_with(b"<html") {
         anyhow::bail!("download returned HTML (release not found): {url}");
+    }
+
+    // Verify against the published checksum list when available. Releases
+    // published before checksums.txt existed fall back to a warning.
+    let asset = format!("morph-runtime-{runtime_type}-v{version}.tar.gz");
+    let checksum_url = format!(
+        "https://github.com/Levizr/morph/releases/download/runtime-{runtime_type}-v{version}/checksums.txt"
+    );
+    match download_bytes(&checksum_url) {
+        Ok(list) => {
+            let list = String::from_utf8_lossy(&list);
+            let expected = find_checksum(&list, &asset)
+                .ok_or_else(|| anyhow::anyhow!("checksums.txt has no entry for {asset}"))?;
+            let got = sha256_bytes(&bytes);
+            if got != expected {
+                anyhow::bail!("checksum mismatch for {asset}: expected {expected}, got {got}");
+            }
+            println!("  ✓ Checksum verified");
+        }
+        Err(_) => {
+            println!("  ℹ checksum file not available — skipping verification");
+        }
     }
 
     std::fs::create_dir_all(&cached_dir)?;
@@ -302,13 +340,17 @@ fn runtime_tree_hash(dir: &Path) -> String {
 /// Copy `local` into `cached_dir` when the cached copy is missing, unmarked,
 /// or content-different from the working tree. Returns true when the cache
 /// was (re)written.
+fn cache_dir_matches(dir: &Path, runtime_type: &str, version: &str) -> bool {
+    read_runtime_manifest(dir, runtime_type).is_some_and(|v| v == version)
+}
+
 fn sync_cache_from_local(
     local: &Path,
     cached_dir: &Path,
     runtime_type: &str,
     version: &str,
 ) -> Result<bool> {
-    let fresh = !is_runtime_cached(runtime_type, version)
+    let fresh = !cache_dir_matches(cached_dir, runtime_type, version)
         || runtime_tree_hash(local) != runtime_tree_hash(cached_dir);
     if fresh {
         cache_local_runtime(local, cached_dir, runtime_type, version)?;
@@ -654,19 +696,19 @@ mod tests {
         let cached = root.join("cached");
         write_tree(
             &local,
-            &[("style/style.h", "new"), ("manifest.json", r#"{"version":"0.1.0"}"#)],
+            &[("style/style.h", "new"), ("manifest.json", r#"{"version":"0.5.0"}"#)],
         );
         write_tree(
             &cached,
             &[
                 ("core/node/style.h", "old"),
-                ("manifest.json", r#"{"version":"0.1.0","runtime_type":"cpp"}"#),
+                ("manifest.json", r#"{"version":"0.5.0","runtime_type":"cpp"}"#),
             ],
         );
-        assert!(sync_cache_from_local(&local, &cached, "cpp", "0.1.0").unwrap());
+        assert!(sync_cache_from_local(&local, &cached, "cpp", "0.5.0").unwrap());
         assert!(!cached.join("core/node/style.h").exists(), "stale file removed");
         assert_eq!(std::fs::read_to_string(cached.join("style/style.h")).unwrap(), "new");
-        assert!(is_runtime_cached_for_dir(&cached, "cpp", "0.1.0"));
+        assert!(is_runtime_cached_for_dir(&cached, "cpp", "0.5.0"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -679,10 +721,10 @@ mod tests {
         write_tree(&cached, &[("style/style.h", "same")]);
         std::fs::write(
             cached.join("manifest.json"),
-            r#"{"version":"0.1.0","runtime_type":"cpp","sha256":"local","size":0,"cached_at":"1"}"#,
+            r#"{"version":"0.5.0","runtime_type":"cpp","sha256":"local","size":0,"cached_at":"1"}"#,
         )
         .unwrap();
-        assert!(!sync_cache_from_local(&local, &cached, "cpp", "0.1.0").unwrap());
+        assert!(!sync_cache_from_local(&local, &cached, "cpp", "0.5.0").unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -699,7 +741,7 @@ mod tests {
                 ("bin/morph_devrt", "binary"),
             ],
         );
-        assert!(sync_cache_from_local(&local, &cached, "cpp", "0.1.0").unwrap());
+        assert!(sync_cache_from_local(&local, &cached, "cpp", "0.5.0").unwrap());
         assert!(cached.join("dev/main.cpp").exists());
         assert!(!cached.join("dev/build").exists(), "cmake tree must not be cached");
         assert!(!cached.join("bin").exists(), "dev binary must not be cached");
@@ -722,9 +764,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn checksum_list_parsing() {
+        let list = "\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  morph-linux-x64.tar.gz
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *morph-windows-x64.tar.gz
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  ./dist/morph-macos-arm64.tar.gz
+not-a-hash  morph-broken.tar.gz
+";
+        assert_eq!(find_checksum(list, "morph-linux-x64.tar.gz"), Some("a".repeat(64)));
+        assert_eq!(find_checksum(list, "morph-windows-x64.tar.gz"), Some("b".repeat(64)));
+        assert_eq!(find_checksum(list, "morph-macos-arm64.tar.gz"), Some("c".repeat(64)));
+        assert_eq!(find_checksum(list, "morph-broken.tar.gz"), None);
+        assert_eq!(find_checksum(list, "missing.tar.gz"), None);
+    }
+
     /// Manifest check against an explicit dir (the global helper reads the
     /// shared `~/.morph` cache, which tests must not touch).
     fn is_runtime_cached_for_dir(dir: &Path, runtime_type: &str, version: &str) -> bool {
-        read_runtime_manifest(dir, runtime_type).is_some_and(|v| v == version)
+        cache_dir_matches(dir, runtime_type, version)
     }
 }

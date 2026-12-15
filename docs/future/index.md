@@ -93,6 +93,6 @@ Landed already — kept for the design record.
 
 ## How to influence the roadmap
 
-Open an issue or PR — see [Contributing](../../CONTRIBUTING.md). The most impactful areas right now are the **CSS cascade**, **TS→C++ translator coverage**, and the **Forge tile pool**.
+Open an issue or PR — see [Contributing](../../CONTRIBUTING.md). The most impactful areas right now are the **CSS cascade and selector coverage**, **TS→C++ translator coverage**, and **runtime test coverage**.
 
 **Have an idea or a feature you need?** See [Suggestions](tooling/suggestions.md) — or email us directly at [suggestions.morph@levizr.com](mailto:suggestions.morph@levizr.com).

@@ -155,17 +155,17 @@ Shows size of `.morph/cache/` and prompts to clear. Global cache `~/.morph/cache
 
 Two independent versions:
 
-- **morph binary** — the CLI tool (e.g., `v0.3.0`)
-- **Runtime** — the C++ runtime source (e.g., `v0.2.0`)
+- **morph binary** — the CLI tool (e.g., `v0.5.0`)
+- **Runtime** — the C++ runtime source (e.g., `v0.5.0`)
 
 ### Version Files (Release Triggers)
 
 ```json
 // versions/runtime/cpp.json
 {
-  "version": "0.3.0",
-  "changelog": "Added signal() support, improved render performance",
-  "breaking": false
+  "version": "0.5.0",
+  "changelog": "Major runtime update with CSS Grid, window APIs, and expanded JavaScript support.",
+  "breaking": true
 }
 ```
 
@@ -174,10 +174,15 @@ Edit the file, push to `main`, GitHub Actions builds automatically. No manual tr
 ### Compatibility Matrix
 
 ```
-morph v0.3.0 + runtime v0.2.0 → ✓ Works
-morph v0.3.0 + runtime v0.1.0 → ⚠ Deprecated (update recommended)
-morph v0.3.0 + runtime v0.4.0 → ✗ Incompatible (update morph)
+morph v0.5.0 + runtime v0.5.0 → ✓ Works
+morph v0.5.0 + runtime v0.1.0 → ⚠ Deprecated (update recommended)
+morph v0.5.0 + runtime v1.0.0 → ✗ Incompatible (update morph)
 ```
+
+The current rule rejects a runtime with a different major version, and warns
+when the runtime is more than two minor versions behind the compiler. A warning
+does not stop `morph dev` or `morph build`; use `morph update --runtime` to move
+the project to the current runtime.
 
 ### `morph.lock`
 
@@ -185,8 +190,8 @@ Generated on first `install`/`dev`/`build`:
 
 ```json
 {
-  "runtime": { "type": "cpp", "version": "0.1.0", "sha256": "...", "downloaded_at": "..." },
-  "generated_by": "morph 0.3.0",
+  "runtime": { "type": "cpp", "version": "0.5.0", "sha256": "...", "downloaded_at": "..." },
+  "generated_by": "morph 0.5.0",
   "generated_at": "..."
 }
 ```

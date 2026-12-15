@@ -38,15 +38,52 @@ jobs:
       - name: Check version changes
         id: check
         run: |
+          CARGO_VER=$(awk '/^\[package\]/{f=1} f && /^version =/{gsub(/"/, "", $3); print $3; exit}' crates/morphc/Cargo.toml)
+          MORPHC_VER=$(python3 -c 'import json; print(json.load(open("versions/morphc/version.json"))["version"])')
+          RUNTIME_VER=$(python3 -c 'import json; print(json.load(open("versions/runtime/cpp.json"))["version"])')
+          MANIFEST_VER=$(python3 -c 'import json; print(json.load(open("runtime/cpp/manifest.json"))["version"])')
+
+          if [ "$MORPHC_VER" != "$CARGO_VER" ]; then
+            echo "::error::versions/morphc/version.json is $MORPHC_VER but crates/morphc/Cargo.toml is $CARGO_VER"
+            exit 1
+          fi
+          if [ "$RUNTIME_VER" != "$MANIFEST_VER" ]; then
+            echo "::error::versions/runtime/cpp.json is $RUNTIME_VER but runtime/cpp/manifest.json is $MANIFEST_VER"
+            exit 1
+          fi
+          for manifest in crates/*/Cargo.toml; do
+            CRATE_VER=$(awk '/^\[package\]/{f=1} f && /^version =/{gsub(/"/, "", $3); print $3; exit}' "$manifest")
+            if [ "$CRATE_VER" != "$MORPHC_VER" ]; then
+              echo "::error::$manifest is $CRATE_VER but morphc is $MORPHC_VER"
+              exit 1
+            fi
+          done
+
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TYPE="${{ inputs.release_type }}"
             VER="${{ inputs.version }}"
             if [[ "$TYPE" == "morphc" || "$TYPE" == "both" ]]; then
+              if [ "$VER" != "$CARGO_VER" ]; then
+                echo "::error::requested morphc $VER does not match Cargo.toml $CARGO_VER"
+                exit 1
+              fi
+              if ! grep -qF "## [$VER]" CHANGELOG.md; then
+                echo "::error::CHANGELOG.md has no section for $VER"
+                exit 1
+              fi
               echo "morphc_changed=true" >> $GITHUB_OUTPUT
               echo "morphc_version=$VER" >> $GITHUB_OUTPUT
               echo "morphc_changelog=Manual release v$VER" >> $GITHUB_OUTPUT
             fi
             if [[ "$TYPE" == "runtime" || "$TYPE" == "both" ]]; then
+              if [ "$VER" != "$RUNTIME_VER" ]; then
+                echo "::error::requested runtime $VER does not match runtime manifest $RUNTIME_VER"
+                exit 1
+              fi
+              if ! grep -qF "## [$VER]" CHANGELOG.md; then
+                echo "::error::CHANGELOG.md has no section for $VER"
+                exit 1
+              fi
               echo "runtime_changed=true" >> $GITHUB_OUTPUT
               echo "runtime_version=$VER" >> $GITHUB_OUTPUT
               echo "runtime_changelog=Manual release v$VER" >> $GITHUB_OUTPUT
@@ -58,20 +95,76 @@ jobs:
           echo "$CHANGED"
 
           if echo "$CHANGED" | grep -q "versions/morphc/version.json"; then
+            if ! grep -qF "## [$MORPHC_VER]" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md has no section for $MORPHC_VER"
+              exit 1
+            fi
             echo "morphc_changed=true" >> $GITHUB_OUTPUT
-            echo "morphc_version=$(python3 -c 'import json; print(json.load(open("versions/morphc/version.json"))["version"])')" >> $GITHUB_OUTPUT
+            echo "morphc_version=$MORPHC_VER" >> $GITHUB_OUTPUT
             echo "morphc_changelog=$(python3 -c 'import json; print(json.load(open("versions/morphc/version.json"))["changelog"])')" >> $GITHUB_OUTPUT
           fi
 
           if echo "$CHANGED" | grep -q "versions/runtime/cpp.json"; then
+            if ! grep -qF "## [$RUNTIME_VER]" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md has no section for $RUNTIME_VER"
+              exit 1
+            fi
             echo "runtime_changed=true" >> $GITHUB_OUTPUT
-            echo "runtime_version=$(python3 -c 'import json; print(json.load(open("versions/runtime/cpp.json"))["version"])')" >> $GITHUB_OUTPUT
+            echo "runtime_version=$RUNTIME_VER" >> $GITHUB_OUTPUT
             echo "runtime_changelog=$(python3 -c 'import json; print(json.load(open("versions/runtime/cpp.json"))["changelog"])')" >> $GITHUB_OUTPUT
           fi
 
+  # ── Tests must pass before any release is published ──────────────────
+  test:
+    needs: detect
+    if: needs.detect.outputs.morphc_changed == 'true' || needs.detect.outputs.runtime_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Workspace tests
+        run: cargo test -j 1 --workspace
+
+  # ── Publish Rust workspace crates to crates.io ──────────────────────
+  publish-crates:
+    needs: [detect, test]
+    if: needs.detect.outputs.morphc_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ needs.detect.outputs.morphc_version }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is not configured"
+            exit 1
+          fi
+          # Publish in dependency order. Skip versions that already exist so a
+          # rerun after a partial failure can continue safely.
+          for crate in morph-config morph-parser morpher morph-ir morph-codegen morph-build morph-cache morphc; do
+            if curl -fsS -H "User-Agent: morph-release-ci (https://github.com/Levizr/morph)" \
+              "https://crates.io/api/v1/crates/$crate/$VERSION" > /dev/null 2>&1; then
+              echo "$crate $VERSION is already published; skipping"
+              continue
+            fi
+            cargo publish --locked -p "$crate"
+          done
+
   # ── Build morphc binary per platform ────────────────────────────────
   build-morphc:
-    needs: detect
+    needs: [detect, test]
     if: needs.detect.outputs.morphc_changed == 'true'
     strategy:
       fail-fast: false
@@ -131,8 +224,8 @@ jobs:
 
   # ── Publish morphc release (collect all artifacts) ─────────────────
   publish-morphc:
-    needs: [detect, build-morphc]
-    if: needs.build-morphc.result == 'success'
+    needs: [detect, build-morphc, publish-crates]
+    if: needs.build-morphc.result == 'success' && needs.publish-crates.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -146,19 +239,34 @@ jobs:
           ls -la artifacts/*/
           cp artifacts/morph-*/*.tar.gz .
 
+      - name: Generate checksums
+        run: sha256sum morph-*.tar.gz install.sh > checksums.txt
+
+      - name: Extract release notes
+        env:
+          VERSION: ${{ needs.detect.outputs.morphc_version }}
+          FALLBACK: ${{ needs.detect.outputs.morphc_changelog }}
+        run: |
+          awk -v heading="## [$VERSION]" \
+            'index($0, heading) == 1 { found = 1 } found && /^## \[/ && index($0, heading) != 1 { exit } found' \
+            CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf '%s\n' "$FALLBACK" > release-notes.md
+          fi
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "v${{ needs.detect.outputs.morphc_version }}" \
             --repo Levizr/morph \
-            morph-*.tar.gz install.sh \
+            morph-*.tar.gz install.sh checksums.txt \
             --title "morphc v${{ needs.detect.outputs.morphc_version }}" \
-            --notes "${{ needs.detect.outputs.morphc_changelog }}"
+            --notes-file release-notes.md
 
   # ── Package and release C++ runtime ────────────────────────────────
   publish-runtime:
-    needs: detect
+    needs: [detect, test]
     if: needs.detect.outputs.runtime_changed == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -168,6 +276,19 @@ jobs:
         run: |
           tar czf morph-runtime-cpp-v${{ needs.detect.outputs.runtime_version }}.tar.gz \
             -C runtime/cpp .
+          sha256sum morph-runtime-cpp-v${{ needs.detect.outputs.runtime_version }}.tar.gz > checksums.txt
+
+      - name: Extract release notes
+        env:
+          VERSION: ${{ needs.detect.outputs.runtime_version }}
+          FALLBACK: ${{ needs.detect.outputs.runtime_changelog }}
+        run: |
+          awk -v heading="## [$VERSION]" \
+            'index($0, heading) == 1 { found = 1 } found && /^## \[/ && index($0, heading) != 1 { exit } found' \
+            CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf '%s\n' "$FALLBACK" > release-notes.md
+          fi
 
       - name: Create GitHub release
         env:
@@ -175,6 +296,6 @@ jobs:
         run: |
           gh release create "runtime-cpp-v${{ needs.detect.outputs.runtime_version }}" \
             --repo Levizr/morph \
-            morph-runtime-cpp-v${{ needs.detect.outputs.runtime_version }}.tar.gz \
+            morph-runtime-cpp-v${{ needs.detect.outputs.runtime_version }}.tar.gz checksums.txt \
             --title "C++ Runtime v${{ needs.detect.outputs.runtime_version }}" \
-            --notes "${{ needs.detect.outputs.runtime_changelog }}"
+            --notes-file release-notes.md

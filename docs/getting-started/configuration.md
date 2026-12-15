@@ -22,7 +22,7 @@ All project settings live in `morph.config.json` at the project root.
   "env": {},
   "runtime": {
     "type": "cpp",
-    "version": "0.1.0"
+    "version": "0.5.0"
   },
   "dependencies": {},
   "cpp_sources": [],
@@ -133,13 +133,13 @@ Controls which runtime version is downloaded and linked.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `type` | string | `"cpp"` | Runtime flavor: `"cpp"` (current) or `"rust"` (future). |
-| `version` | string | `"0.1.0"` | Semantic version. Must match a release on GitHub. |
+| `version` | string | `"0.5.0"` | Semantic version. Must match a release on GitHub. |
 
 ```json
 {
   "runtime": {
     "type": "cpp",
-    "version": "0.2.0"
+    "version": "0.5.0"
   }
 }
 ```

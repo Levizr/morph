@@ -157,14 +157,13 @@ See [Intent-Based Codegen](../guides/intent-based-codegen.md) for the full memor
 ├── cache/
 │   └── runtimes/
 │       └── cpp/
-│           ├── v0.1.0/        # Runtime source (symlinked to .morph/runtime/)
-│           ├── v0.2.0/
-│           └── v0.3.0/
+│           ├── v0.5.0/        # Current runtime (symlinked to .morph/runtime/)
+│           └── v0.1.0/        # Kept for projects pinned to the old runtime
 └── index.json                 # Metadata
 
 Project:
 .morph/
-├── runtime/        → ~/.morph/cache/runtimes/cpp/v0.2.0/ (symlink or copy)
+├── runtime/        → ~/.morph/cache/runtimes/cpp/v0.5.0/ (symlink or copy)
 ├── cache/          # fingerprints + fetched CSS (@font-face files)
 ├── gen/            # generated C++ (entry.cpp, src/app.cpp, include/morph/*)
 ├── build/          # per-profile build intermediates

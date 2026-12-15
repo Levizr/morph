@@ -30,7 +30,7 @@ let cpp = translate("let x: number = 42;", "file.ts", TranslateOptions::default(
 // With options
 let options = TranslateOptions {
     type_mode: TypeMode::Infer,
-    runtime_path: Some("/home/user/.morph/cache/runtimes/cpp/v0.1.0".to_string()),
+    runtime_path: Some("/home/user/.morph/cache/runtimes/cpp/v0.5.0".to_string()),
     indent: 0,
 };
 let cpp = translate(source, "file.ts", options)?;
@@ -131,7 +131,7 @@ The analyzer performs escape analysis on every translation — there is no `--op
 
 Generated code uses absolute paths to the Morph C++ runtime:
 ```cpp
-#include "/home/user/.morph/cache/runtimes/cpp/v0.1.0/types/js_types.h"
+#include "/home/user/.morph/cache/runtimes/cpp/v0.5.0/types/js_types.h"
 ```
 
 This makes the generated file compilable from any directory without `-I` flags. The runtime path is resolved automatically from `~/.morph/cache/runtimes/cpp/` or the local `runtime/cpp/` directory.

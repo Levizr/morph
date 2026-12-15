@@ -84,4 +84,4 @@ python3 -m pytest tests/translate -v
 ./tests/runtime/run-selftests.sh
 ```
 
-Five commands, zero excuses. Run them before every commit — `AGENTS.md` says so, `CODING_STANDARDS.md` agrees, and the fixture hammer does not accept apologies.
+Five commands, zero excuses. Run them before every commit — `CONTRIBUTING.md` says so, `CODING_STANDARDS.md` agrees, and the fixture hammer does not accept apologies.

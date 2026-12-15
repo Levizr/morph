@@ -131,7 +131,7 @@ pub struct RuntimeConfig {
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
-        Self { runtime_type: "cpp".to_string(), version: "0.1.0".to_string() }
+        Self { runtime_type: "cpp".to_string(), version: "0.5.0".to_string() }
     }
 }
 
@@ -139,7 +139,7 @@ fn default_runtime_type() -> String {
     "cpp".to_string()
 }
 fn default_runtime_version() -> String {
-    "0.1.0".to_string()
+    "0.5.0".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -503,8 +503,8 @@ mod tests {
         let json = MorphConfig::default().to_json_pretty().unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["runtime"]["type"], "cpp");
-        assert_eq!(parsed["runtime"]["version"], "0.1.0");
+        assert_eq!(parsed["runtime"]["version"], "0.5.0");
         let roundtrip = MorphConfig::parse_str(&json).unwrap();
-        assert_eq!(roundtrip.runtime.version, "0.1.0");
+        assert_eq!(roundtrip.runtime.version, "0.5.0");
     }
 }

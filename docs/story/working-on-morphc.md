@@ -92,15 +92,15 @@ morph/
 
 ### Two separate versions
 
-- **morph binary** — the CLI tool (e.g., `v0.1.0`)
-- **Runtime** — the C++ runtime source (e.g., `v0.1.0`)
+- **morph binary** — the CLI tool (e.g., `v0.5.0`)
+- **Runtime** — the C++ runtime source (e.g., `v0.5.0`)
 
 ### Version files (release triggers)
 
 ```json
 // versions/runtime/cpp.json
 {
-  "version": "0.1.0",
+  "version": "0.5.0",
   "changelog": "Initial C++ runtime release",
   "breaking": false
 }
@@ -114,10 +114,10 @@ Edit the file, push — CI builds releases automatically. No manual trigger need
 {
   "name": "my-app",
   "entry": "src/App.mx",
-  "output": ".morph/output",
+  "output": ".morph/bin/release",
   "runtime": {
     "type": "cpp",
-    "version": "0.1.0"
+    "version": "0.5.0"
   },
   "window": {
     "width": 800,
@@ -154,7 +154,7 @@ The Python version was never meant to ship to end users. It was the prototype th
 - [x] Phase 2: Parser (Oxc + lightningcss)
 - [x] Phase 3: AST + IR (style registry, Tailwind, IRBuilder)
 - [x] Phase 4: Codegen (node/logic emitters, feature set)
-- [x] Phase 5: Build system (platform, g++/clang++ cross-platform, output .morph/output)
+- [x] Phase 5: Build system (platform, g++/clang++ cross-platform, output .morph/bin/release)
 - [x] Phase 6: Dev mode (watch + loopback TCP IPC + hot reload)
 - [x] Phase 7: Polish (check, doctor, crates.io distribution)
 - [x] Phase 8: Python removal (delete `morph/`, Python tests, PyPI workflow)

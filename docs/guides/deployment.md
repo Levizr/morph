@@ -331,7 +331,7 @@ For reproducible deployments, pin the runtime version in `morph.config.json`:
 {
   "runtime": {
     "type": "cpp",
-    "version": "0.2.0"
+    "version": "0.5.0"
   }
 }
 ```

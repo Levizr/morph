@@ -1,6 +1,6 @@
 [package]
 name = "morph-parser"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "Morph parser via Oxc + lightningcss"
 license = "Apache-2.0"

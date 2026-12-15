@@ -200,7 +200,7 @@ fn run_self_update() -> Result<()> {
             println!();
             crate::logger::log_info("Please update manually:");
             crate::logger::log_muted(&format!(
-                "curl -fsSL https://get.morph.dev | sh  # installs v{latest}"
+                "MORPH_VERSION={latest} sh -c 'curl -fsSL https://morph.levizr.com/install.sh | sh'"
             ));
             crate::logger::log_dim(&format!(
                 "https://github.com/Levizr/morph/releases/tag/v{latest}"
@@ -230,11 +230,7 @@ fn download_and_install(url: &str) -> Result<()> {
         .user_agent(format!("morphc/{}", env!("CARGO_PKG_VERSION")))
         .build()?;
 
-    let resp = client.get(url).send()?;
-    if !resp.status().is_success() {
-        anyhow::bail!("HTTP {} for {}", resp.status(), url);
-    }
-    let bytes = resp.bytes()?;
+    let bytes = download_verified(&client, url)?;
 
     let tmp =
         std::env::temp_dir().join(format!("morph-{}-update.tar.gz", env!("CARGO_PKG_VERSION")));
@@ -242,10 +238,13 @@ fn download_and_install(url: &str) -> Result<()> {
 
     crate::logger::log_success(&format!("Downloaded to {}", tmp.display()));
 
-    let gz = flate2::read::GzDecoder::new(bytes.as_ref());
+    let gz = flate2::read::GzDecoder::new(bytes.as_slice());
     let mut archive = tar::Archive::new(gz);
 
     let tmp_dir = std::env::temp_dir().join("morph-update-extract");
+    if tmp_dir.exists() {
+        std::fs::remove_dir_all(&tmp_dir)?;
+    }
     std::fs::create_dir_all(&tmp_dir)?;
     archive.unpack(&tmp_dir)?;
 
@@ -258,30 +257,65 @@ fn download_and_install(url: &str) -> Result<()> {
         })
         .map(|e| e.path().to_path_buf());
 
-    if let Some(bin) = morph_bin {
-        let dest = std::env::current_exe()?;
-        let backup = dest.with_extension("backup");
-        let _ = std::fs::copy(&dest, &backup);
-        std::fs::copy(&bin, &dest)?;
+    let Some(bin) = morph_bin else {
+        anyhow::bail!("could not find a morph binary in the downloaded archive");
+    };
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&dest)?.permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&dest, perms)?;
-        }
+    let dest = std::env::current_exe()?;
+    let backup = dest.with_extension("backup");
+    let _ = std::fs::copy(&dest, &backup);
+    std::fs::copy(&bin, &dest)?;
 
-        crate::logger::log_success(&format!(
-            "Installed to {}",
-            dest.display().to_string().dimmed()
-        ));
-    } else {
-        crate::logger::log_warn("Could not find morph binary in archive");
-        crate::logger::log_dim(&tmp_dir.display().to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&dest)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&dest, perms)?;
     }
 
+    crate::logger::log_success(&format!("Installed to {}", dest.display().to_string().dimmed()));
+
     Ok(())
+}
+
+/// Download a release asset and verify it against the release `checksums.txt`
+/// when that file exists. Older releases predate checksums, so a missing file
+/// is a warning rather than a hard failure.
+fn download_verified(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>> {
+    let bytes = fetch_bytes(client, url)?;
+    let filename = url.rsplit('/').next().unwrap_or_default();
+
+    let Some((base, _)) = url.rsplit_once('/') else {
+        return Ok(bytes);
+    };
+    let checksum_url = format!("{base}/checksums.txt");
+
+    match fetch_bytes(client, &checksum_url) {
+        Ok(list) => {
+            let list = String::from_utf8_lossy(&list);
+            let expected = morph_cache::find_checksum(&list, filename)
+                .ok_or_else(|| anyhow::anyhow!("checksums.txt has no entry for {filename}"))?;
+            let got = morph_cache::sha256_bytes(&bytes);
+            if got != expected {
+                anyhow::bail!("checksum mismatch for {filename}: expected {expected}, got {got}");
+            }
+            crate::logger::log_success("Checksum verified");
+        }
+        Err(_) => {
+            crate::logger::log_warn("checksum file not available — skipping verification");
+        }
+    }
+
+    Ok(bytes)
+}
+
+fn fetch_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>> {
+    let resp = client.get(url).send()?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {} for {}", resp.status(), url);
+    }
+    Ok(resp.bytes()?.to_vec())
 }
 
 fn get_latest_runtime_version(runtime_type: &str) -> Result<String> {

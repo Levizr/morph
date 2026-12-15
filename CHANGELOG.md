@@ -1,5 +1,214 @@
 # Changelog
 
+All notable changes to Morph are recorded here. The project follows semantic
+versioning for the compiler (`morphc`) and the C++ runtime independently.
+
+## [0.5.0] - 2026-12-15
+
+Morph 0.5.0 is the first release since v0.1.0. It includes 262 commits and is a
+substantial upgrade across the compiler, C++ runtime, CSS engine, JavaScript
+support, cross-platform APIs, and developer tooling.
+
+> **Upgrading from v0.1.0?** Run `morph update --self`, then
+> `morph update --runtime` inside each project. See
+> [Upgrading from v0.1](#upgrading-from-v01) for the full sequence and recovery
+> steps.
+
+### Highlights
+
+- **Multi-window apps, routes, and page caching.** Window ownership (`parent`,
+  `modal`, `role`), `new Window`, `useWindow`, `navigate`, route mounts,
+  browser-style `<a href>` navigation, and configurable page caching.
+- **A much larger JavaScript/TypeScript surface.** Classes, enums, modules,
+  re-exports, destructuring, rest/spread, async/await, `Promise` helpers, Date,
+  RegExp, Map/Set, JSON, Math, URL, UTF-16 strings, and browser-aligned edge
+  cases.
+- **Full CSS Grid.** Explicit and implicit tracks, placement, named areas,
+  `minmax()`/`fr`/`auto` sizing, gaps, alignment, keyframes, and hover
+  transitions.
+- **More of the CSS layout engine.** Flex reverse/wrap variants, `flex-basis`,
+  `align-self`, browser-grade positioning, two-axis scrolling, gradients,
+  shadows, outlines, typography, and responsive media queries.
+- **A production-ready Forge renderer.** Retained layers, scroll shifting,
+  damage tracking, and renderer selection in production builds.
+- **Lean native builds.** `-Oz`, LTO, subsystem-based feature flags, opt-in
+  self-tests, and UPX LZMA compression produce smaller binaries.
+- **Better DevTools.** Docked/windowed panels, Elements/Rendering/Logs/Network
+  tabs, build controls, and browser-style inspect overlays with box-model
+  values and layout flow lines.
+- **Cross-platform platform APIs.** `morphStorage`, `morphClipboard`,
+  `morphDialog`, `requestAnimationFrame`, native macOS/Windows dialogs, and
+  rich-text clipboard support.
+- **Version-aware runtime installation.** Runtime sources are pinned by exact
+  version, validated with `manifest.json`, cached per project, and upgraded
+  with `morph update --runtime`.
+
+### Added
+
+#### Compiler and language
+
+- TypeScript/JavaScript lowering for classes, enums, namespaces, re-exports,
+  aliases, destructuring, rest parameters, spread tails, tagged templates,
+  `typeof`, `instanceof`, `void`, `delete`, unsigned shifts, and
+  `import.meta.env`.
+- Native Date, RegExp, Map, Set, Math, JSON, URL, and expanded array/string
+  helpers.
+- Promise statics, statement-level `fetch().then()`/`.catch()`, trailing timer
+  arguments, and browser-style timer/effect ordering.
+- `morphStorage`, `morphClipboard`, `morphDialog`, and
+  `requestAnimationFrame`.
+- Strict import gates for platform APIs, undefined symbols, unsupported
+  operators, invalid component children, and unsupported syntax.
+- `navigation.cache`, `window.parent`, `window.modal`, `window.role`, and
+  `build.upx_flags` configuration options.
+
+#### Layout and CSS
+
+- Full CSS Grid: explicit tracks, implicit tracks, line names, areas,
+  `repeat()`, `minmax()`, `fit-content()`, content sizing, placement,
+  alignment, gaps, animation, and hover transitions.
+- Flex `row-reverse`, `column-reverse`, `wrap-reverse`, `flex-basis`, and
+  `align-self`.
+- Browser-grade position solving with the full CSS unit set.
+- Two-axis scrolling, browser-default page scrolling, overlay scrollbars,
+  smooth wheel scrolling, and `scrollbar-*` properties.
+- Linear, radial, conic, and repeating gradients, including border-image
+  gradients.
+- Outset/inset and multi-layer box shadows, outlines, typography, and
+  responsive `@media` variants.
+- Chrome-parity borders, dotted/dashed arcs, and per-corner border radii.
+- Image `src` reloads through `reloadKey`.
+
+#### Platform and UI
+
+- Window registry, per-window frames, route manifests, mount contexts,
+  page caching, and window ownership.
+- `new Window`, `useWindow`, `navigate`, and `<a href>` navigation.
+- `textarea`, `list`, `select`, `label`, `br`, and `hr` elements.
+- `morphRef` scroll handles and textarea scrolling.
+- Native macOS and Windows dialog backends.
+- Rich-text HTML clipboard support.
+- Window ownership options: parent, modal, role, close policy, follow, and
+  floating behavior.
+
+#### Rendering and developer tools
+
+- Forge mover layers, tile-pool improvements, scroll shifting, retained
+  layers, and production renderer selection.
+- Dockable DevTools panel (right, bottom, and windowed) with responsive
+  layout.
+- DevTools Elements, Rendering, Logs, Network, and Build controls.
+- Browser-style inspect overlays: margin/border/padding/content rings,
+  computed box-model values, `W × H` content size, flex/grid flow lines,
+  transform-aware geometry, and a fixed 272×272 box-model diagram.
+- Inspect overlay support for CSS transforms, scroll offsets, dark/light
+  backgrounds, and grid content-box alignment.
+
+### Changed
+
+- `.morph` layout is now `gen/`, `build/<profile>/`, `bin/<profile>/`, and
+  `cache/`. Generated C++ is split into `entry.cpp` and `src/app.cpp`.
+- Generated native headers now live under `morph/api.h`, `morph/state.h`, and
+  `morph/routes.h`; the generated module root is `app` instead of
+  `morph_mods`.
+- `morphShared` and `morphEvent` use module-path identity instead of string
+  keys.
+- `CSS.load(...)` is deprecated; use `import "./file.css"`.
+- Release builds default to `-Oz`, LTO, stripping, and no exceptions/RTTI,
+  with per-app opt-in exceptions.
+- UPX now defaults to LZMA compression.
+- `morph doctor` treats GLFW, FreeType, HarfBuzz, OpenGL/X11, and a C++23
+  compiler as mandatory.
+- Release/codegen fingerprints now include the runtime tree, config, entry,
+  imports, routes, local CSS, remote CSS, and TypeScript sources.
+
+### Fixed
+
+- Grid row and column gaps.
+- Flex clamp, wrap gap, auto-margin, sticky positioning, and inline layout
+  parity with Chrome.
+- Dev/build CSS and JavaScript parity, including timers, globals, and
+  scheduler behavior.
+- Self-referencing timer handles in closures.
+- Exact parse errors during `morph check` and dev reload.
+- JavaScript semantics for UTF-16 strings, hole-aware arrays, insertion-order
+  object keys, and timer/effect ordering.
+- Scrollbar drag outside the window, single-fire release, focus handling,
+  repeated gradients, nested scissor clipping, and font-weight mapping.
+- Grid track overlay alignment with the content box.
+- Many additional layout, event, rendering, and codegen regressions covered by
+  the expanded conformance/fixture suite.
+
+### Breaking changes and migration
+
+1. **Project layout changed.** Regenerate `.morph/` output and update any
+   scripts that referenced the old flat output paths.
+2. **Platform APIs require explicit imports.** Replace bare `morphStorage`,
+   `morphClipboard`, and `morphDialog` usage with imports from `morph`.
+3. **`morphShared`/`morphEvent` string keys were removed.** Use module-path
+   identities and the namespaced API.
+4. **Native C++ interop changed.** Use the generated `morph/api.h` include
+   contract, the `app` module root, and namespace-qualified bindings.
+5. **CSS imports changed.** Replace `CSS.load(...)` with
+   `import "./file.css"`.
+6. **Check/build gates are stricter.** Undefined symbols, missing imports,
+   unsupported syntax, missing stylesheets, and invalid inline styles are now
+   errors.
+7. **Doctor requirements are stricter.** Install GLFW, FreeType, HarfBuzz,
+   OpenGL/X11, CMake, pkg-config, make, and g++ 14+/clang++ 17+.
+8. **Release build flags changed.** Apps that rely on C++ exceptions or RTTI
+   must opt in.
+9. **Runtime versions are exact.** A project pinned to `0.1.0` remains on
+   `0.1.0`; it is not silently replaced by the new runtime.
+
+### Upgrading from v0.1
+
+```bash
+# 1. Upgrade the compiler
+morph update --self
+# or re-run the installer with a pinned version:
+MORPH_VERSION=0.5.0 sh -c 'curl -fsSL https://morph.levizr.com/install.sh | sh'
+
+morph --version   # should report 0.5.0
+
+# 2. Upgrade the project runtime
+cd my-app
+morph update
+morph update --runtime
+
+# 3. Restart dev mode so the runtime hash and logic libraries refresh
+morph dev
+
+# 4. Force a clean production rebuild if the fingerprint says "up to date"
+rm -f .morph/bin/release/* .morph/cache/*.fingerprint
+morph build --no-upx
+```
+
+Projects that stay on runtime `0.1.0` continue to work with a deprecation
+warning, but they do not receive the new runtime APIs, headers, or renderer
+fixes. If a cached runtime is stale or broken:
+
+```bash
+rm -rf ~/.morph/cache/runtimes/cpp/v0.1.0
+morph install
+```
+
+### Release scope
+
+- Commit range: `v0.1.0..v0.5.0`
+- 262 commits, 2026-09-14 through 2026-12-15
+- 117 features, 67 fixes, 57 documentation changes, 12 tests
+- C++ runtime: 196 files changed, 54,459 insertions, 2,392 deletions
+- Rust workspace crates published to crates.io: `morph-config`, `morph-parser`,
+  `morpher`, `morph-ir`, `morph-codegen`, `morph-build`, `morph-cache`, and
+  `morphc`
+
+## [0.1.0] - 2026-09-14
+
+The first Rust-native `morphc` release. It replaced the Python toolchain with a
+Rust CLI, introduced the C++ runtime and dev-runtime flow, and shipped the
+initial installer, build pipeline, DevTools panel, and runtime version files.
+
 ## [0.0.6] - 2026-08-13
 
 ### Added
@@ -28,6 +237,7 @@
 - **`input` element** — `MorphInput` widget (`runtime/ui/input.h`) with the `MORPH_FEATURE_INPUT` gate
 - **PyPI publishing workflow** — GitHub Actions release workflow (`.github/workflows/python-publish.yml`) builds the sdist/wheel and publishes `levizr-morph` to PyPI via trusted publishing on every GitHub release
 - **`tree-sitter-typescript`** — JS/TSX parsing swapped from `tree-sitter-javascript` to `tree-sitter-typescript` (TS grammar, superset of JS) so `.mx` / `.tsx` files parse with full TypeScript syntax
+- **CSS transition build-mode fix** — `cmd_build.py` `_deser_node()` now passes `transition_duration` and `transition_easing` when reconstructing IRNode objects from the JSON pipeline output. Previously these fields were silently dropped, causing build mode to always produce zero-duration (no transition) nodes even when CSS `transition` was specified.
 
 ### Fixed
 - **Stencil buffer management** — border-radius clipping stencil state now managed correctly across frames in `GLRenderer` (ancestor-hover work)
@@ -45,44 +255,8 @@
 - **Selector engine** — `morph/style/selector.py` supports descendant, child (`>`), adjacent (`+`), sibling (`~`) combinators, tag/class/id/universal compounds, `:pseudo`, specificity computation, and ancestor-hover syntax
 - **Renderer dispatch** — `commitFrame`/`renderFrame` branch on `activeRenderMode()`; production uses `constexpr` mode (no runtime branch), dev uses a relaxed atomic read for the live toggle
 - **Window compositor integration** — `MorphWindow` gains `startCompositor()`/`stopCompositor()`, `commitFrame()`, `renderFrame()`, `drawFrameNodes(damageClip)`, and `RepaintHookFn` (`g_repaintHook`) for DevTools repaint highlighting
-
-### How CSS Transitions Work
-Transitions animate style changes when `:hover` activates. Configured via standard CSS on any element:
-
-```css
-.card {
-  transition: all 0.3s ease-in-out;
-}
-/* or individually: */
-.swatch {
-  transition-duration: 0.2s;
-  transition-timing-function: ease;
-}
-```
-
-**Pipeline:**
-1. Python IR builder parses `transition`, `transition-duration`, `transition-timing-function` from CSS merged cascade and stores them as `IRNode.transition_duration` / `transition_easing`.
-2. In dev mode, the C++ deserializer reads these fields from JSON IR and sets `m_transitionDuration` / `m_transitionEasing` on the node.
-3. In build mode, the C++ codegen emits `node->m_transitionDuration = 0.2f;` / `node->m_transitionEasing = Easing::EaseInOut;` for each node.
-4. At runtime, `onHover()` allocates a `HoverTransition` struct (heap pointer `m_hoverTransition`, null when idle) capturing current style as start and the target (`hoverStyle` on enter, `m_baseStyle` on leave).
-5. `updateHoverTransition(dt)` runs each frame: advances `elapsed`, applies easing function, calls `interpolateStyles(startStyle, targetStyle, t, &out)`.
-6. `interpolateStyles()` lerps all numeric/color properties (`bgColor`, `color`, `margin`, `padding`, `border`, `borderRadius`, `fontSize`, `gap`, `width`/`height`, position offsets, scrollbar props). String/bool properties (`display`, `position`, `flexDirection`, `fontWeight`, `overflow`, `textAlign`, `boxSizing`, `borderStyle`, `cursor`, `marginAuto`) snap to target immediately. Width/height lerp only when both start and target are explicit (≥ 0).
-7. `HoverTransition` is deleted on completion. Mid-transition direction changes (hover leave during entry) capture current interpolated style as new start for smooth reversal.
-8. Easing: `Easing::Linear`, `EaseIn`, `EaseOut`, `EaseInOut` (extensible enum). Duration 0 disables transitions (backward-compatible snap behavior).
-
-Key design decisions:
-- Heap-allocated `HoverTransition` only during active transition — zero memory overhead when idle.
-- Transitions run per-node: parent and child can transition independently.
-- String/display properties snap instantly because changing layout mode mid-animation produces undefined intermediate states.
-- `updateHoverTransition()` runs before `updateAnimations()` in `update()` — explicit animations win if both target the same property.
-
-## [0.0.6] - 2026-05-28
-### Changed
 - **Default `<body>` margin → padding** — `_UA_DEFAULTS["body"]` switched from `margin: 8px` to `padding: 8px`. In browsers the margin creates white gaps around the window edges because the body background doesn't paint into margin space. Since Morph has zero backward-compat constraints, padding is the better default: the body background fills edge-to-edge, and internal spacing still works. Users can override with any CSS rule (e.g. `body { margin: 8px; padding: 0; }`).
 - **Window clear color matches body** — `MorphWindow::render()` now reads `m_root->style.bgColor` and sets `glClearColor` before each `clear()` call, falling back to `(1,1,1,1)` when the body is transparent. Eliminates the color-mismatch glitch visible during window resize.
-
-### Added
-- **CSS transition build-mode fix** — `cmd_build.py` `_deser_node()` now passes `transition_duration` and `transition_easing` when reconstructing IRNode objects from the JSON pipeline output. Previously these fields were silently dropped, causing build mode to always produce zero-duration (no transition) nodes even when CSS `transition` was specified.
 
 ### How CSS Transitions Work
 Transitions animate style changes when `:hover` activates. Configured via standard CSS on any element:

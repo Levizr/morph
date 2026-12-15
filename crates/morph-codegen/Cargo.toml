@@ -1,6 +1,6 @@
 [package]
 name = "morph-codegen"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "Morph C++ / Rust code generation"
 license = "Apache-2.0"
@@ -11,10 +11,10 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tera = { workspace = true }
-morph-ir = { path = "../morph-ir", version = "0.1.0" }
-morph-parser = { path = "../morph-parser", version = "0.1.0" }
-morph-config = { path = "../morph-config", version = "0.1.0" }
-morpher = { path = "../morpher", version = "0.1.0" }
+morph-ir = { path = "../morph-ir", version = "0.5.0" }
+morph-parser = { path = "../morph-parser", version = "0.5.0" }
+morph-config = { path = "../morph-config", version = "0.5.0" }
+morpher = { path = "../morpher", version = "0.5.0" }
 strsim = { workspace = true }
 
 [dev-dependencies]

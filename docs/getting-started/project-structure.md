@@ -12,7 +12,7 @@ my-app/
 ├── morph.lock             ← locked runtime version + hash (generated on first build)
 ├── tsconfig.json          ← TypeScript config for editor support
 └── .morph/
-    ├── runtime/           ← symlinked to global cache (v0.1.0/)
+    ├── runtime/           ← symlinked to global cache (v0.5.0/)
     ├── cache/             ← fingerprints + fetched CSS
     ├── gen/               ← generated C++ (entry.cpp, src/app.cpp, include/morph/*)
     ├── build/             ← per-profile build intermediates
@@ -70,7 +70,7 @@ Configures your editor's TypeScript language server for `.mx` files. Points `jsx
 
 ```
 .morph/
-├── runtime/           ← symlink to ~/.morph/cache/runtimes/cpp/v0.1.0/
+├── runtime/           ← symlink to ~/.morph/cache/runtimes/cpp/v0.5.0/
 ├── devtools.json      ← runtime-written DevTools preferences (dev mode)
 ├── cache/
 │   ├── codegen.fingerprint ← generated-C++ freshness hash

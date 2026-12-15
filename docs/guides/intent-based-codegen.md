@@ -491,7 +491,7 @@ console.log(p1);
 ### 9. Global Runtime Includes
 
 ```cpp
-#include "/home/user/.morph/cache/runtimes/cpp/v0.1.0/types/js_types.h"
+#include "/home/user/.morph/cache/runtimes/cpp/v0.5.0/types/js_types.h"
 ```
 
 **Detection**: every `../../runtime/cpp/...` header collected during emission

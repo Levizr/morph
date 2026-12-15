@@ -61,13 +61,13 @@ morph update --self       # upgrade morph (downloads the release tarball)
 ## Version System
 
 Two independent versions:
-- **morph binary** — the CLI tool (e.g., `v0.3.0`)
-- **Runtime** — the C++ runtime source (e.g., `v0.2.0`)
+- **morph binary** — the CLI tool (e.g., `v0.5.0`)
+- **Runtime** — the C++ runtime source (e.g., `v0.5.0`)
 
 ```bash
 morph --version
-# morph 0.3.0 (CLI)
-# Runtime: cpp v0.2.0 (from morph.lock)
+# morph 0.5.0 (CLI)
+# Runtime: cpp v0.5.0 (from morph.lock)
 ```
 
 ## Migration from Python `morph`

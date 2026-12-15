@@ -16,7 +16,7 @@ cargo add morph-cache
 use morph_cache::download_runtime;
 
 // Downloads (if not cached) and returns the versioned runtime dir
-let runtime_dir = download_runtime("cpp", "0.1.0")?;
+let runtime_dir = download_runtime("cpp", "0.5.0")?;
 
 // Link a project's .morph/runtime/ to the global cache
 morph_cache::link_runtime_to_project(&runtime_dir, &project_morph_dir)?;

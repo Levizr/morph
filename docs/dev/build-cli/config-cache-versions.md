@@ -16,7 +16,7 @@ The `morph-config` crate (`crates/morph-config/src/lib.rs`) handles `morph.confi
 - `native` — optional interop block: `include_dirs`, `library_dirs`, `libraries`, `cflags`, `ldflags` (the `native-interop` fixture exercises all of these).
 - `dependencies`, `cpp_sources` — what else gets compiled in.
 
-`morph.lock` pins the resolved runtime (`cpp 0.1.0`, hash) and which `morphc` generated the project — the "it worked on my machine" antidote.
+`morph.lock` pins the resolved runtime (`cpp 0.5.0`, hash) and which `morphc` generated the project — the "it worked on my machine" antidote.
 
 ## `morph-cache`: the global pantry
 
@@ -33,8 +33,8 @@ Three small JSON files drive the release machinery:
 
 | File | Current | Meaning |
 |---|---|---|
-| `versions/morphc/version.json` | `0.1.0` | The toolchain release; `morph update` reads this |
-| `versions/runtime/cpp.json` | `0.1.0` | The C++ runtime release |
+| `versions/morphc/version.json` | `0.5.0` | The toolchain release; `morph update` reads this |
+| `versions/runtime/cpp.json` | `0.5.0` | The C++ runtime release |
 | `versions/runtime/rust.json` | `0.0.1` | Placeholder for a future Rust runtime |
 
 Each file is `{"version", "changelog", "breaking"}` — enforced by `VersionFile` in `morph-config`. The release workflow (`.github/workflows/release.yml`) detects *which* file changed and ships only that artifact. Bump the wrong file and you cut a release for a component you didn't touch; bump with `breaking: true` and you tell every downstream project to pay attention.

@@ -14,7 +14,7 @@ Where everything lives, which direction the dependencies point, and which door t
 | `docs/` | User docs (`docs/`) and these dev docs (`docs/dev/`, one dir per category) | Behavior changed and users or contributors must hear about it |
 | `help/` | Deep-dive working notes (renderer design, rewrite plans, testing) | You want historical context — then promote finished thinking, don't link here |
 | `versions/` | Version files — editing one is how a release gets cut | You're shipping |
-| `changelog/` | Release notes with the project's history (including the Python era) | You want to know *why* something is the way it is |
+| `CHANGELOG.md` | Release notes with the project's history (including the Python era) | You want to know *why* something is the way it is |
 | `examples/` | Sample apps (calculator, login, budget, …) | You need a manual verification target or a usage example |
 | `my-app/` | The starter-template playground (with history and stray artifacts) | Never as a reference — it's a sandbox, not a spec |
 
