@@ -14,7 +14,7 @@
 
 **Cause**: `IRBuilder.build()` returns `[]`. The pipeline produces empty IR, layout does nothing, serialization returns empty data.
 
-**Fix**: Check the `.mx` file for syntax errors. Ensure there's a single exported component with a `<morph-window>` root.
+**Fix**: Check the `.mx` file for syntax errors. Ensure the entry file exports exactly one default component and that its path is configured in `morph.config.json`.
 
 ### `morph dev` — "morph_devrt: command not found"
 

@@ -85,7 +85,7 @@ All project settings live in `morph.config.json` at the project root.
 | `modal` | bool | `false` | Makes the window modal. A modal window requires a resolvable parent. |
 | `role` | string | `""` | Presentation hint: `""` / `"default"`, `"dialog"`, or `"popup"`. Roles are hints only; behavior comes from `parent` + `modal`. |
 
-Window size limits (`minWidth`, `minHeight`, `maxWidth`, `maxHeight`) are not read from `morph.config.json` — set them via the `windowConfig` export or `<morph-window>` props instead (below).
+Window size limits (`minWidth`, `minHeight`, `maxWidth`, `maxHeight`) are not read from `morph.config.json` — set them via the `windowConfig` export instead (below).
 
 Window settings can also be overridden per-file by exporting `windowConfig` from your entry file:
 
@@ -262,10 +262,7 @@ Example:
 |---|---|---|
 | `mx-export` | Exactly one `export default function` component | error |
 | `mx-component-name` | Default export is a named function | error |
-| `mx-window-conflict` | `<morph-window>` and `windowConfig` used together | error |
-| `mx-window-missing` | No window is created (no `morph-window` / `windowConfig`) | error |
 | `mx-windowconfig-key` / `mx-windowconfig-type` | Valid `windowConfig` keys and types | error |
-| `mx-window-prop` / `mx-window-prop-type` | Valid `<morph-window>` props and types | error |
 | `mx-tag` | Element is in the supported set | error |
 | `mx-tag-stub` | `<input>` / `<select>` / `<textarea>` not fully implemented | warning |
 | `mx-prop` | Prop is valid for the element | error |

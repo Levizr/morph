@@ -8,7 +8,7 @@
 
 > **Shipped → main docs.** `new Window`, `useWindow` (+methods/properties), and `navigate` are implemented and documented for users in [Windows & Routes](../../guides/windows-and-routing.md) and [`Window` / `useWindow`](../../api/windows.md). This page keeps the full target surface, open questions, and what remains. Two honest deltas from the original design: handles lowered as **WID ints** (not objects — `useWindow(id)` yields an invalid handle tested via `.closed`, not `null`), and static WID interning gave way to runtime minting + registry lookup (switch dispatch is future work).
 
-A programmatic API for creating and managing windows from JavaScript — `new Window(...)`, the `useWindow` hook, `App.quit()`, `App.on(...)` — layered on top of the existing declarative system. Today windows are declared via the `windowConfig` export or `<morph-window>`; this adds runtime control.
+A programmatic API for creating and managing windows from JavaScript — `new Window(...)`, the `useWindow` hook, `App.quit()`, `App.on(...)` — layered on top of the existing declarative system. Today windows are declared via the `windowConfig` export and `morph.config.json`; this adds runtime control.
 
 ## Why it matters
 
@@ -165,7 +165,7 @@ Lowering detail: string literals never reach the runtime. The manifest pass owns
 | Piece | State |
 |---|---|
 | CSS import (`import "./x.css"`; `CSS.load()` deprecated) | ✅ Shipped |
-| `windowConfig` export + `<morph-window>` | ✅ Shipped (declarative) |
+| `windowConfig` export + `morph.config.json` window | ✅ Shipped (declarative) |
 | `WindowManager` (register/close/allClosed) | ✅ Shipped |
 | `new Window` / `useWindow` / `navigate` / `close` / `show` / `hide` / `closed` / `title` / `on('close')` | ✅ Shipped ([main docs](../../api/windows.md)) |
 | `Window` / `App` classes (full surface: `ready`, `load`, `id`, `width`/`height` props, `resize`/`focus` events) | ❌ Not built |

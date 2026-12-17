@@ -91,6 +91,20 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
     morph_cache::write_lock_file(project_dir, runtime_type, version, &sha)?;
     crate::logger::log_success(&format!("Wrote {}", "morph.lock".cyan()));
 
+    // Editor support is generated locally and stays in sync with this morphc
+    // release (tsconfig.json, src/env.d.ts, node_modules/morph/index.d.ts).
+    crate::logger::log_step("Writing editor support");
+    let typings = crate::typings::write_project_files(project_dir)?;
+    if typings.tsconfig_written {
+        crate::logger::log_success(&format!("Created {}", "tsconfig.json".cyan()));
+    }
+    if typings.env_dts_written {
+        crate::logger::log_success(&format!("Created {}", "src/env.d.ts".cyan()));
+    }
+    if typings.morph_dts_written || typings.morph_package_written {
+        crate::logger::log_success(&format!("Updated {}", "node_modules/morph/index.d.ts".cyan()));
+    }
+
     println!();
     crate::logger::log_success(&format!(
         "Runtime {} v{} installed!",

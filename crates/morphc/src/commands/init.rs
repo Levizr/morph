@@ -257,5 +257,19 @@ node_modules/
     // .morph/ layout (gen, build/<profile>, bin/<profile>, cache/css).
     crate::layout::ProjectLayout::new(project_dir.to_path_buf()).ensure_skeleton()?;
 
+    // Editor support: tsconfig.json, src/env.d.ts, and the morph module's
+    // TypeScript declarations. These live in the project, not in any editor
+    // extension, so API types track the compiler that generated them.
+    let typings = crate::typings::write_project_files(project_dir)?;
+    if typings.tsconfig_written {
+        crate::logger::log_success(&format!("Created {}", "tsconfig.json".cyan()));
+    }
+    if typings.env_dts_written {
+        crate::logger::log_success(&format!("Created {}", "src/env.d.ts".cyan()));
+    }
+    if typings.morph_dts_written || typings.morph_package_written {
+        crate::logger::log_success(&format!("Created {}", "node_modules/morph/index.d.ts".cyan()));
+    }
+
     Ok(())
 }

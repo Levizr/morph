@@ -88,29 +88,6 @@ move the field from code.
 Each `<option>` takes `value`, `selected`, and `disabled`; its text content is
 the visible label.
 
-## Special Elements
-
-### `<morph-window>`
-
-Declares a native window (alternative to the `windowConfig` export — use one, not both).
-
-| Prop | Type | Notes |
-|---|---|---|
-| `title` | string | Window title bar text. |
-| `width` | number | Window width in CSS pixels. |
-| `height` | number | Window height in CSS pixels. |
-| `minWidth` | number | Minimum window width (enforced via GLFW size limits). |
-| `minHeight` | number | Minimum window height. |
-| `maxWidth` | number | Maximum window width. |
-| `maxHeight` | number | Maximum window height. |
-
-```tsx
-<morph-window title="Calculator" width={340} height={500}
-              minWidth={340} minHeight={500}>
-  ...
-</morph-window>
-```
-
 ## JSX Attributes
 
 ### Standard HTML Attributes

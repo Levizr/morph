@@ -12381,47 +12381,10 @@ pub fn check_with_imports_and_enums(
 // ── Registry mirrors Python's checker/registry.py ──────────────────────────
 
 static SUPPORTED_TAGS: &[&str] = &[
-    "div",
-    "span",
-    "p",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "button",
-    "input",
-    "textarea",
-    "select",
-    "option",
-    "img",
-    "br",
-    "hr",
-    "a",
-    "ul",
-    "ol",
-    "li",
-    "table",
-    "thead",
-    "tbody",
-    "tr",
-    "td",
-    "th",
-    "form",
-    "label",
-    "section",
-    "header",
-    "footer",
-    "nav",
-    "main",
-    "article",
-    "aside",
-    "body",
-    "view",
-    "text",
-    "morph-window",
-    "fragment",
+    "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "button", "input", "textarea",
+    "select", "option", "img", "br", "hr", "a", "ul", "ol", "li", "table", "thead", "tbody", "tr",
+    "td", "th", "form", "label", "section", "header", "footer", "nav", "main", "article", "aside",
+    "body", "view", "text", "fragment",
 ];
 
 static STUB_TAGS: &[&str] = &[];
@@ -12453,10 +12416,6 @@ static TAG_PROPS: &[(&str, &[&str])] = &[
     ("label", &["for", "htmlFor"]),
     ("li", &["value"]),
     ("ol", &["start"]),
-    (
-        "morph-window",
-        &["title", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight"],
-    ),
 ];
 
 #[inline]
@@ -12711,26 +12670,6 @@ pub fn lint(source: &MxSource, content: &str, file_path: &str) -> Vec<LintError>
         }
     }
 
-    // ── window checks ──
-    if !skip_component_check && source.window_config.is_none() && !source.components.is_empty() {
-        let has_morph_window =
-            source.components.iter().any(|c| jsx_has_tag(&c.jsx, "morph-window"));
-        if !has_morph_window {
-            out.push(LintError {
-                severity: "warning".into(),
-                code: "mx-window-missing".into(),
-                message: "Missing `windowConfig` export and no <morph-window>".into(),
-                suggestion: Some(
-                    "Add `export const windowConfig = { title: \"App\", width: 800, height: 600 }`"
-                        .into(),
-                ),
-                file_path: file_path.into(),
-                line: 1,
-                col: 1,
-            });
-        }
-    }
-
     // ── Import surface: runtime exports and resolvable module kinds ──
     lint_imports(source, file_path, &mut out);
 
@@ -12771,24 +12710,6 @@ pub fn lint(source: &MxSource, content: &str, file_path: &str) -> Vec<LintError>
     out.retain(|e| seen.insert((e.code.clone(), e.line, e.col, e.message.clone())));
 
     out
-}
-
-fn jsx_has_tag(node: &JsxNode, target: &str) -> bool {
-    match node {
-        JsxNode::Element { tag, children, .. } => {
-            if tag == target {
-                return true;
-            }
-            children.iter().any(|c| jsx_has_tag(c, target))
-        }
-        JsxNode::Fragment { children, .. } => children.iter().any(|c| jsx_has_tag(c, target)),
-        JsxNode::Conditional { then_branch, else_branch, .. } => {
-            then_branch.iter().any(|c| jsx_has_tag(c, target))
-                || else_branch.iter().any(|c| jsx_has_tag(c, target))
-        }
-        JsxNode::List { item_template, .. } => jsx_has_tag(item_template, target),
-        _ => false,
-    }
 }
 
 /// A `src` is present but empty (`src=""`, `src={""}`) — both produce an
@@ -17045,20 +16966,35 @@ mod tests {
             "App.mx",
         );
         assert!(codes(&errs).contains(&"mx-windowconfig-key"), "{errs:?}");
-        assert!(!codes(&errs).contains(&"mx-window-missing"), "{errs:?}");
 
         let errs = check(
             "export const windowConfig = { \"title\": \"App\", \"width\": \"800\" } satisfies Record<string, unknown>\nexport default function App() { return (<div/>) }",
             "App.mx",
         );
         assert!(codes(&errs).contains(&"mx-windowconfig-type"), "{errs:?}");
-        assert!(!codes(&errs).contains(&"mx-window-missing"), "{errs:?}");
 
         let errs = check(
             "export const windowConfig = { title: \"App\", parent: null }\nexport default function App() { return (<div/>) }",
             "App.mx",
         );
         assert!(!codes(&errs).contains(&"mx-windowconfig-type"), "{errs:?}");
+    }
+
+    #[test]
+    fn window_config_is_optional() {
+        // Window defaults live in morph.config.json; omitting the export is
+        // valid and must not produce a diagnostic.
+        let errs = check("export default function App() { return (<div/>) }", "App.mx");
+        assert!(!codes(&errs).contains(&"mx-window-missing"), "{errs:?}");
+    }
+
+    #[test]
+    fn morph_window_element_is_not_supported() {
+        let errs = check(
+            "export default function App() { return (<morph-window title=\"App\" />) }",
+            "App.mx",
+        );
+        assert!(codes(&errs).contains(&"mx-tag"), "{errs:?}");
     }
 
     #[test]

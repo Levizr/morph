@@ -193,7 +193,7 @@ Style resolution happens in two phases:
 
 1. No parser changes needed — tree-sitter handles arbitrary tag names
 2. Add rendering logic to the relevant C++ template or node emitter
-3. If it's a special morph element (like `morph-window`), handle it in `IRBuilder.build()`
+3. If it's a special Morph element, handle it in `IRBuilder.build()`
 
 ### Adding a Tailwind Class
 

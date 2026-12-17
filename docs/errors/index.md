@@ -55,7 +55,6 @@ rule off or change its severity in `morph.config.json`:
 
 ### Window
 
-- [mx-window-missing](mx-window-missing.md) — no window created
 - [mx-windowconfig-key](mx-windowconfig-key.md) — invalid `windowConfig` key
 - [mx-windowconfig-type](mx-windowconfig-type.md) — invalid `windowConfig` value type
 

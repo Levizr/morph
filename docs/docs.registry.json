@@ -1905,24 +1905,6 @@
         "changefreq": "monthly"
       },
       {
-        "title": "mx-window-missing — No Window Created",
-        "sidebarTitle": "mx-window-missing",
-        "slug": "errors/mx-window-missing",
-        "file": "errors/mx-window-missing",
-        "status": "production",
-        "author": "PIYUSH",
-        "description": "Fix mx-window-missing: entry file has no windowConfig export and morph.config.json has no window values.",
-        "keywords": [
-          "mx-window-missing",
-          "morph no window",
-          "morph windowConfig missing"
-        ],
-        "lastUpdated": "2026-09-21",
-        "publishedAt": "2026-09-21",
-        "priority": 0.7,
-        "changefreq": "monthly"
-      },
-      {
         "title": "mx-windowconfig-key — Invalid windowConfig Key",
         "sidebarTitle": "mx-windowconfig-key",
         "slug": "errors/mx-windowconfig-key",

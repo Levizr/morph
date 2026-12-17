@@ -4,6 +4,7 @@ mod layout;
 mod lint_config;
 mod lint_gate;
 mod logger;
+mod typings;
 mod versions;
 
 use clap::{Parser, Subcommand};

@@ -56,7 +56,7 @@ fn lint_cache_namespace() -> String {
         .and_then(|meta| meta.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_nanos());
-    format!("v14:{stamp}")
+    format!("v15:{stamp}")
 }
 
 fn load_cache(path: &Path) -> HashMap<String, (String, Vec<LintError>)> {
@@ -395,19 +395,6 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
     // Single-file lints accept imported names without prop checks; the graph
     // pass resolves them to declarations so prop mismatches surface here.
     if let Some(graph) = resolved_graph.as_ref() {
-        // Only the entry module renders as a window; component files
-        // must not carry `windowConfig`, so drop that hint for them.
-        // Anything outside the graph (routes, route-only components)
-        // mounts inside the entry window too: keep the hint for the
-        // entry alone.
-        all_errors.retain(|e| {
-            if e.code != "mx-window-missing" {
-                return true;
-            }
-            let canon =
-                std::fs::canonicalize(&e.file_path).unwrap_or_else(|_| PathBuf::from(&e.file_path));
-            canon == graph.entry
-        });
         let mut graph_errors = morph_parser::linter::lint_graph(graph);
         crate::lint_config::apply(&mut graph_errors, &lint_config);
         for err in graph_errors {

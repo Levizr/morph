@@ -3,6 +3,15 @@
 All notable changes to Morph are recorded here. The project follows semantic
 versioning for the compiler (`morphc`) and the C++ runtime independently.
 
+## [Unreleased]
+
+### Fixed
+
+- **No more bogus `mx-window-missing` warnings.** `windowConfig` is optional —
+  window defaults come from `morph.config.json`. The unsupported `<morph-window>`
+  element is now reported as an unknown tag (`mx-tag`), and the lint cache
+  namespace was bumped so old warnings do not survive an upgrade.
+
 ## [0.5.1] - 2026-12-15
 
 Patch release for `morphc`; the C++ runtime remains at 0.5.0.
