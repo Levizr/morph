@@ -1518,6 +1518,29 @@
         "changefreq": "monthly"
       },
       {
+        "title": "Hello World Runtime Benchmarks",
+        "sidebarTitle": "Runtime Benchmarks",
+        "slug": "benchmarks/hello-world",
+        "file": "benchmarks/hello-world",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "Measured hello-world startup, idle RAM, idle CPU, and binary size for Morph, Qt, Tauri, and Electron on the same Linux machine. Includes optimized/no-opt, static/dynamic, and UPX variants, with cold and warm startup results.",
+        "keywords": [
+          "morph runtime benchmark",
+          "morph startup time",
+          "morph vs tauri vs electron",
+          "morph vs qt benchmark",
+          "morph idle ram",
+          "morph cold start",
+          "morph warm start",
+          "morph upx benchmark"
+        ],
+        "lastUpdated": "2026-12-18",
+        "publishedAt": "2026-12-18",
+        "priority": 0.8,
+        "changefreq": "monthly"
+      },
+      {
         "title": "Windows and Routing Guide",
         "sidebarTitle": "Windows & Routing",
         "slug": "guides/windows-and-routing",
