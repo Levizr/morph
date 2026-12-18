@@ -187,6 +187,32 @@ void destroy_effect(EffectNode* node) {
     delete node;
 }
 
+void destroy_associated_effect(EffectNode* node) {
+    if (!node)
+        return;
+    bool alive = false;
+    {
+        std::lock_guard<std::mutex> lock(s_pending_mutex);
+        for (auto* p : s_pool) {
+            if (p == node) {
+                alive = true;
+                break;
+            }
+        }
+        if (!alive) {
+            for (auto* p : s_pending) {
+                if (p == node) {
+                    alive = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!alive)
+        return;
+    destroy_effect(node);
+}
+
 void destroy_all_effects() {
     std::lock_guard<std::mutex> lock(s_pending_mutex);
     for (auto* node : s_pool) {

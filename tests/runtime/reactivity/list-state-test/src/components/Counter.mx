@@ -1,0 +1,16 @@
+import { morphState } from 'morph'
+
+export function Counter(props: { label: string, step: number }) {
+  const [count, setCount] = morphState(0)
+
+  function advance() {
+    setCount(count + props.step)
+  }
+
+  return (
+    <div id="counter">
+      <text id="value">{props.label}:{count}</text>
+      <button id="inc" onClick={() => advance()}>+</button>
+    </div>
+  )
+}

@@ -14,7 +14,7 @@ fi
 
 pass=0
 fail=0
-for fixture in tests/runtime/app/component-test tests/runtime/app/native-interop tests/runtime/app/window-test tests/runtime/app/route-test tests/runtime/render/gradient-test tests/runtime/css/feature-test; do
+for fixture in tests/runtime/app/component-test tests/runtime/app/native-interop tests/runtime/app/window-test tests/runtime/app/route-test tests/runtime/render/gradient-test tests/runtime/css/feature-test tests/runtime/reactivity/list-state-test; do
   name="$(basename "$fixture")"
   echo "=== $name ==="
   (cd "$ROOT/$fixture" && rm -f .morph/bin/release/"$name"* && "$MORPH" build --no-upx --self-test > /dev/null)

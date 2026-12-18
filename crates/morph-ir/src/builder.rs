@@ -676,7 +676,7 @@ impl IRBuilder {
             }
         }
         Self::seed_ref_vars(&root_comp.refs, &mut frame, &mut ctx, None, false);
-        Self::preseed_sibling_names(root_comp, &mut frame, None);
+        Self::preseed_sibling_names(root_comp, &mut frame, None, false);
         Self::seed_mutable_locals(
             root_comp,
             &mut frame,
@@ -909,7 +909,7 @@ impl IRBuilder {
             }
         }
         Self::seed_ref_vars(&root_comp.refs, &mut frame, &mut ctx, None, true);
-        Self::preseed_sibling_names(root_comp, &mut frame, None);
+        Self::preseed_sibling_names(root_comp, &mut frame, None, false);
         Self::seed_mutable_locals(
             root_comp,
             &mut frame,
@@ -1213,6 +1213,7 @@ impl IRBuilder {
         comp: &morph_parser::MxComponent,
         frame: &mut InstanceFrame,
         mangle_prefix: Option<&str>,
+        in_item_template: bool,
     ) {
         let mangle =
             |name: &str| mangle_prefix.map_or_else(|| name.to_string(), |p| format!("{p}_{name}"));
@@ -1231,8 +1232,10 @@ impl IRBuilder {
                 continue;
             }
             let mangled = mangle(&f.name);
-            frame.vars.insert(f.name.clone(), mangled.clone());
-            frame.vars.insert(mangled.clone(), mangled.clone());
+            let target =
+                if in_item_template { format!("__state->{mangled}") } else { mangled.clone() };
+            frame.vars.insert(f.name.clone(), target.clone());
+            frame.vars.insert(mangled.clone(), target);
             frame.renames.insert(f.name.clone(), mangled);
         }
     }
@@ -1468,9 +1471,7 @@ impl IRBuilder {
                 continue;
             }
             extra_headers.extend(include_lines(&out.includes));
-            if !ctx.premain.contains(&body) {
-                ctx.premain.push(body);
-            }
+            ctx.push_helper_fn(body);
         }
         for e in &comp.effects {
             if let Some(event) = find_event_subscription(&e.callback, &frame.events) {
@@ -3007,7 +3008,7 @@ impl IRBuilder {
         for sv in &comp.state_vars {
             let getter = format!("{prefix}_{}", sv.getter);
             let setter = format!("{prefix}_{}", sv.setter);
-            ctx.states.push(state_slot(
+            ctx.push_state_slot(state_slot(
                 &getter,
                 &setter,
                 &sv.init,
@@ -3039,7 +3040,12 @@ impl IRBuilder {
             Some(&prefix),
             ctx.signal_prefix == "ctx->",
         );
-        Self::preseed_sibling_names(&comp, &mut frame, Some(&prefix));
+        Self::preseed_sibling_names(
+            &comp,
+            &mut frame,
+            Some(&prefix),
+            !ctx.item_state_stack.is_empty(),
+        );
         Self::seed_mutable_locals(
             &comp,
             &mut frame,
@@ -3241,7 +3247,10 @@ impl IRBuilder {
                 )
                 .map(|out| {
                     extra_headers.extend(include_lines(&out.includes));
-                    out.body.trim().trim_end_matches(';').trim().to_string()
+                    normalize_item_member_expr(
+                        out.body.trim().trim_end_matches(';').trim(),
+                        parent_frame,
+                    )
                 })
                 .filter(|b| !b.is_empty())
                 .ok_or_else(|| {
@@ -3259,7 +3268,10 @@ impl IRBuilder {
                 )
                 .map(|out| {
                     extra_headers.extend(include_lines(&out.includes));
-                    out.body.trim().trim_end_matches(';').trim().to_string()
+                    normalize_item_member_expr(
+                        out.body.trim().trim_end_matches(';').trim(),
+                        parent_frame,
+                    )
                 })
                 .filter(|b| !b.is_empty())
                 .ok_or_else(|| {
@@ -4331,8 +4343,12 @@ impl IRBuilder {
                     item_frame.vars.insert(index_param.clone(), "__index".to_string());
                     item_frame.types.insert(index_param.clone(), "int".to_string());
                 }
-                // Item templates share one state slot per template: `mid`
-                // on anything instantiated inside is a hard error.
+                // Component state created inside the item template belongs
+                // to the row, not the window: collect it on a scoped bucket
+                // and address it through the factory's `__state` object.
+                let prev_prefix = ctx.signal_prefix;
+                ctx.item_state_stack.push(ItemTemplateScope::default());
+                ctx.signal_prefix = "__state->";
                 ctx.list_depth += 1;
                 let template = self.build_node_in(
                     item_template,
@@ -4345,6 +4361,10 @@ impl IRBuilder {
                     keyframes,
                 );
                 ctx.list_depth -= 1;
+                ctx.signal_prefix = prev_prefix;
+                let item_scope = ctx.item_state_stack.pop().unwrap_or_default();
+                node.list_state_vars = item_scope.state_vars;
+                node.list_helper_fns = item_scope.helper_fns;
                 node.item_template = Some(Box::new(template?));
                 Ok(node)
             }
@@ -4503,6 +4523,10 @@ struct BuilderCtx<'a> {
     module_bindings: Vec<HashMap<String, String>>,
     /// Depth inside `.map()` item templates (`mid` is rejected there).
     list_depth: usize,
+    /// State slots and helpers owned by the item template currently being
+    /// built. Each nested list pushes its own scope so item-scoped component
+    /// artifacts attach to the innermost list node.
+    item_state_stack: Vec<ItemTemplateScope>,
     /// Tagged instances: (module, component) →
     /// [(mid, instance_no, line, col, use_site module)]. The use-site
     /// module is where the `<Tag mid="…">` was written (mapping comments);
@@ -4528,7 +4552,31 @@ struct BuilderCtx<'a> {
     module_init_protos: Vec<String>,
 }
 
+#[derive(Default)]
+struct ItemTemplateScope {
+    state_vars: Vec<HashMap<String, String>>,
+    helper_fns: Vec<String>,
+}
+
 impl<'a> BuilderCtx<'a> {
+    /// Record a state slot on the active list item template when inside a
+    /// `.map()` item, otherwise as a window-level signal.
+    fn push_state_slot(&mut self, slot: HashMap<String, String>) {
+        if let Some(scope) = self.item_state_stack.last_mut() {
+            scope.state_vars.push(slot);
+        } else {
+            self.states.push(slot);
+        }
+    }
+
+    fn push_helper_fn(&mut self, body: String) {
+        if let Some(scope) = self.item_state_stack.last_mut() {
+            scope.helper_fns.push(body);
+        } else if !self.premain.contains(&body) {
+            self.premain.push(body);
+        }
+    }
+
     fn new(graph: &'a morph_parser::ModuleGraph) -> Self {
         Self {
             graph,
@@ -4551,6 +4599,7 @@ impl<'a> BuilderCtx<'a> {
             event_entries: Vec::new(),
             module_bindings: Vec::new(),
             list_depth: 0,
+            item_state_stack: Vec::new(),
             mid_tags: HashMap::new(),
             mid_states: HashMap::new(),
             mutable_locals: Vec::new(),
@@ -5057,6 +5106,15 @@ fn is_method_member(name: &str) -> bool {
             | "push"
             | "pop"
     )
+}
+
+fn normalize_item_member_expr(src: &str, frame: &InstanceFrame) -> String {
+    if !src.contains("__it") {
+        return src.to_string();
+    }
+    let mut types = frame.types.clone();
+    types.entry("__it".to_string()).or_insert_with(|| "JsValue".to_string());
+    normalize_object_members(src, &types)
 }
 
 /// `user.name` / `user?.name` → `user["name"]` / `user?.["name"]` when
@@ -10508,6 +10566,75 @@ export default function App() {
         assert!(texts.contains(&"inst0_count".to_string()), "{texts:?}");
         assert!(texts.contains(&"inst1_count".to_string()), "{texts:?}");
         assert!(!texts.contains(&"count".to_string()), "no bare count: {texts:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_item_components_own_state_and_helpers() {
+        let root = scratch("list_item_state");
+        write_file(
+            &root,
+            "Row.mx",
+            r#"
+import { morphState } from 'morph'
+
+export function Row(props: { label: string }) {
+  const [count, setCount] = morphState(0)
+  function advance() { setCount(count + 1) }
+  return (
+    <div>
+      <text>{props.label}: {count}</text>
+      <button onClick={() => advance()}>+</button>
+    </div>
+  )
+}
+"#,
+        );
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+import { Row } from './Row.mx'
+
+export default function App() {
+  const items = [{ id: 1, label: "A" }, { id: 2, label: "B" }]
+  return (<body>{items.map(item => <Row key={item.id} label={item.label} />)}</body>)
+}
+"#,
+        );
+        let win = &build_root(&root)[0];
+
+        fn find_list(node: &IRNode) -> Option<&IRNode> {
+            if node.node_type == "__list__" {
+                return Some(node);
+            }
+            node.children
+                .iter()
+                .chain(node.then_nodes.iter())
+                .chain(node.else_nodes.iter())
+                .find_map(find_list)
+        }
+        let list = win.nodes.iter().find_map(find_list).expect("list node");
+
+        // Component state lives on the row, not on a file-scope slot.
+        assert!(win.state_vars.is_empty(), "{:?}", win.state_vars);
+        assert_eq!(list.list_state_vars.len(), 1, "{:?}", list.list_state_vars);
+        assert_eq!(list.list_state_vars[0].get("getter").map(String::as_str), Some("inst0_count"));
+        assert_eq!(list.list_state_vars[0].get("init").map(String::as_str), Some("0"));
+
+        // Helpers follow the same scope instead of leaking to `premain`.
+        assert_eq!(list.list_helper_fns.len(), 1, "{:?}", list.list_helper_fns);
+        assert!(list.list_helper_fns[0].contains("inst0_advance"), "{:?}", list.list_helper_fns);
+        assert!(!win.premain_functions.iter().any(|f| f.contains("inst0_advance")));
+
+        let mut texts = Vec::new();
+        let mut targets = Vec::new();
+        reactive_texts(list, &mut texts);
+        event_targets(list, &mut targets);
+        assert!(texts.iter().any(|t| t.contains("inst0_count")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("__it[\"label\"]")), "{texts:?}");
+        assert!(targets.iter().any(|t| t.contains("inst0_advance")), "{targets:?}");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

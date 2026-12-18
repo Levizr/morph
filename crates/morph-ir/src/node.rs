@@ -38,6 +38,16 @@ pub struct IRNode {
     pub item_template: Option<Box<Self>>,
     pub list_item_param: String,
     pub list_index_param: String,
+    /// Per-item `morphState` slots owned by component instances inside
+    /// this list's item template. Allocated fresh by each item factory and
+    /// destroyed with the row node.
+    #[serde(default)]
+    pub list_state_vars: Vec<HashMap<String, String>>,
+    /// Component helper functions emitted for this list's item template.
+    /// Each entry is a complete C++ function definition; codegen turns it
+    /// into a method on the per-item state struct.
+    #[serde(default)]
+    pub list_helper_fns: Vec<String>,
     pub animations: Vec<IRAnimation>,
     pub hover_animations: Vec<IRAnimation>,
     pub x: f32,
@@ -104,6 +114,8 @@ impl Default for IRNode {
             item_template: None,
             list_item_param: "item".to_string(),
             list_index_param: String::new(),
+            list_state_vars: vec![],
+            list_helper_fns: vec![],
             animations: vec![],
             hover_animations: vec![],
             x: 0.0,

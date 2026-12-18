@@ -2326,6 +2326,48 @@ fn route_state_map(
     state_map
 }
 
+/// Turn a translated component helper function into a method on the list
+/// item's state struct. The helper body was translated with `__state->`
+/// for item state, so bind `__state` to `this` inside the method; item
+/// accesses go through the row's stable `__binding`.
+fn list_helper_name(body: &str) -> Option<String> {
+    let open = body.find('(')?;
+    let head = body[..open].trim();
+    let name = head.rsplit(|c: char| c.is_whitespace() || c == '*' || c == '&').next()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn list_helper_method(body: &str) -> String {
+    let Some(open) = body.find('{') else {
+        return String::new();
+    };
+    let Some(close) = body.rfind('}') else {
+        return String::new();
+    };
+    let signature = body[..open].trim();
+    let inner = &body[open + 1..close];
+    let mut out = format!("    {signature} {{\n");
+    if inner.contains("__state") {
+        out.push_str("        auto* __state = this;\n");
+    }
+    if inner.contains("__it") {
+        out.push_str("        JsValue& __it = __binding->item;\n");
+    }
+    if inner.contains("__index") {
+        out.push_str("        int& __index = __binding->index;\n");
+    }
+    for line in inner.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        out.push_str("    ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("    }\n");
+    out
+}
+
 /// One keyed-list item factory (`static`, namespace scope). Item
 /// templates resolve the map callback's parameters (`item`/`index`,
 /// whatever the user named them) to the factory's `__it` / `__index`.
@@ -2338,6 +2380,25 @@ fn list_factory_for(
 ) -> Option<String> {
     let tmpl = n.item_template.as_ref()?;
     let mut tmpl_map = state_map.clone();
+    let mut tmpl_types = state_types.clone();
+    for sv in &n.list_state_vars {
+        let getter = sv.get("getter").map_or("", String::as_str);
+        if getter.is_empty() {
+            continue;
+        }
+        tmpl_map.insert(getter.to_string(), format!("__state->{getter}.get()"));
+        if let Some(setter) = sv.get("setter").filter(|s| !s.is_empty()) {
+            tmpl_map.insert(setter.clone(), format!("__state->{getter}.set"));
+        }
+        if let Some(ty) = sv.get("init").and_then(|init| logic_emitter::infer_state_type(init)) {
+            tmpl_types.insert(getter.to_string(), ty);
+        }
+    }
+    for helper in &n.list_helper_fns {
+        if let Some(name) = list_helper_name(helper) {
+            tmpl_map.insert(name.clone(), format!("__state->{name}"));
+        }
+    }
     if n.list_item_param.is_empty() {
         tmpl_map.insert("item".to_string(), "__it".to_string());
     } else {
@@ -2347,7 +2408,7 @@ fn list_factory_for(
         tmpl_map.insert(n.list_index_param.clone(), "__index".to_string());
     }
     let body =
-        node_emitter::emit_node_with_state(tmpl, None, features, &tmpl_map, state_types, None);
+        node_emitter::emit_node_with_state(tmpl, None, features, &tmpl_map, &tmpl_types, None);
     let mut caps = String::new();
     if body.contains("__it") {
         caps.push_str(", &__it");
@@ -2356,8 +2417,44 @@ fn list_factory_for(
         caps.push_str(", &__index");
     }
     let body = body.replace("__LCAPS__", &caps);
-    let mut fac =
-        format!("static MorphNode* __list_factory_{}(morph::ListItemBinding& __b) {{\n", n.node_id);
+    let has_state = !n.list_state_vars.is_empty() || !n.list_helper_fns.is_empty();
+    let mut fac = String::new();
+    if has_state {
+        fac.push_str(&format!("struct __ItemState_{} {{\n", n.node_id));
+        for sv in &n.list_state_vars {
+            let getter = sv.get("getter").map_or("", String::as_str);
+            if getter.is_empty() {
+                continue;
+            }
+            let init = sv.get("init").cloned().unwrap_or_else(|| "0".into());
+            let mut ty = infer_cpp_type(&init);
+            if ty == "auto" {
+                ty = "JsValue".to_string();
+            }
+            let init = clean_shared_init(&init, &ty);
+            fac.push_str(&format!("    morph::Signal<{ty}> {getter}{{{init}}};\n"));
+        }
+        if !n.list_helper_fns.is_empty() {
+            fac.push_str("    morph::ListItemBinding* __binding = nullptr;\n");
+            for helper in &n.list_helper_fns {
+                fac.push_str(&list_helper_method(helper));
+            }
+        }
+        fac.push_str("};\n\n");
+    }
+    fac.push_str(&format!(
+        "static MorphNode* __list_factory_{}(morph::ListItemBinding& __b) {{\n",
+        n.node_id
+    ));
+    if has_state {
+        fac.push_str(&format!(
+            "    auto __state = std::make_shared<__ItemState_{} >();\n",
+            n.node_id
+        ));
+        if !n.list_helper_fns.is_empty() {
+            fac.push_str("    __state->__binding = &__b;\n");
+        }
+    }
     if body.contains("__it") {
         fac.push_str("    JsValue& __it = __b.item;\n");
     }
@@ -4995,6 +5092,44 @@ mod tests {
         assert!(app.contains("JsValue& __it = __b.item;"), "binding decl: {app}");
         // Key expression uses the same binding.
         assert!(app.contains("__it[\"id\"]"), "key lowers: {app}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_factory_emits_per_item_state_and_helper_methods() {
+        let mut window = list_window();
+        let mut list = window.nodes.remove(0);
+        let mut state = std::collections::HashMap::new();
+        state.insert("getter".to_string(), "inst0_count".to_string());
+        state.insert("setter".to_string(), "inst0_setCount".to_string());
+        state.insert("init".to_string(), "0".to_string());
+        list.list_state_vars.push(state);
+        list.list_helper_fns.push(
+            "void inst0_advance()\n{\n    __state->inst0_count.set(__state->inst0_count.get() + 1);\n}"
+                .to_string(),
+        );
+        if let Some(tmpl) = list.item_template.as_mut() {
+            tmpl.reactive_text = "inst0_count".to_string();
+        }
+        let windows = vec![IRWindow { nodes: vec![list], ..list_window() }];
+        let dir =
+            std::env::temp_dir().join(format!("morph_list_state_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        CppEmitter::new(&windows).emit(&dir).unwrap();
+        let app = generated_app(&dir);
+        assert!(app.contains("struct __ItemState_node_0001"), "state struct: {app}");
+        assert!(app.contains("morph::Signal<int> inst0_count{0};"), "signal slot: {app}");
+        assert!(app.contains("void inst0_advance() {"), "helper method: {app}");
+        assert!(app.contains("auto* __state = this;"), "helper self binding: {app}");
+        assert!(
+            app.contains("auto __state = std::make_shared<__ItemState_node_0001 >();"),
+            "factory state: {app}"
+        );
+        assert!(
+            app.contains("morph::create_effect([node_0002, __state]()"),
+            "effect capture: {app}"
+        );
+        assert!(app.contains("__state->inst0_count.get()"), "state read: {app}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

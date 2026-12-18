@@ -1,0 +1,24 @@
+import { morphState } from 'morph'
+import { Counter } from './components/Counter.mx'
+import { runListStateSelfTest } from './list_state_self_test.cpp'
+
+export const windowConfig = { title: "List State Test", width: 800, height: 600 }
+
+runListStateSelfTest()
+
+export default function App() {
+  const [items, setItems] = morphState([])
+
+  return (
+    <body>
+      <button id="load" onClick={() => setItems([{ id: 1, label: "A", step: 2 }, { id: 2, label: "B", step: 3 }])}>load</button>
+      <button id="reverse" onClick={() => setItems([items[1], items[0]])}>reverse</button>
+      <button id="relabel" onClick={() => setItems([{ id: 1, label: "A!", step: 2 }, { id: 2, label: "B!", step: 3 }])}>relabel</button>
+      <button id="drop" onClick={() => setItems([{ id: 1, label: "A!", step: 2 }])}>drop B</button>
+      <button id="restore" onClick={() => setItems([{ id: 1, label: "A!", step: 2 }, { id: 2, label: "B", step: 3 }])}>restore B</button>
+      {items.map((item) => (
+        <Counter key={item.id} label={item.label} step={item.step} />
+      ))}
+    </body>
+  )
+}

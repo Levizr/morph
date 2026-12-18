@@ -825,6 +825,7 @@ public:
         {
             if (ef && !ef->dead) ef->run();
         }
+        for (auto* child : children) child->runAssociatedEffects();
     }
 
     // Dirty rendering
@@ -892,7 +893,11 @@ public:
         if (this == s_mouseCapture) s_mouseCapture = nullptr;
         if (this == s_focusedNode) s_focusedNode = nullptr;
         if (this == s_lastClickNode) s_lastClickNode = nullptr;
+#ifdef MORPH_FEATURE_REACTIVITY
+        for (auto* ef : m_associatedEffects) morph::destroy_associated_effect(ef);
+#else
         for (auto* ef : m_associatedEffects) ef->dead = true;
+#endif
         m_associatedEffects.clear();
         delete hoverStyle; delete activeStyle;
         delete m_stateTransition; delete m_ancestorHoverTransition;

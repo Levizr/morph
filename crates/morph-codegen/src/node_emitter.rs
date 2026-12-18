@@ -472,6 +472,9 @@ fn effect_captures(id: &str, bodies: &[&str]) -> String {
     if bodies.iter().any(|b| b.contains("__index")) {
         caps.push_str(", &__index");
     }
+    if bodies.iter().any(|b| b.contains("__state")) {
+        caps.push_str(", __state");
+    }
     caps
 }
 
@@ -1621,6 +1624,9 @@ pub fn emit_node_with_state(
             if cpp.contains("__index") {
                 caps.push("&__index");
             }
+            if cpp.contains("__state") {
+                caps.push("__state");
+            }
             format!("[{}](JsObject e) {{ {cpp} }}", caps.join(", "))
         };
         lines.push(format!("{}{}->{} = {};", indent, node.node_id, member, rhs));
@@ -1770,26 +1776,26 @@ fn emit_conditional(
         node.then_nodes.first().map_or("CSS::Display::None", conditional_wrapper_display);
     let else_display =
         node.else_nodes.first().map_or("CSS::Display::None", conditional_wrapper_display);
+    let condition = translate_text_expr(
+        &node.condition_expr,
+        state_map,
+        state_types,
+        &node.enums,
+        &node.classes,
+        &node.class_accessors,
+        &node.rest_functions,
+        &node.rest_constructors,
+        &node.namespace_aliases,
+    )
+    .trim()
+    .to_string();
+    let cond_caps = effect_captures(&node.node_id, &[&condition]);
     lines.push(format!(
-        "{}->m_associatedEffects.push_back(morph::create_effect([{}, {then_slot}, {else_slot}]() {{",
-        node.node_id, node.node_id
+        "{}->m_associatedEffects.push_back(morph::create_effect([{cond_caps}, {then_slot}, {else_slot}]() {{",
+        node.node_id
     ));
     let bi = format!("{indent}    ");
-    lines.push(format!(
-        "{bi}if ({}) {{",
-        translate_text_expr(
-            &node.condition_expr,
-            state_map,
-            state_types,
-            &node.enums,
-            &node.classes,
-            &node.class_accessors,
-            &node.rest_functions,
-            &node.rest_constructors,
-            &node.namespace_aliases,
-        )
-        .trim()
-    ));
+    lines.push(format!("{bi}if ({condition}) {{"));
     lines.push(format!("{bi}    if (*{else_slot}) {{ {0}->removeChild(*{else_slot}); delete *{else_slot}; *{else_slot}=nullptr; }}", node.node_id));
     if !then_code.is_empty() {
         lines.push(format!("{bi}    if (!*{then_slot}) {{"));
@@ -1860,14 +1866,23 @@ fn emit_list(
         &node.namespace_aliases,
     );
     let array_expr = array_expr.trim().trim_end_matches(';').to_string();
-    lines.push(format!("{}->arrayFn = []() {{ return {}; }};", node.node_id, array_expr));
+    let array_caps = effect_captures("", &[&array_expr]).trim_start_matches(", ").to_string();
+    lines.push(format!(
+        "{}->arrayFn = [{}]() {{ return {}; }};",
+        node.node_id, array_caps, array_expr
+    ));
     lines.push(format!("{}->itemFactory = __list_factory_{};", node.node_id, node.node_id));
     if !node.list_key_expr.is_empty() {
         let key_expr =
             translate_list_key(&node.list_key_expr, &node.list_item_param, &node.list_index_param);
         lines.push(format!("{}->keyFn = [](const JsValue& __it, int __index) -> std::string {{ return morph::list_key({}, __index); }};", node.node_id, key_expr));
     }
-    lines.push(format!("{}->m_associatedEffects.push_back(morph::create_effect([{}]() {{ {}->reconcile({}->arrayFn()); }}));", node.node_id, node.node_id, node.node_id, node.node_id));
+    let reconcile = format!("{}->reconcile({}->arrayFn())", node.node_id, node.node_id);
+    let reconcile_caps = effect_captures(&node.node_id, &[&reconcile]);
+    lines.push(format!(
+        "{}->m_associatedEffects.push_back(morph::create_effect([{reconcile_caps}]() {{ {reconcile}; }}));",
+        node.node_id
+    ));
     lines.join("\n")
 }
 

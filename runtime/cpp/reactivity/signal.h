@@ -214,6 +214,11 @@ inline void run_guarded_effect(F&& f) {
 // pool/pending queue, deletes. Unmount-only — never on a hot path.
 void destroy_effect(EffectNode* node);
 
+// Destroy an effect owned by a node being deleted. Safe when shutdown
+// `destroy_all_effects()` already deleted the pool entry (membership is
+// checked without dereferencing the pointer).
+void destroy_associated_effect(EffectNode* node);
+
 // ── Mount-scoped effect ownership ──
 // While a MountScope is active (route mount), create_effect_scoped
 // registers the node into the scope's list; otherwise it behaves exactly
