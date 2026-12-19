@@ -347,17 +347,19 @@
         "file": "elements/refs",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to attach a morphRef() scroll handle to a native Morph element: read scrollTop/scrollHeight/clientHeight, move a div or textarea with scrollTo and scrollBy, and reveal nested rows with scrollIntoView.",
+        "description": "How to attach a morphRef() scroll handle to a native Morph element: read scrollTop/scrollHeight/clientHeight, move a div or textarea with scrollTo and scrollBy, reveal nested rows with scrollIntoView, and smooth-scroll with CSS or per-call behavior options.",
         "keywords": [
           "morph ref",
           "morphRef",
           "morph scrollTo",
           "morph scrollBy",
           "morph scrollIntoView",
+          "morph smooth scroll",
+          "morph scroll behavior",
           "scroll element morph",
           "textarea scroll morph"
         ],
-        "lastUpdated": "2026-12-14",
+        "lastUpdated": "2026-12-19",
         "publishedAt": "2026-12-08",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -457,7 +459,7 @@
         "file": "css/properties",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Which CSS properties Morph supports — layout, sizing, colors, and typography — applied at compile time to native OpenGL rendering, with all supported units explained.",
+        "description": "Which CSS properties Morph supports — layout, sizing, colors, typography, and scrolling including scroll-behavior smooth — applied at compile time to native OpenGL rendering, with all supported units explained.",
         "keywords": [
           "morph css properties",
           "morph supported css units",
@@ -468,9 +470,10 @@
           "css letter spacing",
           "css text shadow",
           "css media queries",
+          "css scroll behavior",
           "responsive css"
         ],
-        "lastUpdated": "2026-10-25",
+        "lastUpdated": "2026-12-19",
         "publishedAt": "2026-08-18",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -982,15 +985,16 @@
         "file": "api/morphRef",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to use morphRef in Morph: attach a handle to a native element, read scroll metrics, call scrollTo/scrollBy/scrollIntoView, and understand current limits and coming ref capabilities.",
+        "description": "How to use morphRef in Morph: attach a handle to a native element, read scroll metrics, call scrollTo/scrollBy/scrollIntoView with browser-style options including smooth behavior, and understand current limits.",
         "keywords": [
           "morphRef",
           "morph ref api",
           "morph scroll ref",
           "morph scrollTo scrollBy",
+          "morph smooth scroll",
           "morph ref handle"
         ],
-        "lastUpdated": "2026-12-14",
+        "lastUpdated": "2026-12-19",
         "publishedAt": "2026-12-14",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -1831,7 +1835,7 @@
           "morph check errors",
           "morph build failed"
         ],
-        "lastUpdated": "2026-10-23",
+        "lastUpdated": "2026-12-19",
         "publishedAt": "2026-09-21",
         "priority": 0.8,
         "changefreq": "weekly"
@@ -2116,14 +2120,14 @@
         "file": "errors/mx-ref-args",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-ref-args: morphRef takes no arguments, scrollTo and scrollBy take two numbers, and scrollIntoView takes one options object.",
+        "description": "Fix mx-ref-args: morphRef takes no arguments; scrollTo and scrollBy take coordinates plus an optional options object or one options object; scrollIntoView takes one options object.",
         "keywords": [
           "mx-ref-args",
           "morphRef arguments",
           "morph scrollTo arguments",
           "morph scrollIntoView options"
         ],
-        "lastUpdated": "2026-12-08",
+        "lastUpdated": "2026-12-19",
         "publishedAt": "2026-12-08",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -2219,19 +2223,20 @@
         "changefreq": "monthly"
       },
       {
-        "title": "mx-ref-option — Unsupported scrollIntoView Option",
+        "title": "mx-ref-option — Unsupported Scroll Option",
         "sidebarTitle": "mx-ref-option",
         "slug": "errors/mx-ref-option",
         "file": "errors/mx-ref-option",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-ref-option: scrollIntoView accepts only block with start, center, end, or nearest; behavior smooth and inline are rejected.",
+        "description": "Fix mx-ref-option: scrollTo and scrollBy accept left, top, and behavior; scrollIntoView accepts block and behavior; invalid option keys and enum values are rejected.",
         "keywords": [
           "mx-ref-option",
-          "morph scrollIntoView behavior smooth",
+          "morph scroll behavior",
+          "morph scrollTo options",
           "morph scrollIntoView block"
         ],
-        "lastUpdated": "2026-12-08",
+        "lastUpdated": "2026-12-19",
         "publishedAt": "2026-12-08",
         "priority": 0.7,
         "changefreq": "monthly"

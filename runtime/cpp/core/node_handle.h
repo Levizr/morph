@@ -66,30 +66,57 @@ public:
     float clientHeight() const { return metric(&MorphNode::scrollViewportHeight); }
 
     // ── Scroll methods (browser clamping semantics) ───────────────
-    void scrollTo(float x, float y)
+    // `(x, y)` and `(dx, dy)` take an optional trailing options object;
+    // a single options object mirrors the browser `scrollTo`/`scrollBy`
+    // overload with `left`, `top`, and `behavior`.
+    void scrollTo(float x, float y) { scrollTo(x, y, ScrollBehavior::Auto); }
+
+    void scrollTo(float x, float y, const JsObject& opts)
     {
-        auto* n = resolve();
-        if (!n) return;
-        n->setScrollOffset(x, y);
+        scrollTo(x, y, behaviorFrom(opts));
     }
 
-    void scrollBy(float dx, float dy)
+    void scrollTo(const JsObject& opts)
     {
         auto* n = resolve();
         if (!n) return;
-        n->setScrollOffset(n->scrollLeftValue() + dx, n->scrollTopValue() + dy);
+        float x = opts.has("left") ? static_cast<float>(opts.get("left").as_double())
+                                   : n->scrollLeftValue();
+        float y = opts.has("top") ? static_cast<float>(opts.get("top").as_double())
+                                  : n->scrollTopValue();
+        n->setScrollOffsetWithBehavior(x, y, behaviorFrom(opts));
+    }
+
+    void scrollBy(float dx, float dy) { scrollBy(dx, dy, ScrollBehavior::Auto); }
+
+    void scrollBy(float dx, float dy, const JsObject& opts)
+    {
+        scrollBy(dx, dy, behaviorFrom(opts));
+    }
+
+    void scrollBy(const JsObject& opts)
+    {
+        auto* n = resolve();
+        if (!n) return;
+        float dx = opts.has("left") ? static_cast<float>(opts.get("left").as_double()) : 0.0f;
+        float dy = opts.has("top") ? static_cast<float>(opts.get("top").as_double()) : 0.0f;
+        n->setScrollOffsetWithBehavior(n->scrollLeftValue() + dx,
+                                       n->scrollTopValue() + dy,
+                                       behaviorFrom(opts));
     }
 
     /// Align this node inside every scrollable ancestor. `block` follows
-    /// the browser spelling: start / center / end / nearest. Horizontal
-    /// alignment is always `nearest` (direction arguments are rejected at
-    /// compile time). The default argument object is `nearest`.
+    /// the browser spelling: start / center / end / nearest; `behavior`
+    /// accepts auto / smooth / instant. Horizontal alignment is always
+    /// `nearest` (direction arguments are rejected at compile time). The
+    /// default argument object is `nearest` with auto behavior.
     void scrollIntoView(const JsObject& opts = JsObject{})
     {
         auto* target = resolve();
         if (!target) return;
         std::string block = "nearest";
         if (opts.has("block")) block = opts.get("block").as_string();
+        ScrollBehavior behavior = behaviorFrom(opts);
         int align;
         if (block == "start")
         {
@@ -168,11 +195,14 @@ public:
                     nextX = a->scrollLeftValue() + relLeft + target->w - viewW;
                 }
             }
-            a->setScrollOffset(nextX, nextY);
+            a->setScrollOffsetWithBehavior(nextX, nextY, behavior);
             // Scroll translations compose: every scrolled ancestor shifts
             // the target in screen space, including ones already visited.
-            accX += a->scrollLeftValue();
-            accY += a->scrollTopValue();
+            // Accumulate the settled offset so nested smooth ancestors
+            // account for each other's glide targets instead of the
+            // offsets still on screen at call time.
+            accX += a->scrollTargetLeftValue();
+            accY += a->scrollTargetTopValue();
         }
     }
 
@@ -193,6 +223,31 @@ public:
     }
 
 private:
+    void scrollTo(float x, float y, ScrollBehavior behavior)
+    {
+        auto* n = resolve();
+        if (!n) return;
+        n->setScrollOffsetWithBehavior(x, y, behavior);
+    }
+
+    void scrollBy(float dx, float dy, ScrollBehavior behavior)
+    {
+        auto* n = resolve();
+        if (!n) return;
+        n->setScrollOffsetWithBehavior(n->scrollLeftValue() + dx,
+                                       n->scrollTopValue() + dy,
+                                       behavior);
+    }
+
+    static ScrollBehavior behaviorFrom(const JsObject& opts)
+    {
+        if (!opts.has("behavior")) return ScrollBehavior::Auto;
+        const std::string value = opts.get("behavior").as_string();
+        if (value == "smooth") return ScrollBehavior::Smooth;
+        if (value == "instant") return ScrollBehavior::Instant;
+        return ScrollBehavior::Auto;
+    }
+
     struct Slot
     {
         MorphNode* node = nullptr;

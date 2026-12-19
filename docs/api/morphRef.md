@@ -87,22 +87,39 @@ For `<textarea>`, metrics describe the field's internal text scroller.
 
 ## Methods
 
-### `scrollTo(x, y)`
+`scrollTo`, `scrollBy`, and `scrollIntoView` accept browser-style options.
+`behavior` controls motion per call:
 
-Jumps to an absolute scroll position. Values are clamped to the valid range.
+| `behavior` | Result |
+|---|---|
+| `"auto"` (default) | Follow the element's computed CSS `scroll-behavior` (instant unless `smooth`) |
+| `"smooth"` | Glide to the target even on an instant element |
+| `"instant"` | Jump immediately, overriding CSS `scroll-behavior: smooth` |
+
+### `scrollTo(x, y, options?)` / `scrollTo(options)`
+
+Moves to an absolute scroll position. Values are clamped to the valid range.
+The options-object form takes `left`, `top`, and `behavior`; omitted axes keep
+their current offset.
 
 ```tsx
 list.scrollTo(0, 0)
 list.scrollTo(0, 9999)
+list.scrollTo(0, 9999, { behavior: "smooth" })
+list.scrollTo({ top: 9999, behavior: "smooth" })
+list.scrollTo({ top: 0, behavior: "instant" })
 ```
 
-### `scrollBy(dx, dy)`
+### `scrollBy(dx, dy, options?)` / `scrollBy(options)`
 
-Moves relative to the current scroll position (also clamped).
+Moves relative to the current scroll position (also clamped). The
+options-object form takes `left`, `top` (as deltas), and `behavior`.
 
 ```tsx
 list.scrollBy(0, 40)
 list.scrollBy(0, -40)
+list.scrollBy({ top: 40, behavior: "smooth" })
+list.scrollBy(0, 40, { behavior: "instant" })
 ```
 
 ### `scrollIntoView(options?)`
@@ -112,11 +129,33 @@ Scrolls ancestors as needed so the element becomes visible.
 ```tsx
 row.scrollIntoView()
 row.scrollIntoView({ block: "center" })
+row.scrollIntoView({ block: "center", behavior: "smooth" })
 ```
 
-Supported `block` values: `"start"`, `"center"`, `"end"`, `"nearest"` (default: `"nearest"`).
+Supported options:
 
-The scroll is instant. Smooth scrolling and extra positional arguments are not supported.
+| Option | Values | Default |
+|---|---|---|
+| `block` | `"start"`, `"center"`, `"end"`, `"nearest"` | `"nearest"` |
+| `behavior` | `"auto"`, `"smooth"`, `"instant"` | `"auto"` |
+
+Horizontal alignment (`inline`) and positional direction arguments remain
+unsupported.
+
+## Smooth scrolling
+
+CSS `scroll-behavior: smooth` on the scrolling element makes wheel notches and
+programmatic scrolls glide toward their target. Per-call `behavior` overrides
+it: `"instant"` jumps even when CSS says smooth, `"smooth"` glides even when
+CSS says auto, and `"auto"` defers to CSS. Thumb dragging and scrollbar track
+paging stay instant.
+
+```css
+.transcript {
+  overflow-y: auto;
+  scroll-behavior: smooth;
+}
+```
 
 ## Lifetime Behavior
 
@@ -128,13 +167,13 @@ The scroll is instant. Smooth scrolling and extra positional arguments are not s
 
 | Code | Meaning |
 |---|---|
-| `mx-ref-args` | Bad `morphRef()` / scroll method arguments |
+| `mx-ref-args` | Bad `morphRef()` / scroll argument shape |
 | `mx-ref-binding` | Invalid declaration shape (`morphRef()` must bind a plain `const` identifier) |
 | `mx-ref-duplicate` | Duplicate handle name in one component |
 | `mx-ref-scope` | Declared outside component-body top level |
 | `mx-ref-member` | Unknown member or metric called as a method |
 | `mx-ref-call` | Method read without calling it |
-| `mx-ref-option` | Unsupported `scrollIntoView` option/value |
+| `mx-ref-option` | Unsupported scroll option or option value |
 | `mx-ref-prop` | `ref={...}` is not a handle from this component |
 | `mx-ref-component` | `ref` attached to a component |
 | `mx-ref-list` | `ref` attached inside a keyed list item |

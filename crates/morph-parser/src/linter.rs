@@ -13344,10 +13344,11 @@ fn lint_state_event_scope(source: &MxSource, content: &str, file_path: &str) -> 
 }
 
 /// `morphRef()` surface checks. The handle is deliberately small: only the
-/// scroll metrics/methods are part of the language, `scrollIntoView` takes a
-/// `block` option (no smooth scrolling, no direction arguments), and a
-/// handle must be declared at component-body top level so codegen can emit
-/// one stable storage location per declaration.
+/// scroll metrics/methods are part of the language, scroll calls accept
+/// browser-style options (`behavior`, plus `left`/`top` on `scrollTo`/
+/// `scrollBy`; `block` on `scrollIntoView`), direction arguments are
+/// rejected, and a handle must be declared at component-body top level so
+/// codegen can emit one stable storage location per declaration.
 const REF_READ_MEMBERS: &[&str] =
     &["scrollTop", "scrollLeft", "scrollWidth", "scrollHeight", "clientWidth", "clientHeight"];
 const REF_METHODS: &[&str] = &["scrollTo", "scrollBy", "scrollIntoView"];
@@ -13542,16 +13543,7 @@ impl<'a> RefUsage<'a> {
         }
         self.allowed_member_calls.insert(member.span.start);
         match prop {
-            "scrollTo" | "scrollBy" => {
-                if call.arguments.len() != 2 {
-                    self.report(
-                        "mx-ref-args",
-                        format!("`{prop}` expects 2 arguments (x, y)"),
-                        format!("Use `{}.{prop}(x, y)`", id.name),
-                        call.span.start,
-                    );
-                }
-            }
+            "scrollTo" | "scrollBy" => self.check_scroll_call(call, id.name.as_str(), prop),
             "scrollIntoView" => self.check_scroll_into_view(call, id.name.as_str()),
             _ => {}
         }
@@ -13563,12 +13555,133 @@ impl<'a> RefUsage<'a> {
         true
     }
 
+    fn check_behavior_value(&mut self, value: &Expression<'a>, method: &str) {
+        match value {
+            Expression::StringLiteral(s)
+                if matches!(s.value.as_str(), "auto" | "smooth" | "instant") => {}
+            _ => self.report(
+                "mx-ref-option",
+                format!("`{method}` `behavior` must be \"auto\", \"smooth\", or \"instant\""),
+                "Use `{ behavior: \"smooth\" }` or `{ behavior: \"instant\" }`".into(),
+                value.span().start,
+            ),
+        }
+    }
+
+    /// Validate a `scrollTo`/`scrollBy` options object. Positional keys are
+    /// accepted only in the single-argument browser-style overload.
+    fn check_scroll_options(
+        &mut self,
+        obj: &ObjectExpression<'a>,
+        method: &str,
+        allow_position: bool,
+    ) {
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = prop else {
+                self.report(
+                    "mx-ref-args",
+                    format!("`{method}` does not accept spread options"),
+                    "Pass explicit options properties".into(),
+                    prop.span().start,
+                );
+                continue;
+            };
+            let Some((key, key_start)) = property_key_text(&p.key) else { continue };
+            match key.as_str() {
+                "behavior" => self.check_behavior_value(&p.value, method),
+                "left" | "top" if allow_position => {}
+                _ => {
+                    let supported =
+                        if allow_position { "`left`, `top`, and `behavior`" } else { "`behavior`" };
+                    self.report(
+                        "mx-ref-option",
+                        format!("Unsupported `{method}` option `{key}`"),
+                        format!("Supported options: {supported}"),
+                        key_start,
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_scroll_call(&mut self, call: &CallExpression<'a>, receiver: &str, method: &str) {
+        let args = &call.arguments;
+        if args.iter().any(|arg| matches!(arg, Argument::SpreadElement(_))) {
+            self.report(
+                "mx-ref-args",
+                format!("`{method}` does not accept spread arguments"),
+                "Pass coordinates or an options object explicitly".into(),
+                call.span.start,
+            );
+            return;
+        }
+        match args.len() {
+            0 => self.report(
+                "mx-ref-args",
+                format!("`{method}` expects coordinates or an options object"),
+                format!("Use `{receiver}.{method}(x, y)` or `{receiver}.{method}({{ top: 0 }})`"),
+                call.span.start,
+            ),
+            1 => match args[0].as_expression() {
+                Some(Expression::ObjectExpression(obj)) => {
+                    self.check_scroll_options(obj, method, true);
+                }
+                _ => self.report(
+                    "mx-ref-args",
+                    format!("`{method}` with one argument must pass an options object"),
+                    format!("Use `{receiver}.{method}({{ top: 0, behavior: \"smooth\" }})`"),
+                    call.span.start,
+                ),
+            },
+            2 | 3 => {
+                if args.iter().take(2).any(|arg| {
+                    matches!(arg.as_expression(), Some(Expression::ObjectExpression(_)))
+                }) {
+                    self.report(
+                        "mx-ref-args",
+                        format!(
+                            "`{method}` with two arguments expects numeric coordinates"
+                        ),
+                        format!(
+                            "Use `{receiver}.{method}(x, y)` or `{receiver}.{method}({{ top: 0, behavior: \"smooth\" }})`"
+                        ),
+                        args[0].span().start,
+                    );
+                    return;
+                }
+                if args.len() == 3 {
+                    match args[2].as_expression() {
+                        Some(Expression::ObjectExpression(obj)) => {
+                            self.check_scroll_options(obj, method, false);
+                        }
+                        _ => self.report(
+                            "mx-ref-args",
+                            "scroll options must be an object literal".into(),
+                            format!(
+                                "Use `{receiver}.{method}(x, y, {{ behavior: \"smooth\" }})`"
+                            ),
+                            args[2].span().start,
+                        ),
+                    }
+                }
+            }
+            _ => self.report(
+                "mx-ref-args",
+                format!("`{method}` takes at most 3 arguments"),
+                format!(
+                    "Use `{receiver}.{method}(x, y, options)`, `{receiver}.{method}(x, y)`, or `{receiver}.{method}(options)`"
+                ),
+                call.span.start,
+            ),
+        }
+    }
+
     fn check_scroll_into_view(&mut self, call: &CallExpression<'a>, receiver: &str) {
         if call.arguments.len() > 1 {
             self.report(
                 "mx-ref-args",
                 "`scrollIntoView` takes at most one options object".into(),
-                "Direction arguments are not supported; use `{ block: \"start\" | \"center\" | \"end\" | \"nearest\" }`"
+                "Use `{ block: \"start\" | \"center\" | \"end\" | \"nearest\", behavior: \"auto\" | \"smooth\" | \"instant\" }`"
                     .into(),
                 call.span.start,
             );
@@ -13589,38 +13702,42 @@ impl<'a> RefUsage<'a> {
                 self.report(
                     "mx-ref-args",
                     "`scrollIntoView` does not accept spread options".into(),
-                    "Pass an explicit `block` property".into(),
-                    call.span.start,
+                    "Pass explicit `block` and `behavior` properties".into(),
+                    prop.span().start,
                 );
                 continue;
             };
             let Some((key, key_start)) = property_key_text(&p.key) else { continue };
-            if key != "block" {
-                let hint = match key.as_str() {
-                    "behavior" => "Smooth scrolling is not supported; use the default instant jump",
-                    "inline" => {
-                        "Horizontal alignment is not configurable; only `block` is supported"
-                    }
-                    _ => "Only `block` is supported",
-                };
-                self.report(
-                    "mx-ref-option",
-                    format!("Unsupported `scrollIntoView` option `{key}`"),
-                    hint.into(),
-                    key_start,
-                );
-                continue;
-            }
-            match &p.value {
-                Expression::StringLiteral(s)
-                    if matches!(s.value.as_str(), "start" | "center" | "end" | "nearest") => {}
-                _ => self.report(
-                    "mx-ref-option",
-                    "`scrollIntoView` `block` must be \"start\", \"center\", \"end\", or \"nearest\""
-                        .into(),
-                    format!("Use `{receiver}.scrollIntoView({{ block: \"nearest\" }})`"),
-                    p.value.span().start,
-                ),
+            match key.as_str() {
+                "block" => match &p.value {
+                    Expression::StringLiteral(s)
+                        if matches!(
+                            s.value.as_str(),
+                            "start" | "center" | "end" | "nearest"
+                        ) => {}
+                    _ => self.report(
+                        "mx-ref-option",
+                        "`scrollIntoView` `block` must be \"start\", \"center\", \"end\", or \"nearest\""
+                            .into(),
+                        format!("Use `{receiver}.scrollIntoView({{ block: \"nearest\" }})`"),
+                        p.value.span().start,
+                    ),
+                },
+                "behavior" => self.check_behavior_value(&p.value, "scrollIntoView"),
+                _ => {
+                    let hint = match key.as_str() {
+                        "inline" => {
+                            "Horizontal alignment is not configurable; use `block` and `behavior`"
+                        }
+                        _ => "Supported options: `block` and `behavior`",
+                    };
+                    self.report(
+                        "mx-ref-option",
+                        format!("Unsupported `scrollIntoView` option `{key}`"),
+                        hint.into(),
+                        key_start,
+                    );
+                }
             }
         }
     }
@@ -16654,6 +16771,60 @@ mod tests {
         let errs = check(content, "App.mx");
         assert!(!codes(&errs).contains(&"mx-component-required"), "{errs:?}");
         assert!(!codes(&errs).contains(&"mx-js-syntax"), "{errs:?}");
+    }
+
+    #[test]
+    fn ref_scroll_options_accept_supported_forms() {
+        let content = r#"import { morphRef } from 'morph'
+export default function App() {
+  const list = morphRef()
+  list.scrollTo(0, 100)
+  list.scrollTo({ top: 100, left: 0, behavior: "smooth" })
+  list.scrollTo(0, 100, { behavior: "instant" })
+  list.scrollBy(0, 40)
+  list.scrollBy({ top: 40, behavior: "auto" })
+  list.scrollBy(0, 40, { behavior: "smooth" })
+  list.scrollIntoView()
+  list.scrollIntoView({ block: "center", behavior: "smooth" })
+  return (<div ref={list}>x</div>)
+}
+"#;
+        let errs = check(content, "App.mx");
+        assert!(!errs.iter().any(|e| e.code.starts_with("mx-ref")), "{errs:?}");
+    }
+
+    #[test]
+    fn ref_scroll_options_reject_invalid_forms() {
+        let cases = [
+            ("list.scrollTo(0, 100, { left: 10 })", "mx-ref-option"),
+            ("list.scrollTo({ top: 0, behavior: \"fast\" })", "mx-ref-option"),
+            ("list.scrollTo({ top: 0, zoom: 2 })", "mx-ref-option"),
+            ("list.scrollBy({ behavior: 1 })", "mx-ref-option"),
+            ("list.scrollIntoView({ block: \"top\" })", "mx-ref-option"),
+            ("list.scrollIntoView({ behavior: \"fast\" })", "mx-ref-option"),
+            ("list.scrollIntoView({ inline: \"center\" })", "mx-ref-option"),
+            ("list.scrollTo()", "mx-ref-args"),
+            ("list.scrollTo(10)", "mx-ref-args"),
+            ("list.scrollTo({ top: 0 }, 10)", "mx-ref-args"),
+            ("list.scrollTo(0, 10, 5)", "mx-ref-args"),
+            ("list.scrollTo(0, 10, { behavior: \"smooth\" }, 1)", "mx-ref-args"),
+            ("list.scrollTo(...opts)", "mx-ref-args"),
+            ("list.scrollTo({ ...opts })", "mx-ref-args"),
+            ("list.scrollBy(0)", "mx-ref-args"),
+            ("list.scrollIntoView(\"center\")", "mx-ref-args"),
+            ("list.scrollIntoView({ block: \"center\" }, 1)", "mx-ref-args"),
+            ("list.scrollIntoView({ ...opts })", "mx-ref-args"),
+        ];
+        for (call, expected) in cases {
+            let content = format!(
+                "import {{ morphRef }} from 'morph'\nexport default function App() {{\n  const list = morphRef()\n  const opts = {{ behavior: \"smooth\" }}\n  {call}\n  return (<div ref={{list}}>x</div>)\n}}\n"
+            );
+            let errs = check(&content, "App.mx");
+            assert!(
+                codes(&errs).contains(&expected),
+                "{call} should report {expected}, got {errs:?}"
+            );
+        }
     }
 
     #[test]

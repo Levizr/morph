@@ -70,13 +70,13 @@ rule off or change its severity in `morph.config.json`:
 
 ### Refs and scrolling
 
-- [mx-ref-args](mx-ref-args.md) — invalid `morphRef()` or scroll arguments
+- [mx-ref-args](mx-ref-args.md) — invalid `morphRef()` or scroll argument shape
 - [mx-ref-binding](mx-ref-binding.md) — `morphRef()` not assigned to a plain identifier
 - [mx-ref-duplicate](mx-ref-duplicate.md) — two handles share a name
 - [mx-ref-scope](mx-ref-scope.md) — declaration outside the component body
 - [mx-ref-member](mx-ref-member.md) — unknown member or metric called as a method
 - [mx-ref-call](mx-ref-call.md) — method read without calling it
-- [mx-ref-option](mx-ref-option.md) — unsupported `scrollIntoView` option or `block` value
+- [mx-ref-option](mx-ref-option.md) — unsupported scroll option or option value
 - [mx-ref-prop](mx-ref-prop.md) — `ref={...}` is not a local handle
 - [mx-ref-component](mx-ref-component.md) — `ref` attached to a component
 - [mx-ref-list](mx-ref-list.md) — `ref` inside a keyed list item

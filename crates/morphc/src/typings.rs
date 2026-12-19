@@ -66,7 +66,26 @@ export declare function morphEffect(
   deps?: readonly unknown[],
 ): void;
 
+export type ScrollBehavior = "auto" | "smooth" | "instant";
 export type ScrollIntoViewBlock = "start" | "center" | "end" | "nearest";
+
+export interface ScrollOptions {
+  behavior?: ScrollBehavior;
+}
+
+export interface ScrollToOptions extends ScrollOptions {
+  left?: number;
+  top?: number;
+}
+
+export interface ScrollByOptions extends ScrollOptions {
+  left?: number;
+  top?: number;
+}
+
+export interface ScrollIntoViewOptions extends ScrollOptions {
+  block?: ScrollIntoViewBlock;
+}
 
 export interface MorphRef {
   readonly scrollTop: number;
@@ -75,9 +94,11 @@ export interface MorphRef {
   readonly scrollHeight: number;
   readonly clientWidth: number;
   readonly clientHeight: number;
-  scrollTo(x: number, y: number): void;
-  scrollBy(dx: number, dy: number): void;
-  scrollIntoView(options?: { block?: ScrollIntoViewBlock }): void;
+  scrollTo(x: number, y: number, options?: ScrollOptions): void;
+  scrollTo(options: ScrollToOptions): void;
+  scrollBy(dx: number, dy: number, options?: ScrollOptions): void;
+  scrollBy(options: ScrollByOptions): void;
+  scrollIntoView(options?: ScrollIntoViewOptions): void;
 }
 
 export declare function morphRef(): MorphRef;

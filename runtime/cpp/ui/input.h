@@ -267,6 +267,7 @@ public:
     size_t selAnchor = 0;        // selection anchor; range = [min, max] of {anchor, caret}
     float scrollX = 0;           // horizontal follow-scroll
     float m_scrollY = 0;         // textarea internal vertical scroll
+    float m_scrollTargetY = 0;   // glide target for programmatic smooth scroll
     // Multi-line visual lines (soft-wrapped inside each logical line).
     struct VisualLine { size_t start, end; bool hard; };
     std::vector<VisualLine> m_lines;
@@ -280,6 +281,7 @@ public:
     // A textarea scrolls its own text, not child nodes: report and move
     // m_scrollY instead of the generic scrollY/contentH pair.
     float scrollTopValue() const override { return multiline ? m_scrollY : 0.0f; }
+    float scrollTargetTopValue() const override { return multiline ? m_scrollTargetY : 0.0f; }
     float scrollHeightValue() const override {
         if (!multiline) return 0.0f;
         return m_viewH + m_maxScrollY
@@ -298,14 +300,49 @@ public:
     bool scrollableY() const override { return multiline && m_maxScrollY > 0.0f; }
     bool scrollableX() const override { return false; }
     void setScrollOffset(float x, float y) override {
+        setScrollOffsetWithBehavior(x, y, ScrollBehavior::Auto);
+    }
+    void setScrollOffsetWithBehavior(float x, float y, ScrollBehavior behavior) override {
         (void)x;
         if (!multiline) return;
         float ny = std::clamp(y, 0.0f, m_maxScrollY);
+        if (smoothScrollFor(behavior)) {
+            if (ny == m_scrollTargetY) return;
+            m_scrollTargetY = ny;
+            if (ny != m_scrollY) markDirty(PaintDirty);
+            return;
+        }
+        applyTextareaScroll(ny);
+    }
+    void applyTextareaScroll(float ny) {
+        ny = std::clamp(ny, 0.0f, m_maxScrollY);
+        m_scrollTargetY = ny;
         if (ny == m_scrollY) return;
         m_scrollY = ny;
         m_followCaret = false;
         m_layoutValid = false;
         markDirty(PaintDirty);
+    }
+#ifdef MORPH_FEATURE_SCROLL
+    void updateSmoothScroll(float dt) override {
+        MorphNode::updateSmoothScroll(dt);
+        if (m_scrollTargetY == m_scrollY) return;
+        float k = 1.0f - std::exp(-12.0f * dt);
+        if (k < 0.0f) k = 0.0f;
+        if (k > 1.0f) k = 1.0f;
+        float v = m_scrollY + (m_scrollTargetY - m_scrollY) * k;
+        if (std::fabs(m_scrollTargetY - v) < 0.5f) v = m_scrollTargetY;
+        v = std::clamp(v, 0.0f, m_maxScrollY);
+        if (v == m_scrollY) return;
+        m_scrollY = v;
+        m_followCaret = false;
+        m_layoutValid = false;
+        markDirty(PaintDirty);
+    }
+#endif // MORPH_FEATURE_SCROLL
+    bool isAnimating() const override {
+        if (m_scrollTargetY != m_scrollY) return true;
+        return MorphNode::isAnimating();
     }
 #endif // MORPH_FEATURE_TEXTAREA
     struct SelRect { float x0, x1, y, h; };
@@ -560,11 +597,23 @@ public:
         if (!disabled) {
             if (e.type == EventType::Scroll && multiline) {
                 float step = m_lineH > 0.0f ? m_lineH * 3.0f : 48.0f;
-                float ny = m_scrollY - e.scroll * step;
+#ifdef MORPH_FEATURE_SCROLL
+                const bool smooth = style.scrollBehaviorSmooth;
+#else
+                const bool smooth = false;
+#endif
+                float ny = (smooth ? m_scrollTargetY : m_scrollY) - e.scroll * step;
                 if (ny < 0.0f) ny = 0.0f;
                 if (ny > m_maxScrollY) ny = m_maxScrollY;
-                if (ny != m_scrollY) {
+                if (smooth) {
+                    if (ny != m_scrollTargetY) {
+                        m_scrollTargetY = ny;
+                        m_followCaret = false;
+                        if (ny != m_scrollY) markDirty(PaintDirty);
+                    }
+                } else if (ny != m_scrollY) {
                     m_scrollY = ny;
+                    m_scrollTargetY = ny;
                     m_followCaret = false;
                     m_layoutValid = false;
                     markDirty(PaintDirty);
@@ -622,6 +671,7 @@ public:
                         m_scrollY += (e.y < top) ? -step : step;
                         if (m_scrollY < 0.0f) m_scrollY = 0.0f;
                         if (m_scrollY > m_maxScrollY) m_scrollY = m_maxScrollY;
+                        m_scrollTargetY = m_scrollY;
                     }
                 }
                 size_t p = charAtPos(e.x, e.y);
@@ -871,6 +921,7 @@ public:
             m_lines.push_back({0, 0, false});
             m_maxScrollY = 0.0f;
             m_scrollY = 0.0f;
+            m_scrollTargetY = 0.0f;
             return;
         }
         const float availW = right - left;
@@ -888,7 +939,8 @@ public:
         m_maxScrollY = totalH > m_viewH ? totalH - m_viewH : 0.0f;
 
         // Follow-scroll keeps the caret line inside the viewport.
-        if (focused && !disabled && m_followCaret) {
+        const bool followCaret = focused && !disabled && m_followCaret;
+        if (followCaret) {
             int idx = lineIndexFor(caret);
             float lineTop = (float)idx * m_lineH;
             if (lineTop - m_scrollY < 0.0f) m_scrollY = lineTop;
@@ -898,6 +950,9 @@ public:
         m_followCaret = false;
         if (m_scrollY < 0.0f) m_scrollY = 0.0f;
         if (m_scrollY > m_maxScrollY) m_scrollY = m_maxScrollY;
+        if (followCaret) m_scrollTargetY = m_scrollY;
+        if (m_scrollTargetY < 0.0f) m_scrollTargetY = 0.0f;
+        if (m_scrollTargetY > m_maxScrollY) m_scrollTargetY = m_maxScrollY;
 
         if (!focused || disabled) return;
         int idx = lineIndexFor(caret);
@@ -991,6 +1046,7 @@ public:
         float ny = (rel / travel) * m_maxScrollY;
         if (ny == m_scrollY) return;
         m_scrollY = ny;
+        m_scrollTargetY = ny;
         m_followCaret = false;
         m_layoutValid = false;
         markDirty(PaintDirty);

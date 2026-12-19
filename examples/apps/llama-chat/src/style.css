@@ -114,6 +114,7 @@ body {
   gap: 14px;
   padding: 18px;
   overflow-y: auto;
+  scroll-behavior: smooth;
 }
 
 .msg {
@@ -301,7 +302,6 @@ body {
 
 .quit-msg {
   font-size: 14px;
-  line-height: 1.5;
   color: #f6f0f0;
   margin-bottom: 18px;
 }

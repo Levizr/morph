@@ -24,6 +24,9 @@ R="$ROOT/runtime/cpp"
     -DMORPH_FEATURE_ZINDEX \
     -DMORPH_FEATURE_MIN_MAX \
     -DMORPH_FEATURE_REF \
+    -DMORPH_FEATURE_INPUT \
+    -DMORPH_FEATURE_TEXTAREA \
+    -DMORPH_FEATURE_RADIUS \
     "$R/core/tests/ref_handle_test.cpp" \
     "$R/core/node/node.cpp" \
     "$R/core/node/style.cpp" \

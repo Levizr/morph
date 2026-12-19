@@ -1,4 +1,4 @@
-import { morphEffect, morphState, useWindow } from 'morph'
+import { morphEffect, morphRef, morphState, useWindow } from 'morph'
 
 import { messages, setMessages, reply, setReply, busy, setBusy, status, setStatus } from './ChatStore.mx'
 import { loadModel, startCompletion, stopCompletion, clearHistory } from './native.cpp'
@@ -40,9 +40,17 @@ export default function App() {
   const [draft, setDraft] = morphState("")
   const [showMenu, setShowMenu] = morphState(false)
   const [showQuit, setShowQuit] = morphState(false)
-
+  const transcript = morphRef()
 
   morphEffect(() => { loadModel() }, [])
+
+  // Follow the conversation as messages and streamed tokens arrive. Defer to
+  // the next frame so the transcript's scrollHeight includes this update.
+  morphEffect(() => {
+    requestAnimationFrame(() => {
+      transcript.scrollTo({ top: 9999, behavior: "smooth" })
+    })
+  }, [messages, reply])
 
   const w = useWindow();
 
@@ -75,7 +83,7 @@ export default function App() {
           <button className="ghost menu-toggle" id="menu-toggle" onClick={() => setShowMenu(!showMenu)}>☰</button>
         </div>
 
-        <div className="transcript" id="transcript">
+        <div className="transcript" id="transcript" ref={transcript}>
           {messages.map((m, i) => (
             <div key={i} className={m.indexOf("you|") === 0 ? "msg user" : "msg bot"}>
               <div className="role">{m.indexOf("you|") === 0 ? "You" : "Assistant"}</div>

@@ -207,7 +207,13 @@ Rules that bite:
 
 Tailwind equivalents: `overflow-auto`, `overflow-scroll`, `overflow-hidden`, `overflow-visible`, plus `overflow-x-auto`, `overflow-x-hidden`, `overflow-x-scroll`, `overflow-y-auto`, `overflow-y-hidden`, `overflow-y-scroll`. Scrollbar appearance is styled with the [`scrollbar-*` properties](#scrollbar) below.
 
-Wheel scrolling jumps one step per notch by default. `scroll-behavior: smooth` (Tailwind: `scroll-smooth`, back to instant with `scroll-auto`) makes the wheel glide toward its target instead — notches accumulate mid-glide, and a spent scroller still chains the remainder to its parent:
+Wheel scrolling jumps one step per notch by default, and programmatic scrolls
+(`scrollTo`, `scrollBy`, and `scrollIntoView` through
+[`morphRef`](../elements/refs.md)) jump immediately. `scroll-behavior: smooth`
+(Tailwind: `scroll-smooth`, back to instant with `scroll-auto`) makes both wheel
+notches and programmatic scrolls glide toward their target instead — notches
+accumulate mid-glide, and a spent scroller still chains the remainder to its
+parent:
 
 ```css
 .feed {
@@ -216,6 +222,10 @@ Wheel scrolling jumps one step per notch by default. `scroll-behavior: smooth` (
   scroll-behavior: smooth;
 }
 ```
+
+A programmatic call can override this per call: `behavior: "instant"` jumps on
+a smooth element, `behavior: "smooth"` glides on an auto element, and
+`behavior: "auto"` follows the computed CSS value.
 
 Thumb dragging and track paging stay instant (the thumb tracks the cursor 1:1).
 

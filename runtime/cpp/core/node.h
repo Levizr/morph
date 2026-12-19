@@ -55,6 +55,11 @@ enum class AnimProperty : uint8_t {
     BorderRadius,
 };
 
+/// Behavior for programmatic scrolls, mirroring the CSSOM View
+/// `ScrollBehavior` enum. `Auto` resolves against the scrolling box's
+/// computed `scroll-behavior` (instant by default, smooth when set).
+enum class ScrollBehavior : uint8_t { Auto, Smooth, Instant };
+
 struct MorphAnimation {
     AnimProperty property;
     float from, to;
@@ -356,8 +361,11 @@ public:
     void scrollWheel(MorphEvent& e);
     // Ease rendered offsets toward the smooth-scroll targets. Called every
     // frame from update(); marks paint-dirty while gliding so frames keep
-    // coming, and goes quiet once snapped.
-    void updateSmoothScroll(float dt);
+    // coming, and goes quiet once snapped. Virtual so controls with their
+    // own internal scroll offset (textareas) share the same cadence.
+#ifdef MORPH_FEATURE_SCROLL
+    virtual void updateSmoothScroll(float dt);
+#endif
     // Scroll/clip predicates shared by the retained (window) and immediate
     // (ui/) render paths, resolved against the given box size. Unconditional:
     // the state they read costs nothing when scrolling is unused.
@@ -407,18 +415,53 @@ public:
     virtual float scrollViewportHeight() const { return h; }
     virtual bool scrollableY() const { return scrollYEnabled; }
     virtual bool scrollableX() const { return scrollXEnabled; }
+    /// Where the box will settle once an in-flight smooth glide finishes.
+    /// Instant updates keep the target synced with the rendered offset, so
+    /// both accessors return the live offset when nothing is gliding.
+    virtual float scrollTargetLeftValue() const { return scrollTargetX; }
+    virtual float scrollTargetTopValue() const { return scrollTargetY; }
+    /// True when a scroll call should glide: explicit "smooth" always does,
+    /// explicit "instant" never does, and "auto" follows the computed CSS
+    /// `scroll-behavior` on this box.
+    bool smoothScrollFor(ScrollBehavior behavior) const {
+#ifdef MORPH_FEATURE_SCROLL
+        if (behavior == ScrollBehavior::Smooth) return true;
+        if (behavior == ScrollBehavior::Instant) return false;
+        return style.scrollBehaviorSmooth;
+#else
+        (void)behavior;
+        return false;
+#endif
+    }
+    /// Positional morphRef scroll calls resolve with "auto" behavior, so CSS
+    /// `scroll-behavior: smooth` controls them unless a call overrides it.
     virtual void setScrollOffset(float nx, float ny) {
+        setScrollOffsetWithBehavior(nx, ny, ScrollBehavior::Auto);
+    }
+    virtual void setScrollOffsetWithBehavior(float nx, float ny, ScrollBehavior behavior) {
         const float maxX =
             scrollableX() ? std::max(0.0f, scrollWidthValue() - scrollViewportWidth()) : 0.0f;
         const float maxY =
             scrollableY() ? std::max(0.0f, scrollHeightValue() - scrollViewportHeight()) : 0.0f;
         nx = std::clamp(nx, 0.0f, maxX);
         ny = std::clamp(ny, 0.0f, maxY);
+        if (smoothScrollFor(behavior)) {
+            if (scrollTargetX == nx && scrollTargetY == ny) return;
+            scrollTargetX = nx;
+            scrollTargetY = ny;
+            if (nx != scrollX || ny != scrollY) {
+                markDirty(PaintDirty);
+                for (auto* c : children) c->markDirty(PaintDirty);
+            }
+            return;
+        }
+        // Instant jump also cancels any in-flight glide (even when landing on
+        // the current rendered offset).
+        scrollTargetX = nx;
+        scrollTargetY = ny;
         if (nx == scrollX && ny == scrollY) return;
         scrollX = nx;
         scrollY = ny;
-        scrollTargetX = nx;
-        scrollTargetY = ny;
         markDirty(PaintDirty);
         for (auto* c : children) c->markDirty(PaintDirty);
 #ifdef MORPH_FEATURE_POSITION
@@ -449,7 +492,7 @@ public:
     // keyframe animations, smooth scrolling). Unlike the dirty flags this
     // survives a commit: the main loop uses it to decide whether to keep the
     // 60 Hz cadence or block until an event.
-    bool isAnimating() const
+    virtual bool isAnimating() const
     {
         if (m_isTransitioning || m_hasLayoutTransition) return true;
 #ifdef MORPH_FEATURE_SCROLL
