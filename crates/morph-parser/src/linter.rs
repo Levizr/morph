@@ -12387,6 +12387,15 @@ static SUPPORTED_TAGS: &[&str] = &[
     "body", "view", "text", "fragment",
 ];
 
+/// SVG elements accepted by the inline `<svg>` frontend. Phase-0 feature
+/// support and unsupported-attribute diagnostics are enforced by the
+/// `morph-svg` scene builder (so every rejection names element + line);
+/// the linter only needs to stop calling them unknown tags.
+static SVG_TAGS: &[&str] = &[
+    "svg", "g", "defs", "symbol", "use", "path", "rect", "circle", "ellipse", "line", "polyline",
+    "polygon",
+];
+
 static STUB_TAGS: &[&str] = &[];
 
 static GLOBAL_PROPS: &[&str] = &["className", "class", "id", "style", "key"];
@@ -12420,7 +12429,7 @@ static TAG_PROPS: &[(&str, &[&str])] = &[
 
 #[inline]
 fn is_supported_tag(tag: &str) -> bool {
-    SUPPORTED_TAGS.contains(&tag)
+    SUPPORTED_TAGS.contains(&tag) || SVG_TAGS.contains(&tag)
 }
 
 #[inline]
@@ -12675,7 +12684,7 @@ pub fn lint(source: &MxSource, content: &str, file_path: &str) -> Vec<LintError>
 
     // ── Walk JSX for tag/prop/list/JS global checks ──
     for comp in &source.components {
-        lint_jsx(&comp.jsx, content, file_path, false, &mut out);
+        lint_jsx(&comp.jsx, content, file_path, false, false, &mut out);
     }
 
     // ── Component usage checks (single-file) ──
@@ -12828,10 +12837,12 @@ fn lint_jsx(
     _content: &str,
     file_path: &str,
     allow_key: bool,
+    in_svg: bool,
     out: &mut Vec<LintError>,
 ) {
     match node {
         JsxNode::Element { tag, props, children, line, col, .. } => {
+            let child_in_svg = in_svg || tag == "svg";
             // ── mx-tag ──
             // `import * as ns` values only support member reads, calls,
             // construction, and enum members — never JSX tags.
@@ -12853,7 +12864,11 @@ fn lint_jsx(
                     line: *line,
                     col: *col,
                 });
-            } else if !is_supported_tag(tag) && !is_component_tag(tag) && !tag.starts_with("__") {
+            } else if !child_in_svg
+                && !is_supported_tag(tag)
+                && !is_component_tag(tag)
+                && !tag.starts_with("__")
+            {
                 if STUB_TAGS.contains(&tag.as_str()) {
                     out.push(LintError {
                         severity: "warning".into(),
@@ -12994,7 +13009,7 @@ fn lint_jsx(
             }
 
             for child in children {
-                lint_jsx(child, _content, file_path, false, out);
+                lint_jsx(child, _content, file_path, false, child_in_svg, out);
             }
         }
         JsxNode::Fragment { props, children, line, col } => {
@@ -13010,15 +13025,15 @@ fn lint_jsx(
                 });
             }
             for child in children {
-                lint_jsx(child, _content, file_path, false, out);
+                lint_jsx(child, _content, file_path, false, in_svg, out);
             }
         }
         JsxNode::Conditional { then_branch, else_branch, .. } => {
             for c in then_branch {
-                lint_jsx(c, _content, file_path, false, out);
+                lint_jsx(c, _content, file_path, false, in_svg, out);
             }
             for c in else_branch {
-                lint_jsx(c, _content, file_path, false, out);
+                lint_jsx(c, _content, file_path, false, in_svg, out);
             }
         }
         JsxNode::List { key_expr, item_template, line, col, .. } => {
@@ -13036,7 +13051,7 @@ fn lint_jsx(
                     col: *col,
                 });
             }
-            lint_jsx(item_template, _content, file_path, true, out);
+            lint_jsx(item_template, _content, file_path, true, in_svg, out);
         }
         _ => {}
     }

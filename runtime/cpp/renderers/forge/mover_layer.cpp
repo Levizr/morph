@@ -30,7 +30,7 @@ bool tryMoverLayer(const RenderFrame* frame, int& outIdx, MoverLayerGates& gates
                    DamageRect& baseBox, DamageRect& newBox)
 {
     outIdx = -1;
-#ifndef MORPH_FEATURE_IMAGE
+#if !defined(MORPH_FEATURE_IMAGE) && !defined(MORPH_FEATURE_SVG)
     // The layer composite is a blended textured quad (fringe-correct);
     // without the image path the only composite is an opaque blit that
     // halos AA edges, so decline and re-raster instead.

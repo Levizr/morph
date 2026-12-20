@@ -3,6 +3,7 @@ members = [
     "crates/morph-config",
     "crates/morph-cache",
     "crates/morph-parser",
+    "crates/morph-svg",
     "crates/morph-ir",
     "crates/morph-codegen",
     "crates/morph-build",

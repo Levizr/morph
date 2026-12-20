@@ -4177,6 +4177,13 @@ impl IRBuilder {
                     node.attrs.entry("value".into()).or_insert(raw);
                     return Ok(node);
                 }
+                if tag == "svg" {
+                    let scene = build_inline_svg_scene(tag, props, children, *line, &frame.module)?;
+                    node.node_type = "svg".into();
+                    apply_svg_default_size(&mut node, &scene);
+                    node.svg_scene = Some(Box::new(scene));
+                    return Ok(node);
+                }
                 let mut child_ancestors = ancestors.to_vec();
                 child_ancestors.insert(0, AncestorHint { tag: tag.clone(), classes, id });
                 for child in children {
@@ -6798,6 +6805,7 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
 
         // ── Embedded ────────────────────────────────────────────
         "img" => &[("display", "inline-block")],
+        "svg" => &[("display", "inline-block")],
 
         // ── Forms ───────────────────────────────────────────────
         "button" => &[
@@ -6945,6 +6953,198 @@ fn author_overrides_ua_state_prop(author_props: &HashSet<String>, prop: &str) ->
 fn apply_ua_defaults(style: &mut IRStyle, tag: &str) {
     for (prop, val) in ua_defaults(tag) {
         apply_css_prop(style, prop, val);
+    }
+}
+
+/// Build the canonical SVG scene for an inline `<svg>` JSX subtree.
+/// Layout props (`width`, `height`, `className`, `style`, events, `ref`)
+/// stay with the normal node/style pipeline; everything else is lowered by
+/// `morph-svg` into normalized shapes, with hard diagnostics naming the
+/// offending element and source line.
+fn build_inline_svg_scene(
+    tag: &str,
+    props: &HashMap<String, morph_parser::JsxPropValue>,
+    children: &[morph_parser::JsxNode],
+    line: usize,
+    module: &Path,
+) -> anyhow::Result<morph_svg::SvgScene> {
+    let mut diagnostics: Vec<String> = Vec::new();
+    let mut attrs = Vec::new();
+    for (k, v) in props {
+        if matches!(k.as_str(), "className" | "class" | "style" | "ref" | "key") {
+            continue;
+        }
+        if matches!(k.as_str(), "width" | "height")
+            && matches!(v, morph_parser::JsxPropValue::String(_))
+        {
+            // Consumed as the root's layout box, not SVG scene data.
+            continue;
+        }
+        if k.starts_with("on")
+            && matches!(v, morph_parser::JsxPropValue::Fn(_) | morph_parser::JsxPropValue::Ref(_))
+        {
+            // Event handlers ride the normal node event pipeline.
+            continue;
+        }
+        match v {
+            morph_parser::JsxPropValue::String(s) => attrs.push((k.clone(), s.clone())),
+            morph_parser::JsxPropValue::Bool => attrs.push((k.clone(), "true".to_string())),
+            morph_parser::JsxPropValue::Expr(_)
+            | morph_parser::JsxPropValue::Ref(_)
+            | morph_parser::JsxPropValue::Template(_)
+            | morph_parser::JsxPropValue::Fn(_)
+            | morph_parser::JsxPropValue::Style(_) => diagnostics.push(format!(
+                "line {line}: <{tag}>: `{k}` must be a static literal; dynamic SVG attributes are not supported in the Phase 0 subset"
+            )),
+        }
+    }
+    attrs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut child_elements = Vec::new();
+    for child in children {
+        if let Some(el) = jsx_svg_element(child, tag, line, &mut diagnostics) {
+            child_elements.push(el);
+        }
+    }
+    let root =
+        morph_svg::SvgElement { tag: tag.to_string(), attrs, children: child_elements, line };
+    let parsed = morph_svg::build_scene(&root);
+    for d in &parsed.diagnostics {
+        diagnostics.push(format!("line {}: <{}>: {}", d.line, d.element, d.message));
+    }
+    if !diagnostics.is_empty() {
+        anyhow::bail!("svg {}: {}", module.display(), diagnostics.join("; "));
+    }
+    Ok(parsed.scene)
+}
+
+/// Whether the SVG scene builder knows this element. Used only to decide
+/// whether stray text inside a JSX SVG subtree is reported here or left for
+/// the builder's unsupported-element diagnostic (so `<text>` reports
+/// "unsupported element <text>" instead of a text-content error).
+fn svg_known_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "svg"
+            | "g"
+            | "defs"
+            | "symbol"
+            | "use"
+            | "path"
+            | "rect"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "title"
+            | "desc"
+    )
+}
+
+/// Convert one JSX child node into the engine's neutral `SvgElement` tree.
+/// `parent_tag`/`parent_line` let `<title>`/`<desc>` swallow their text
+/// content and attribute text errors to the enclosing element's source line.
+/// Errors are accumulated rather than thrown so every problem in the SVG
+/// subtree is reported in one build failure.
+fn jsx_svg_element(
+    node: &morph_parser::JsxNode,
+    parent_tag: &str,
+    parent_line: usize,
+    diagnostics: &mut Vec<String>,
+) -> Option<morph_svg::SvgElement> {
+    match node {
+        morph_parser::JsxNode::Text(text) => {
+            if matches!(parent_tag, "title" | "desc") || text.trim().is_empty() {
+                return None;
+            }
+            if svg_known_tag(parent_tag) {
+                diagnostics.push(format!(
+                    "line {parent_line}: <{parent_tag}>: text content inside SVG is not supported in the Phase 0 subset (only `<title>`/`<desc>`)"
+                ));
+            }
+            None
+        }
+        morph_parser::JsxNode::Element { tag, props, children, line, .. } => {
+            let mut attrs = Vec::new();
+            for (k, v) in props {
+                match v {
+                    morph_parser::JsxPropValue::String(s) => attrs.push((k.clone(), s.clone())),
+                    morph_parser::JsxPropValue::Bool => {
+                        attrs.push((k.clone(), "true".to_string()))
+                    }
+                    morph_parser::JsxPropValue::Style(_) => diagnostics.push(format!(
+                        "line {line}: <{tag}>: inline `style` on SVG children is not supported in the Phase 0 subset; use presentation attributes"
+                    )),
+                    morph_parser::JsxPropValue::Expr(_)
+                    | morph_parser::JsxPropValue::Ref(_)
+                    | morph_parser::JsxPropValue::Template(_)
+                    | morph_parser::JsxPropValue::Fn(_) => diagnostics.push(format!(
+                        "line {line}: <{tag}>: `{k}` must be a static literal; dynamic SVG attributes are not supported in the Phase 0 subset"
+                    )),
+                }
+            }
+            attrs.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut child_elements = Vec::new();
+            for child in children {
+                if let Some(el) = jsx_svg_element(child, tag, *line, diagnostics) {
+                    child_elements.push(el);
+                }
+            }
+            Some(morph_svg::SvgElement {
+                tag: tag.clone(),
+                attrs,
+                children: child_elements,
+                line: *line,
+            })
+        }
+        morph_parser::JsxNode::Fragment { line, .. }
+        | morph_parser::JsxNode::Conditional { line, .. }
+        | morph_parser::JsxNode::List { line, .. } => {
+            diagnostics.push(format!(
+                "line {line}: <{parent_tag}>: dynamic SVG children are not supported in the Phase 0 subset"
+            ));
+            None
+        }
+        morph_parser::JsxNode::Expression(_) => {
+            diagnostics.push(format!(
+                "line {parent_line}: <{parent_tag}>: dynamic SVG children are not supported in the Phase 0 subset"
+            ));
+            None
+        }
+    }
+}
+
+/// Apply browser-like intrinsic sizing for the `<svg>` root box when CSS and
+/// props left dimensions unset: both auto → 300×150; one dimension set in px
+/// with a viewBox → derive the other from the viewBox aspect ratio.
+fn apply_svg_default_size(node: &mut IRNode, scene: &morph_svg::SvgScene) {
+    let ratio = scene.view_box.filter(|vb| vb[2] > 0.0 && vb[3] > 0.0).map(|vb| (vb[2], vb[3]));
+    match (node.style.width, node.style.height) {
+        (None, None) => {
+            node.style.width = Some(Length::Px(300.0));
+            node.style.height = Some(Length::Px(150.0));
+        }
+        (Some(Length::Px(w)), None) => {
+            let h = ratio.map_or(150.0, |(vw, vh)| w * vh / vw);
+            node.style.height = Some(Length::Px(h));
+        }
+        (None, Some(Length::Px(h))) => {
+            let w = ratio.map_or(300.0, |(vw, vh)| h * vw / vh);
+            node.style.width = Some(Length::Px(w));
+        }
+        (None, Some(h)) => {
+            node.style.width = Some(Length::Px(300.0));
+            node.style.height = Some(h);
+        }
+        (Some(w), None) => {
+            node.style.width = Some(w);
+            node.style.height = Some(Length::Px(150.0));
+        }
+        (w, h) => {
+            node.style.width = w;
+            node.style.height = h;
+        }
     }
 }
 
@@ -12011,6 +12211,96 @@ export default function App() {
         let msg = err.to_string();
         assert!(msg.contains("mx-event-scope"), "{msg}");
         assert!(msg.contains("onClick"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_lowers_to_scene_and_applies_browser_sizing() {
+        let root = scratch("inline_svg");
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+export default function App() {
+  return (
+    <body>
+      <svg viewBox="0 0 24 24" fill="currentColor">
+        <path d="M0 0 L10 0 L10 10 Z" />
+      </svg>
+      <svg width="48" viewBox="0 0 24 12">
+        <rect width="4" height="4" />
+      </svg>
+      <svg>
+        <circle cx="5" cy="5" r="2" />
+      </svg>
+    </body>
+  )
+}
+"#,
+        );
+        let win = &build_root(&root)[0];
+        let svgs: Vec<&IRNode> = win
+            .nodes
+            .iter()
+            .flat_map(|n| std::iter::once(n).chain(n.children.iter()))
+            .filter(|n| n.node_type == "svg")
+            .collect();
+        assert_eq!(svgs.len(), 3, "expected 3 inline svg nodes");
+        let first = svgs[0].svg_scene.as_ref().expect("scene");
+        assert_eq!(first.view_box, Some([0.0, 0.0, 24.0, 24.0]));
+        assert_eq!(first.shapes.len(), 1);
+        assert_eq!(first.shapes[0].fill, morph_svg::SvgPaint::CurrentColor);
+        assert_eq!(svgs[0].style.width, Some(Length::Px(300.0)));
+        assert_eq!(svgs[0].style.height, Some(Length::Px(150.0)));
+        assert_eq!(svgs[1].style.width, Some(Length::Px(48.0)));
+        assert_eq!(svgs[1].style.height, Some(Length::Px(24.0)));
+        assert_eq!(svgs[2].style.width, Some(Length::Px(300.0)));
+        assert_eq!(svgs[2].style.height, Some(Length::Px(150.0)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_unsupported_feature_is_hard_diagnostic_with_element_and_line() {
+        let root = scratch("inline_svg_diag");
+        write_file(
+            &root,
+            "App.mx",
+            "export default function App() {\n  return (\n    <body>\n      <svg viewBox=\"0 0 10 10\">\n        <path d=\"M0 0 L1 1\" stroke-linecap=\"round\" />\n      </svg>\n    </body>\n  )\n}\n",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &[], &HashMap::new())
+            .expect_err("stroke-linecap must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("stroke-linecap"), "{msg}");
+        assert!(msg.contains("path"), "{msg}");
+        assert!(msg.contains("line 5"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_dynamic_attribute_is_rejected() {
+        let root = scratch("inline_svg_dyn");
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+export default function App() {
+  const w = "4";
+  return (
+    <body>
+      <svg><rect width={w} height="4" /></svg>
+    </body>
+  )
+}
+"#,
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &[], &HashMap::new())
+            .expect_err("dynamic SVG attribute must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("static literal"), "{msg}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -450,6 +450,7 @@ pub(crate) fn node_type_literal(node_type: &str) -> &'static str {
         "li" => "NodeType::ListItem",
         "br" => "NodeType::LineBreak",
         "img" => "NodeType::Img",
+        "svg" => "NodeType::Svg",
         "__text__" => "NodeType::Text",
         "__expr__" => "NodeType::Expr",
         "__conditional__" => "NodeType::Conditional",
@@ -457,6 +458,86 @@ pub(crate) fn node_type_literal(node_type: &str) -> &'static str {
         "__fragment__" => "NodeType::Fragment",
         "div" => "NodeType::Div",
         _ => "NodeType::Custom",
+    }
+}
+
+fn svg_paint_expr(paint: &morph_svg::SvgPaint) -> String {
+    match paint {
+        morph_svg::SvgPaint::None => "SvgPaint::none()".to_string(),
+        morph_svg::SvgPaint::Color { r, g, b, a } => format!(
+            "SvgPaint::color({}, {}, {}, {})",
+            fmt_precise(*r),
+            fmt_precise(*g),
+            fmt_precise(*b),
+            fmt_precise(*a)
+        ),
+        morph_svg::SvgPaint::CurrentColor => "SvgPaint::currentColor()".to_string(),
+    }
+}
+
+/// Emit the canonical SVG scene setup for a `SvgNode` right after its
+/// construction. Shapes are normalized `M/L/C/Z` paths with folded transforms
+/// and resolved paints; the runtime rasterizes and caches them per size/color.
+fn emit_svg_scene(
+    node_id: &str,
+    scene: &morph_svg::SvgScene,
+    indent: &str,
+    lines: &mut Vec<String>,
+) {
+    if let Some([vx, vy, vw, vh]) = scene.view_box {
+        lines.push(format!(
+            "{indent}{node_id}->setViewBox({}, {}, {}, {});",
+            fmt_precise(vx),
+            fmt_precise(vy),
+            fmt_precise(vw),
+            fmt_precise(vh)
+        ));
+    }
+    lines.push(format!(
+        "{indent}{node_id}->setPreserveAspectRatio({}, {});",
+        scene.preserve_aspect_ratio.align.index(),
+        if scene.preserve_aspect_ratio.slice { "true" } else { "false" }
+    ));
+    for shape in &scene.shapes {
+        let cmds: Vec<String> = shape
+            .path
+            .iter()
+            .map(|cmd| match cmd {
+                morph_svg::PathCmd::M(x, y) => {
+                    format!("SvgCmd::move({}, {})", fmt_precise(*x), fmt_precise(*y))
+                }
+                morph_svg::PathCmd::L(x, y) => {
+                    format!("SvgCmd::line({}, {})", fmt_precise(*x), fmt_precise(*y))
+                }
+                morph_svg::PathCmd::C(x1, y1, x2, y2, x, y) => format!(
+                    "SvgCmd::cubic({}, {}, {}, {}, {}, {})",
+                    fmt_precise(*x1),
+                    fmt_precise(*y1),
+                    fmt_precise(*x2),
+                    fmt_precise(*y2),
+                    fmt_precise(*x),
+                    fmt_precise(*y)
+                ),
+                morph_svg::PathCmd::Z => "SvgCmd::close()".to_string(),
+            })
+            .collect();
+        lines.push(format!("{indent}{{"));
+        lines.push(format!("{indent}    SvgShape shape;"));
+        lines.push(format!("{indent}    shape.path = {{{}}};", cmds.join(", ")));
+        lines.push(format!("{indent}    shape.fill = {};", svg_paint_expr(&shape.fill)));
+        lines.push(format!("{indent}    shape.fillOpacity = {};", fmt_precise(shape.fill_opacity)));
+        if shape.fill_rule == morph_svg::FillRule::EvenOdd {
+            lines.push(format!("{indent}    shape.evenOdd = true;"));
+        }
+        lines.push(format!("{indent}    shape.stroke = {};", svg_paint_expr(&shape.stroke)));
+        lines.push(format!(
+            "{indent}    shape.strokeOpacity = {};",
+            fmt_precise(shape.stroke_opacity)
+        ));
+        lines.push(format!("{indent}    shape.strokeWidth = {};", fmt_precise(shape.stroke_width)));
+        lines.push(format!("{indent}    shape.opacity = {};", fmt_precise(shape.opacity)));
+        lines.push(format!("{indent}    {node_id}->shapes.push_back(shape);"));
+        lines.push(format!("{indent}}}"));
     }
 }
 
@@ -1523,6 +1604,12 @@ pub fn emit_node_with_state(
                 src.replace('"', "\\\""),
                 alt.replace('"', "\\\"")
             ));
+        }
+        "svg" => {
+            lines.push(format!("SvgNode* {} = new SvgNode();", node.node_id));
+            if let Some(scene) = &node.svg_scene {
+                emit_svg_scene(&node.node_id, scene, indent, &mut lines);
+            }
         }
         _ => {
             lines.push(format!(
@@ -4408,6 +4495,7 @@ mod tests {
         assert_eq!(node_type_literal("button"), "NodeType::Button");
         assert_eq!(node_type_literal("input"), "NodeType::Input");
         assert_eq!(node_type_literal("img"), "NodeType::Img");
+        assert_eq!(node_type_literal("svg"), "NodeType::Svg");
         assert_eq!(node_type_literal("__text__"), "NodeType::Text");
         assert_eq!(node_type_literal("__expr__"), "NodeType::Expr");
         assert_eq!(node_type_literal("__conditional__"), "NodeType::Conditional");
@@ -4544,6 +4632,54 @@ mod tests {
         assert_eq!(translate_list_key("count", "item", ""), "count");
         // Empty param (hand-built IR) falls back to `item`.
         assert_eq!(translate_list_key("item.id", "", ""), "__it[\"id\"]");
+    }
+
+    #[test]
+    fn svg_scene_emits_canonical_node_setup() {
+        use morph_svg::{FillRule, PathCmd, PreserveAspectRatio, SvgPaint, SvgScene, SvgShape};
+        let scene = SvgScene {
+            view_box: Some([0.0, 0.0, 24.0, 24.0]),
+            preserve_aspect_ratio: PreserveAspectRatio::default(),
+            shapes: vec![SvShapeHelper::make(PathCmd::M(1.0, 2.5), SvgPaint::CurrentColor)],
+            features: vec!["path".into()],
+        };
+        struct SvShapeHelper;
+        impl SvShapeHelper {
+            fn make(cmd: PathCmd, fill: SvgPaint) -> SvgShape {
+                SvgShape {
+                    path: vec![
+                        cmd,
+                        PathCmd::L(4.0, 2.5),
+                        PathCmd::C(5.0, 6.0, 7.0, 8.0, 9.0, 9.0),
+                        PathCmd::Z,
+                    ],
+                    fill,
+                    fill_opacity: 0.5,
+                    fill_rule: FillRule::EvenOdd,
+                    stroke: SvgPaint::color([1.0, 0.0, 0.0, 1.0]),
+                    stroke_opacity: 1.0,
+                    stroke_width: 2.0,
+                    opacity: 0.8,
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        lines.push("SvgNode* node_0001 = new SvgNode();".to_string());
+        emit_svg_scene("node_0001", &scene, "", &mut lines);
+        let out = lines.join("\n");
+        assert!(out.contains("node_0001->setViewBox(0.0f, 0.0f, 24.0f, 24.0f);"), "{out}");
+        assert!(out.contains("node_0001->setPreserveAspectRatio(5, false);"), "{out}");
+        assert!(out.contains("SvgCmd::move(1.0f, 2.5f)"), "{out}");
+        assert!(out.contains("SvgCmd::line(4.0f, 2.5f)"), "{out}");
+        assert!(out.contains("SvgCmd::cubic(5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 9.0f)"), "{out}");
+        assert!(out.contains("SvgCmd::close()"), "{out}");
+        assert!(out.contains("shape.fill = SvgPaint::currentColor();"), "{out}");
+        assert!(out.contains("shape.fillOpacity = 0.5f;"), "{out}");
+        assert!(out.contains("shape.evenOdd = true;"), "{out}");
+        assert!(out.contains("shape.stroke = SvgPaint::color(1.0f, 0.0f, 0.0f, 1.0f);"), "{out}");
+        assert!(out.contains("shape.strokeWidth = 2.0f;"), "{out}");
+        assert!(out.contains("shape.opacity = 0.8f;"), "{out}");
+        assert!(out.contains("node_0001->shapes.push_back(shape);"), "{out}");
     }
 
     #[test]

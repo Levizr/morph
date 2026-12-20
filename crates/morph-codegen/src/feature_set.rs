@@ -509,6 +509,14 @@ impl FeatureSet {
                 if node.node_type == "img" {
                     self.features.insert("image".into());
                 }
+                if node.node_type == "svg" || node.svg_scene.is_some() {
+                    self.features.insert("svg".into());
+                    if let Some(scene) = &node.svg_scene {
+                        for capability in &scene.features {
+                            self.features.insert(format!("svg_{capability}"));
+                        }
+                    }
+                }
                 if node.node_type == "__list__" {
                     self.features.insert("list".into());
                 }
@@ -759,6 +767,9 @@ impl FeatureSet {
         if self.features.contains("image") {
             h.push("ui/image.h".into());
         }
+        if self.features.contains("svg") {
+            h.push("ui/svg.h".into());
+        }
         if self.features.contains("list") {
             h.push("ui/morph_list.h".into());
         }
@@ -838,6 +849,21 @@ impl FeatureSet {
         }
         if self.features.contains("image") {
             d.push("MORPH_FEATURE_IMAGE".into());
+        }
+        if self.features.contains("svg") {
+            d.push("MORPH_FEATURE_SVG".into());
+            if self.features.contains("svg_path") {
+                d.push("MORPH_FEATURE_SVG_PATH".into());
+            }
+            if self.features.contains("svg_arc") {
+                d.push("MORPH_FEATURE_SVG_ARC".into());
+            }
+            if self.features.contains("svg_stroke") {
+                d.push("MORPH_FEATURE_SVG_STROKE".into());
+            }
+            if self.features.contains("svg_use") {
+                d.push("MORPH_FEATURE_SVG_USE".into());
+            }
         }
         if self.features.contains("microtasks") {
             d.push("MORPH_FEATURE_MICROTASKS".into());
@@ -1196,6 +1222,53 @@ mod tests {
         let mut fs = FeatureSet::new();
         fs.scan(std::slice::from_ref(&win));
         assert!(fs.required_defines().contains(&"MORPH_FEATURE_POSITION".to_string()));
+    }
+
+    #[test]
+    fn svg_scene_enables_capability_defines_and_header() {
+        let mut node = IRNode {
+            node_id: "node_0001".to_string(),
+            node_type: "svg".to_string(),
+            ..Default::default()
+        };
+        let mut scene = morph_svg::SvgScene {
+            view_box: Some([0.0, 0.0, 10.0, 10.0]),
+            preserve_aspect_ratio: Default::default(),
+            shapes: Vec::new(),
+            features: vec!["path".into()],
+        };
+        node.svg_scene = Some(Box::new(scene.clone()));
+        let win = IRWindow { nodes: vec![node], ..Default::default() };
+        let mut fs = FeatureSet::new();
+        fs.scan(std::slice::from_ref(&win));
+        assert!(fs.required_headers().contains(&"ui/svg.h".to_string()));
+        let defines = fs.required_defines();
+        assert!(defines.contains(&"MORPH_FEATURE_SVG".to_string()));
+        assert!(defines.contains(&"MORPH_FEATURE_SVG_PATH".to_string()));
+        assert!(!defines.contains(&"MORPH_FEATURE_SVG_ARC".to_string()));
+        assert!(!defines.contains(&"MORPH_FEATURE_SVG_STROKE".to_string()));
+        assert!(!defines.contains(&"MORPH_FEATURE_SVG_USE".to_string()));
+
+        scene.features = vec!["path".into(), "arc".into(), "stroke".into(), "use".into()];
+        let mut fs = FeatureSet::new();
+        let node2 = IRNode {
+            node_id: "node_0002".to_string(),
+            node_type: "svg".to_string(),
+            svg_scene: Some(Box::new(scene)),
+            ..Default::default()
+        };
+        let win = IRWindow { nodes: vec![node2], ..Default::default() };
+        fs.scan(std::slice::from_ref(&win));
+        let defines = fs.required_defines();
+        for want in [
+            "MORPH_FEATURE_SVG",
+            "MORPH_FEATURE_SVG_PATH",
+            "MORPH_FEATURE_SVG_ARC",
+            "MORPH_FEATURE_SVG_STROKE",
+            "MORPH_FEATURE_SVG_USE",
+        ] {
+            assert!(defines.contains(&want.to_string()), "{want} should be defined");
+        }
     }
 
     #[test]

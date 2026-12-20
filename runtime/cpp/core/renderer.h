@@ -112,6 +112,20 @@ public:
     virtual unsigned int loadTexture(const std::string& path,
                                      int& outW, int& outH) { return 0; }
 
+    // Create an RGBA8 texture from a straight-alpha pixel buffer (SVG
+    // rasterization). Returns 0 when the renderer has no texture support.
+    virtual unsigned int createTextureRGBA(int w, int h,
+                                           const unsigned char* rgba)
+    {
+        (void)w;
+        (void)h;
+        (void)rgba;
+        return 0;
+    }
+
+    // Delete a texture previously returned by `createTextureRGBA`.
+    virtual void releaseDynamicTexture(unsigned int tex) { (void)tex; }
+
     // Decode `path` again even when a cached texture already exists. The
     // renderer gives the fresh texture its own cache key (returned in
     // `outKey`) so other nodes sharing the path keep their texture. When

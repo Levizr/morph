@@ -575,7 +575,7 @@ void main() {
 )glsl";
 #endif
 
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
 static const char* kImageVertSrc = R"glsl(
 #version 330 core
 layout(location = 0) in vec2 aPos;

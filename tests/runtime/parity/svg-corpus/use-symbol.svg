@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120">
+  <defs>
+    <symbol id="mark" viewBox="0 0 10 10">
+      <path d="M5 0 L10 10 H0 Z"/>
+    </symbol>
+    <g id="tile">
+      <rect width="20" height="20"/>
+    </g>
+    <g id="pair">
+      <rect width="8" height="24" fill="#3b82f6"/>
+      <rect x="12" width="8" height="24" fill="#ef4444"/>
+    </g>
+  </defs>
+  <use href="#mark" x="10" y="10" width="40" height="40" fill="#10b981"/>
+  <use href="#mark" x="60" y="10" width="80" height="40" fill="#6366f1"/>
+  <use href="#tile" x="10" y="70" fill="#f59e0b"/>
+  <use href="#tile" x="40" y="70" fill="#ec4899"/>
+  <use href="#pair" x="90" y="70"/>
+  <rect x="130" y="70" width="20" height="24" fill="currentColor"/>
+</svg>

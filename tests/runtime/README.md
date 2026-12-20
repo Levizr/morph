@@ -35,6 +35,8 @@ Put a new fixture in the group matching what broke. A one-off repro goes in
 ./tests/runtime/check-signal.sh    # headless signal overload selection for JsValue writes
 ./tests/runtime/check-tasks.sh     # headless timer deadline ordering, cancellation, and interval periods
 ./tests/runtime/check-image-reload.sh  # headless ImageNode source identity/reloadKey semantics
+./tests/runtime/check-svg.sh       # headless Phase-0 SVG rasterizer/viewBox/stroke/cache unit test
+python3 tests/runtime/check-svg-parity.py  # Chrome 1x parity gate over svg-corpus (headless Chrome + X display)
 ./tests/runtime/check-size.sh      # assert size/hello-size stays under the byte budget
 ./tests/runtime/check-memory.sh    # assert hello-size's private heap stays flat while idle
 ./tests/runtime/check-forge-math.sh  # forge DamageSet/TilePool/scroll-shift unit tests (g++-14, headless)

@@ -13,6 +13,7 @@ serde_json = { workspace = true }
 tera = { workspace = true }
 morph-ir = { path = "../morph-ir", version = "0.5.1" }
 morph-parser = { path = "../morph-parser", version = "0.5.1" }
+morph-svg = { path = "../morph-svg", version = "0.5.1" }
 morph-config = { path = "../morph-config", version = "0.5.1" }
 morpher = { path = "../morpher", version = "0.5.1" }
 strsim = { workspace = true }

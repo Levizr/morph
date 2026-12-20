@@ -680,6 +680,7 @@ enum class NodeType : uint8_t
     ListItem,
     LineBreak,
     Select,
+    Svg,
     Custom
 };
 
@@ -707,6 +708,8 @@ inline NodeType parseNodeType(std::string_view s)
         return NodeType::LineBreak;
     if (s == "select")
         return NodeType::Select;
+    if (s == "svg")
+        return NodeType::Svg;
     if (s == "div" || s.empty())
         return NodeType::Div;
     return NodeType::Custom;
@@ -738,6 +741,8 @@ inline const char* toString(NodeType t)
         return "br";
     case NodeType::Select:
         return "select";
+    case NodeType::Svg:
+        return "svg";
     case NodeType::Custom:
         return "custom";
     default:

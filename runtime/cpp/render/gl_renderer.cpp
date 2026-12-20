@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <vector>
 
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
 void GLRenderer::createImageBuffers()
 {
     glGenVertexArrays(1, &m_imageVAO);
@@ -804,7 +804,7 @@ void GLRenderer::shutdown()
         FT_Done_FreeType(m_ft);
     m_ft = nullptr;
 #endif
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
     if (m_imageVAO)
         glDeleteVertexArrays(1, &m_imageVAO);
     m_imageVAO = 0;
@@ -814,6 +814,14 @@ void GLRenderer::shutdown()
     if (m_imageShader)
         glDeleteProgram(m_imageShader);
     m_imageShader = 0;
+    for (unsigned int tex : m_dynamicTextures)
+    {
+        GLuint t = tex;
+        glDeleteTextures(1, &t);
+    }
+    m_dynamicTextures.clear();
+#endif
+#ifdef MORPH_FEATURE_IMAGE
     for (auto &[_, entry] : m_textureCache)
         if (entry.tex)
             glDeleteTextures(1, &entry.tex);
@@ -882,7 +890,7 @@ bool GLRenderer::ensureReady()
     createTextBuffers();
 #endif
 
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
     createProgram(kImageVertSrc, kImageFragSrc, m_imageShader, m_imageUProj);
     m_imageUTexture = glGetUniformLocation(m_imageShader, "uTexture");
     m_imageUStencil = glGetUniformLocation(m_imageShader, "uStencilMode");
@@ -890,11 +898,11 @@ bool GLRenderer::ensureReady()
 #endif
 
     m_ready = true;
-#if defined(MORPH_FEATURE_TEXT) && defined(MORPH_FEATURE_IMAGE)
+#if defined(MORPH_FEATURE_TEXT) && (defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG))
     return m_shader != 0 && m_textShader != 0 && m_imageShader != 0;
 #elif defined(MORPH_FEATURE_TEXT)
     return m_shader != 0 && m_textShader != 0;
-#elif defined(MORPH_FEATURE_IMAGE)
+#elif defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
     return m_shader != 0 && m_imageShader != 0;
 #else
     return m_shader != 0;
@@ -1184,7 +1192,7 @@ void GLRenderer::flush(const float proj[16])
             break;
         }
 #endif
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
         case Batch::Kind::Image:
         {
             if (batch.images.empty() || !batch.texture)

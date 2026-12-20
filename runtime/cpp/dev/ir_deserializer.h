@@ -10,6 +10,9 @@
 #include "../ui/text.h"
 #include "../ui/button.h"
 #include "../ui/image.h"
+#ifdef MORPH_FEATURE_SVG
+#include "../ui/svg.h"
+#endif
 #include "../ui/input.h"
 #include "../ui/morph_list.h"
 #ifdef MORPH_FEATURE_SELECT
@@ -770,6 +773,99 @@ static void applyStyle(MorphStyle& s, const JsonValue& styleVal) {
 #endif
 }
 
+// ── SVG scene deserialization (dev mode) ───────────────────────
+#ifdef MORPH_FEATURE_SVG
+static SvgPaint svgPaintFromJson(const JsonValue& p) {
+    if (p.isNull() || p.type() != JsonType::Object || !p.has("kind"))
+        return SvgPaint::none();
+    const std::string& k = p["kind"].asString();
+    if (k == "color") {
+        return SvgPaint::color(p["r"].asFloat(), p["g"].asFloat(),
+                               p["b"].asFloat(), p["a"].asFloat());
+    }
+    if (k == "currentcolor")
+        return SvgPaint::currentColor();
+    return SvgPaint::none();
+}
+
+static void applySvgScene(SvgNode* node, const JsonValue& scene) {
+    if (scene.type() != JsonType::Object)
+        return;
+    if (scene.has("view_box") && !scene["view_box"].isNull()) {
+        const JsonValue& vb = scene["view_box"];
+        if (vb.type() == JsonType::Array && vb.size() >= 4) {
+            node->setViewBox(vb[0].asFloat(), vb[1].asFloat(),
+                             vb[2].asFloat(), vb[3].asFloat());
+        }
+    }
+    if (scene.has("preserve_aspect_ratio") && !scene["preserve_aspect_ratio"].isNull()) {
+        const JsonValue& par = scene["preserve_aspect_ratio"];
+        int align = SvgAlignXMidYMid;
+        if (par.has("align") && !par["align"].isNull()) {
+            const std::string& a = par["align"].asString();
+            if (a == "None") align = SvgAlignNone;
+            else if (a == "XMinYMin") align = SvgAlignXMinYMin;
+            else if (a == "XMidYMin") align = SvgAlignXMidYMin;
+            else if (a == "XMaxYMin") align = SvgAlignXMaxYMin;
+            else if (a == "XMinYMid") align = SvgAlignXMinYMid;
+            else if (a == "XMidYMid") align = SvgAlignXMidYMid;
+            else if (a == "XMaxYMid") align = SvgAlignXMaxYMid;
+            else if (a == "XMinYMax") align = SvgAlignXMinYMax;
+            else if (a == "XMidYMax") align = SvgAlignXMidYMax;
+            else if (a == "XMaxYMax") align = SvgAlignXMaxYMax;
+        }
+        bool slice = par.has("slice") && !par["slice"].isNull() && par["slice"].asBool();
+        node->setPreserveAspectRatio(align, slice);
+    }
+    if (scene.has("shapes") && scene["shapes"].type() == JsonType::Array) {
+        for (size_t i = 0; i < scene["shapes"].size(); ++i) {
+            const JsonValue& sv = scene["shapes"][i];
+            if (sv.type() != JsonType::Object) continue;
+            SvgShape shape;
+            if (sv.has("path") && sv["path"].type() == JsonType::Array) {
+                for (size_t j = 0; j < sv["path"].size(); ++j) {
+                    const JsonValue& cmd = sv["path"][j];
+                    if (cmd.type() == JsonType::String) {
+                        if (cmd.asString() == "z")
+                            shape.path.push_back(SvgCmd::close());
+                    } else if (cmd.type() == JsonType::Object) {
+                        if (cmd.has("m")) {
+                            const JsonValue& a = cmd["m"];
+                            if (a.type() == JsonType::Array && a.size() >= 2)
+                                shape.path.push_back(SvgCmd::move(a[0].asFloat(), a[1].asFloat()));
+                        } else if (cmd.has("l")) {
+                            const JsonValue& a = cmd["l"];
+                            if (a.type() == JsonType::Array && a.size() >= 2)
+                                shape.path.push_back(SvgCmd::line(a[0].asFloat(), a[1].asFloat()));
+                        } else if (cmd.has("c")) {
+                            const JsonValue& a = cmd["c"];
+                            if (a.type() == JsonType::Array && a.size() >= 6) {
+                                shape.path.push_back(SvgCmd::cubic(
+                                    a[0].asFloat(), a[1].asFloat(), a[2].asFloat(),
+                                    a[3].asFloat(), a[4].asFloat(), a[5].asFloat()));
+                            }
+                        }
+                    }
+                }
+            }
+            shape.fill = svgPaintFromJson(sv["fill"]);
+            if (!sv["fill_opacity"].isNull())
+                shape.fillOpacity = sv["fill_opacity"].asFloat();
+            if (sv.has("fill_rule") && !sv["fill_rule"].isNull())
+                shape.evenOdd = sv["fill_rule"].asString() == "evenodd";
+            shape.stroke = svgPaintFromJson(sv["stroke"]);
+            if (!sv["stroke_opacity"].isNull())
+                shape.strokeOpacity = sv["stroke_opacity"].asFloat();
+            if (!sv["stroke_width"].isNull())
+                shape.strokeWidth = sv["stroke_width"].asFloat();
+            if (!sv["opacity"].isNull())
+                shape.opacity = sv["opacity"].asFloat();
+            node->shapes.push_back(std::move(shape));
+        }
+    }
+}
+#endif
+
 // ── Node deserialization with inheritance ──────────────────────
 static MorphNode* deserializeNode(const JsonValue& val,
                                    NodeRegistry& registry,
@@ -893,6 +989,13 @@ static MorphNode* deserializeNode(const JsonValue& val,
             if (a.has("alt") && !a["alt"].isNull()) alt = a["alt"].asString();
         }
         node = new ImageNode(src, alt);
+#ifdef MORPH_FEATURE_SVG
+    } else if (type == "svg") {
+        auto* svg = new SvgNode();
+        if (val.has("svg_scene") && !val["svg_scene"].isNull())
+            applySvgScene(svg, val["svg_scene"]);
+        node = svg;
+#endif
     } else {
         node = new RectNode(0, 0, 0, 0);
     }

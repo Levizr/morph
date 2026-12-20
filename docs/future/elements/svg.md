@@ -1,6 +1,6 @@
 # SVG Engine — Own Renderer, Chrome-Look Parity, Pay-for-What-You-Use Math
 
-**Status:** future · **Priority:** medium · **Depends on:** [Icons & SVG](icons-svg.md) (subset + icon system), [Graphics APIs](../rendering/graphics-apis.md) (GPU path choice), [Animations](../css/animations.md) (choreography for later JS-driven animation)
+**Status:** Phase 0 shipped for inline `<svg>` (`.svg` file import next) · **Priority:** medium · **Depends on:** [Icons & SVG](icons-svg.md) (subset + icon system), [Graphics APIs](../rendering/graphics-apis.md) (GPU path choice), [Animations](../css/animations.md) (choreography for later JS-driven animation)
 
 > **Note:** This is a future plan, not a commitment. The syntax and API shown here are proposals — they can be completely different when actually implemented.
 
@@ -36,8 +36,8 @@ In short: SVG is the only format that is simultaneously scalable, small, themeab
 | Piece | State |
 |---|---|
 | Raster image decode (`stbi_load` → texture upload on compositor) | ✅ Shipped (`render/gl_renderer.h:529`, `ui/image.h:20`) |
-| SVG parsing, DOM, rendering | ❌ Nothing — no matches for svg/SVG anywhere in `crates/` or `runtime/` outside vendored HarfBuzz headers (SVG color-emoji tables, unrelated) |
-| `<svg>` subset plan (path/rect/circle, `viewBox`, `currentColor`, CPU tessellation + cache) | ❌ Planned in [Icons & SVG](icons-svg.md) — becomes Phase 0 of this engine |
+| SVG parsing, DOM, rendering | ✅ Phase 0 inline `<svg>`: `crates/morph-svg` lowers JSX/XML trees to a canonical `SvgScene`; `runtime/cpp/ui/svg.h` rasterizes/caches it. The XML frontend (`morph-svg::parse_svg_str`) shares the same scene builder and is ready for `.svg` file import |
+| `<svg>` subset (path/rect/circle/ellipse/line/polyline/polygon/g/use/symbol/defs, `viewBox`, `preserveAspectRatio`, `currentColor`, transforms, fill/stroke basics, opacity, `fill-rule`, all path commands + arcs) | ✅ Shipped for inline `<svg>` (Phase 0) |
 | `morph-icons` / `morph icons:add` | ❌ Planned in [Icons & SVG](icons-svg.md) |
 
 "Image support" in Morph therefore means raster formats only. SVG support starts from zero — which is exactly why owning the engine is affordable now: there is no legacy SVG path to migrate.
@@ -224,12 +224,12 @@ Roughly: the path/fill core is amortized once (KB-scale), then each icon adds it
 
 | Piece | State |
 |---|---|
-| Raster image decode (`stbi_load`, no SVG) | ✅ Shipped |
-| SVG parsing / DOM / rendering | ❌ Not built (this page) |
-| `<svg>` subset + tessellation + cache (Phase 0) | ❌ Planned — also tracked in [Icons & SVG](icons-svg.md) |
-| Full-fidelity static set: gradients, clip, mask, pattern, `<text>`, `preserveAspectRatio` (Phase 1) | ❌ Planned |
-| Parity corpus + Chrome screenshot gating (§9) | ❌ Planned |
-| Per-capability `MORPH_FEATURE_SVG_*` elimination (§11) | ❌ Planned |
+| Raster image decode (`stbi_load`) | ✅ Shipped |
+| Inline `<svg>` Phase 0 (`crates/morph-svg` frontend-neutral scene builder + `runtime/cpp/ui/svg.h` rasterizer/cache) | ✅ Shipped |
+| `.svg` file import (`<img src="...svg">` / image context) | ❌ Next — `morph-svg::parse_svg_str` XML frontend already shares `SvgElement → build_scene` |
+| Full-fidelity static set: gradients, clip, mask, pattern, extended strokes, `<text>`, nested `<svg>`, `<image>` (Phase 1) | ❌ Planned (rejected with build diagnostics in Phase 0) |
+| Parity corpus + Chrome screenshot gating (§9) | ✅ `tests/runtime/check-svg-parity.py`, corpus under `tests/runtime/parity/svg-corpus`, 1x gate + 2x references, divergences in `svg-divergences.md` |
+| Per-capability `MORPH_FEATURE_SVG_*` elimination (§11) | ✅ `svg`/`svg_path`/`svg_arc`/`svg_stroke`/`svg_use` defines emitted per scene features; runtime stroke math gated |
 | CSS animation on SVG attributes (Phase 2) | ❌ Planned (reuses animation engine) |
 | JS-driven SVG animation (Phase 3) | ❌ Far future (needs imperative animation API) |
 | SMIL / scripts in SVG | ❌ Explicit non-goal |
@@ -239,7 +239,7 @@ Roughly: the path/fill core is amortized once (KB-scale), then each icon adds it
 - **Subset vs 1:1 tension with [Icons & SVG](icons-svg.md)** — that page says full SVG "is a browser, and we are not building a browser." This page scopes 1:1 to *rendering pixels within the supported subset*, not to DOM/scripting — confirm both pages carry that sentence so the positions never read as contradictory.
 - **`<text>` subset** — full shaping via HarfBuzz is reuse, but `textPath`, `tspan` positioning, and bidirectional edge cases each add surface. Which ships in Phase 1 vs later?
 - **Filter subset order** — `feGaussianBlur` first is assumed (shadows/glows cover most UI); confirm against real icon/illustration corpora before locking.
-- **Authoring model** — file-referenced `.svg` only, or also inline `<svg>` in `.mx`? Inline enables `currentColor`/theming ergonomics but needs JSX-namespace handling in the parser. (Recommendation: files first, inline second.)
+- **Authoring model** — decided: inline `<svg>` in `.mx` first (themeable via `currentColor`, no parser namespace changes), `.svg` file import next through the same `morph-svg` scene builder.
 - **`morph icons:add` pipeline** — project icon sets compile through Phase 0; who owns validation diagnostics shared with `morph check`?
 - **`<use>` cross-document references** — same-document only in v1; is cross-file `use href="icons.svg#id"` ever needed, or does tree-shaking make it redundant?
 - **Animated SVG-as-image** — SMIL-free means no self-animating image files; CSS-animated inline SVG covers motion. Confirm no author demand for animated image-context SVG before closing this.

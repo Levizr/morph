@@ -1422,6 +1422,7 @@ dependencies = [
  "morph-config",
  "morph-ir",
  "morph-parser",
+ "morph-svg",
  "morpher",
  "serde",
  "serde_json",
@@ -1445,6 +1446,7 @@ version = "0.5.1"
 dependencies = [
  "anyhow",
  "morph-parser",
+ "morph-svg",
  "morpher",
  "oxc_allocator",
  "oxc_ast",
@@ -1471,6 +1473,13 @@ dependencies = [
  "serde",
  "serde_json",
  "strsim",
+]
+
+[[package]]
+name = "morph-svg"
+version = "0.5.1"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

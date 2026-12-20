@@ -11,6 +11,7 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 morph-parser = { path = "../morph-parser", version = "0.5.1" }
+morph-svg = { path = "../morph-svg", version = "0.5.1" }
 morpher = { path = "../morpher", version = "0.5.1" }
 oxc_allocator = { workspace = true }
 oxc_ast = { workspace = true }

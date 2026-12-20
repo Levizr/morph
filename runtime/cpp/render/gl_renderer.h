@@ -3,6 +3,7 @@
 #include <vector>
 #include <array>
 #include <unordered_map>
+#include <unordered_set>
 #include <cstring>
 #include <cmath>
 #include "../core/renderer.h"
@@ -175,7 +176,7 @@ public:
     };
 #endif
 
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
     struct ImageInstance
     {
         float x, y, w, h;
@@ -208,7 +209,7 @@ public:
         CSS::FontWeight textWeight = CSS::FontWeight::Normal;
         std::vector<TextInstance> text;
 #endif
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
         GLuint texture = 0;
         std::vector<ImageInstance> images;
 #endif
@@ -262,7 +263,7 @@ private:
     }
 #endif
 
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
     Batch &imageBatch(GLuint texture)
     {
         if (m_batches.empty() || m_batches.back().kind != Batch::Kind::Image ||
@@ -340,10 +341,15 @@ private:
     static unsigned int utf8ToCodepoint(const std::string &text, size_t &pos);
 #endif
 
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
     GLuint m_imageVAO = 0, m_imageVBO = 0, m_imageIBO = 0, m_imageInstVBO = 0;
     GLuint m_imageShader = 0;
     GLint m_imageUProj = -1, m_imageUTexture = -1, m_imageUStencil = -1;
+    std::unordered_set<unsigned int> m_dynamicTextures;
+    void createImageBuffers();
+#endif
+
+#ifdef MORPH_FEATURE_IMAGE
     // One decoded image. Path entries are shared by every node using the
     // same identity and live until the renderer shuts down. Private entries
     // back `reloadKey` refreshes and are owned by a single node.
@@ -381,8 +387,6 @@ private:
         stbi_image_free(data);
         return tex;
     }
-
-    void createImageBuffers();
 #endif
 
 #if defined(MORPH_FEATURE_GRADIENT) || defined(MORPH_FEATURE_SHADOW)
@@ -628,7 +632,7 @@ public:
     void drawTexture(unsigned int tex, float x, float y, float w, float h,
                      const float tint[4] = nullptr) override
     {
-#ifdef MORPH_FEATURE_IMAGE
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
         auto &batch = imageBatch(tex);
         batch.images.push_back({x + m_scrollX, y + m_scrollY, w, h,
                                 0.0f, 0.0f, 1.0f, 1.0f,
@@ -646,6 +650,46 @@ public:
         (void)w;
         (void)h;
         (void)tint;
+#endif
+    }
+
+    unsigned int createTextureRGBA(int w, int h, const unsigned char *rgba) override
+    {
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        if (w <= 0 || h <= 0 || !rgba)
+            return 0;
+        GLuint tex = 0;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        m_dynamicTextures.insert(tex);
+        return tex;
+#else
+        (void)w;
+        (void)h;
+        (void)rgba;
+        return 0;
+#endif
+    }
+
+    void releaseDynamicTexture(unsigned int tex) override
+    {
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        if (!tex)
+            return;
+        if (m_dynamicTextures.erase(tex))
+        {
+            GLuint t = tex;
+            glDeleteTextures(1, &t);
+        }
+#else
+        (void)tex;
 #endif
     }
 
