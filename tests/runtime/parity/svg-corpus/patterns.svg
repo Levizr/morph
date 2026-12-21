@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150">
+  <defs>
+    <pattern id="dots" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="20" height="20" fill="#ddeeff"/>
+      <circle cx="10" cy="10" r="5" fill="#2255cc"/>
+    </pattern>
+    <pattern id="stripes" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">
+      <rect x="0" y="0" width="8" height="16" fill="#ee6644"/>
+      <rect x="8" y="0" width="8" height="16" fill="#ffeecc"/>
+    </pattern>
+    <pattern id="obb" x="0" y="0" width="0.25" height="0.5">
+      <rect x="0" y="0" width="11" height="11" fill="#22aa66"/>
+      <circle cx="16" cy="16" r="4" fill="#114477"/>
+    </pattern>
+    <pattern id="vb" x="0" y="0" width="50" height="50" patternUnits="userSpaceOnUse" viewBox="0 0 10 10">
+      <rect x="0" y="0" width="10" height="10" fill="#eef2ff"/>
+      <path d="M0 0 L10 10 M10 0 L0 10" stroke="#9933aa" stroke-width="1"/>
+    </pattern>
+    <pattern id="dots2" href="#dots" x="5" y="5"/>
+  </defs>
+  <rect x="10" y="10" width="130" height="60" fill="url(#dots)"/>
+  <rect x="155" y="10" width="130" height="60" fill="url(#stripes)" stroke="#333333" stroke-width="4"/>
+  <rect x="10" y="85" width="90" height="55" fill="url(#obb)"/>
+  <rect x="110" y="85" width="90" height="55" fill="url(#vb)"/>
+  <rect x="210" y="85" width="75" height="55" fill="url(#dots2)"/>
+</svg>

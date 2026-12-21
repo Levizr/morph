@@ -34,6 +34,41 @@ static bool near(int a, int b, int tol = 3) {
     return std::abs(a - b) <= tol;
 }
 
+struct InkBounds {
+    int minX = 1000000, maxX = -1, minY = 1000000, maxY = -1;
+    int count = 0;
+};
+
+static InkBounds inkBounds(const std::vector<uint8_t>& buf, int w, int h) {
+    InkBounds b;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            size_t i = ((size_t)y * (size_t)w + (size_t)x) * 4;
+            if (buf[i + 3] > 16) {
+                if (x < b.minX) b.minX = x;
+                if (x > b.maxX) b.maxX = x;
+                if (y < b.minY) b.minY = y;
+                if (y > b.maxY) b.maxY = y;
+                ++b.count;
+            }
+        }
+    }
+    return b;
+}
+
+static SvgShape textShape(const std::string& content, float x, float y, float size,
+                          SvgText::Anchor anchor = SvgText::Start) {
+    SvgShape s;
+    s.fill = SvgPaint::color(0, 0, 0, 1);
+    s.hasText = true;
+    s.text.content = content;
+    s.text.fontSize = size;
+    s.text.matrix[4] = x;
+    s.text.matrix[5] = y;
+    s.text.anchor = anchor;
+    return s;
+}
+
 static SvgShape rectShape(float x, float y, float w, float h, SvgPaint fill) {
     SvgShape s;
     s.fill = fill;
@@ -96,7 +131,7 @@ int main() {
     {
         std::vector<SvgShape> shapes{rectShape(0, 0, 10, 10, SvgPaint::color(1, 0, 0, 1))};
         auto buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         CHECK(buf.size() == 10 * 10 * 4);
         px(buf, 10, 5, 5, p);
         CHECK(near(p[0], 255) && near(p[1], 0) && near(p[2], 0) && near(p[3], 255));
@@ -108,7 +143,7 @@ int main() {
     {
         std::vector<SvgShape> shapes{rectShape(0, 0, 5.5f, 10, SvgPaint::color(0, 0, 1, 1))};
         auto buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 10, 4, 5, p);
         CHECK(near(p[3], 255) && near(p[2], 255));
         px(buf, 10, 5, 5, p);
@@ -130,7 +165,7 @@ int main() {
         };
         std::vector<SvgShape> shapes{s};
         auto buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 10, 5, 5, p);
         CHECK(p[3] == 0);
         px(buf, 10, 1, 1, p);
@@ -145,7 +180,7 @@ int main() {
         };
         shapes = {s};
         buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                             SvgAlignXMidYMid, false, shapes, white);
+                                             SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 10, 5, 5, p);
         CHECK(near(p[1], 255) && near(p[3], 255));
     }
@@ -155,7 +190,7 @@ int main() {
         std::vector<SvgShape> shapes{rectShape(0, 0, 10, 10, SvgPaint::color(1, 0, 0, 1))};
         // 10x10 viewBox in 20x10 viewport, meet + xMidYMid -> centered 10px band.
         auto buf = morph_svg_detail::rasterizeSvg(20, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 20, 4, 5, p);
         CHECK(p[3] == 0);
         px(buf, 20, 5, 5, p);
@@ -166,19 +201,19 @@ int main() {
         CHECK(p[3] == 0);
         // xMinYMin shifts to the left edge.
         buf = morph_svg_detail::rasterizeSvg(20, 10, true, vb,
-                                             SvgAlignXMinYMin, false, shapes, white);
+                                             SvgAlignXMinYMin, false, shapes, {}, {}, {}, {}, white);
         px(buf, 20, 0, 5, p);
         CHECK(near(p[0], 255) && near(p[3], 255));
         px(buf, 20, 10, 5, p);
         CHECK(p[3] == 0);
         // None stretches non-uniformly to fill 20x10.
         buf = morph_svg_detail::rasterizeSvg(20, 10, true, vb,
-                                             SvgAlignNone, false, shapes, white);
+                                             SvgAlignNone, false, shapes, {}, {}, {}, {}, white);
         px(buf, 20, 19, 9, p);
         CHECK(near(p[0], 255) && near(p[3], 255));
         // Slice scales up and clips the overflow.
         buf = morph_svg_detail::rasterizeSvg(20, 10, true, vb,
-                                             SvgAlignXMidYMid, true, shapes, white);
+                                             SvgAlignXMidYMid, true, shapes, {}, {}, {}, {}, white);
         px(buf, 20, 0, 0, p);
         CHECK(near(p[0], 255) && near(p[3], 255));
         px(buf, 20, 19, 9, p);
@@ -194,7 +229,7 @@ int main() {
         s.path = {SvgCmd::move(0, 5), SvgCmd::line(10, 5)};
         std::vector<SvgShape> shapes{s};
         auto buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 10, 5, 1, p);
         CHECK(p[3] == 0);
         px(buf, 10, 5, 4, p);
@@ -217,7 +252,7 @@ int main() {
         s.path = {SvgCmd::move(0, 5), SvgCmd::line(10, 5)};
         std::vector<SvgShape> shapes{s};
         auto buf = morph_svg_detail::rasterizeSvg(20, 20, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 20, 10, 7, p);
         CHECK(p[3] == 0);
         px(buf, 20, 10, 8, p);
@@ -235,7 +270,7 @@ int main() {
         s.opacity = 0.5f;
         std::vector<SvgShape> shapes{s};
         auto buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 10, 5, 5, p);
         CHECK(near(p[0], 255) && near(p[1], 0) && near(p[3], 64, 4));
     }
@@ -248,7 +283,7 @@ int main() {
         s.opacity = 0.5f;
         std::vector<SvgShape> shapes{s};
         auto buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 10, 2, 5, p); // stroke edge over fill -> still 50% overall
         CHECK(near(p[3], 128, 4));
     }
@@ -267,7 +302,7 @@ int main() {
         };
         std::vector<SvgShape> shapes{s};
         auto buf = morph_svg_detail::rasterizeSvg(10, 10, true, vb,
-                                                  SvgAlignXMidYMid, false, shapes, white);
+                                                  SvgAlignXMidYMid, false, shapes, {}, {}, {}, {}, white);
         px(buf, 10, 5, 5, p);
         CHECK(near(p[2], 255) && near(p[3], 255));
         px(buf, 10, 0, 0, p);
@@ -325,6 +360,286 @@ int main() {
         CHECK(r.drawW == 20.0f && r.drawH == 20.0f);
         CHECK(r.drawTint[0] == 1.0f && r.drawTint[1] == 1.0f &&
               r.drawTint[2] == 1.0f && r.drawTint[3] == 1.0f);
+    }
+
+    // 11. Masks: luminance, alpha, and region clipping.
+    {
+        auto rectCmds = [](float x, float y, float w, float h) {
+            return std::vector<SvgCmd>{
+                SvgCmd::move(x, y), SvgCmd::line(x + w, y),
+                SvgCmd::line(x + w, y + h), SvgCmd::line(x, y + h),
+                SvgCmd::close(),
+            };
+        };
+        SvgShape base = rectShape(0, 0, 10, 10, SvgPaint::color(1, 0, 0, 1));
+        SvgMask lum;
+        lum.luminance = true;
+        lum.region = rectCmds(0, 0, 10, 10);
+        lum.shapes = {rectShape(0, 0, 5, 10, SvgPaint::color(1, 1, 1, 1))};
+        base.masks = {0};
+        auto buf = morph_svg_detail::rasterizeSvg(
+            10, 10, true, vb, SvgAlignXMidYMid, false, {base}, {}, {}, {lum}, {}, white);
+        px(buf, 10, 2, 5, p);
+        CHECK(near(p[0], 255) && near(p[3], 255));
+        px(buf, 10, 7, 5, p);
+        CHECK(p[3] == 0);
+
+        // Mid-gray luminance mask yields ~50% alpha.
+        SvgMask gray = lum;
+        gray.shapes = {rectShape(0, 0, 10, 10, SvgPaint::color(0.5f, 0.5f, 0.5f, 1))};
+        buf = morph_svg_detail::rasterizeSvg(
+            10, 10, true, vb, SvgAlignXMidYMid, false, {base}, {}, {}, {gray}, {}, white);
+        px(buf, 10, 5, 5, p);
+        CHECK(near(p[3], 128, 4));
+
+        // Alpha mask ignores color luminance and uses alpha only.
+        SvgMask alpha;
+        alpha.luminance = false;
+        alpha.region = rectCmds(0, 0, 10, 10);
+        alpha.shapes = {rectShape(0, 0, 10, 10, SvgPaint::color(0, 0, 0, 0.5f))};
+        buf = morph_svg_detail::rasterizeSvg(
+            10, 10, true, vb, SvgAlignXMidYMid, false, {base}, {}, {}, {alpha}, {}, white);
+        px(buf, 10, 5, 5, p);
+        CHECK(near(p[3], 128, 4));
+
+        // Mask region clips away content outside it.
+        SvgMask region = lum;
+        region.region = rectCmds(0, 0, 3, 10);
+        region.shapes = {rectShape(0, 0, 10, 10, SvgPaint::color(1, 1, 1, 1))};
+        buf = morph_svg_detail::rasterizeSvg(
+            10, 10, true, vb, SvgAlignXMidYMid, false, {base}, {}, {}, {region}, {}, white);
+        px(buf, 10, 1, 5, p);
+        CHECK(near(p[3], 255));
+        px(buf, 10, 6, 5, p);
+        CHECK(p[3] == 0);
+    }
+
+    // 12. Patterns: tile wrap and pattern matrix transform.
+    {
+        float patVb[4] = {0, 0, 20, 10};
+        SvgPattern pat;
+        pat.width = 10.0f;
+        pat.height = 10.0f;
+        pat.shapes = {rectShape(0, 0, 5, 10, SvgPaint::color(0, 1, 0, 1))};
+        SvgShape s = rectShape(0, 0, 20, 10, SvgPaint::pattern(0));
+        auto buf = morph_svg_detail::rasterizeSvg(
+            20, 10, true, patVb, SvgAlignXMidYMid, false, {s}, {}, {}, {}, {pat}, white);
+        px(buf, 20, 2, 5, p);
+        CHECK(near(p[1], 255) && near(p[3], 255));
+        px(buf, 20, 7, 5, p);
+        CHECK(p[3] == 0);
+        px(buf, 20, 12, 5, p);
+        CHECK(near(p[1], 255) && near(p[3], 255));
+        // Translate pattern tile by 5 -> green now fills second half.
+        pat.matrix[4] = 5.0f;
+        buf = morph_svg_detail::rasterizeSvg(
+            20, 10, true, patVb, SvgAlignXMidYMid, false, {s}, {}, {}, {}, {pat}, white);
+        px(buf, 20, 2, 5, p);
+        CHECK(p[3] == 0);
+        px(buf, 20, 7, 5, p);
+        CHECK(near(p[1], 255) && near(p[3], 255));
+    }
+
+    // 13. Text: FreeType/HarfBuzz outline expansion, anchors, textLength.
+    {
+        float tvb[4] = {0, 0, 120, 60};
+        SvgShape t = textShape("H", 10, 40, 30);
+        auto buf = morph_svg_detail::rasterizeSvg(
+            120, 60, true, tvb, SvgAlignXMidYMid, false, {t}, {}, {}, {}, {}, white);
+        InkBounds b = inkBounds(buf, 120, 60);
+        CHECK(b.count > 30);
+        CHECK(b.minX >= 9 && b.maxX <= 55);
+        CHECK(b.minY >= 5 && b.maxY <= 41);
+        px(buf, 120, 5, 20, p);
+        CHECK(p[3] == 0);
+        px(buf, 120, 90, 40, p);
+        CHECK(p[3] == 0);
+        // Ink is opaque black on the foreground.
+        px(buf, 120, b.minX + 2, (b.minY + b.maxY) / 2, p);
+        CHECK(p[3] > 200);
+        CHECK(near(p[0], 0) && near(p[1], 0) && near(p[2], 0));
+
+        // Middle anchor centers the run on x=60.
+        SvgShape tm = textShape("H", 60, 40, 30, SvgText::Middle);
+        buf = morph_svg_detail::rasterizeSvg(
+            120, 60, true, tvb, SvgAlignXMidYMid, false, {tm}, {}, {}, {}, {}, white);
+        InkBounds bm = inkBounds(buf, 120, 60);
+        CHECK(bm.count > 30);
+        CHECK(bm.minX < 60 && bm.maxX >= 55);
+        float mid = (float)(bm.minX + bm.maxX) * 0.5f;
+        CHECK(std::fabs(mid - 59.5f) <= 3.0f);
+
+        // End anchor puts the run to the left of x=110.
+        SvgShape te = textShape("H", 110, 40, 30, SvgText::End);
+        buf = morph_svg_detail::rasterizeSvg(
+            120, 60, true, tvb, SvgAlignXMidYMid, false, {te}, {}, {}, {}, {}, white);
+        InkBounds be = inkBounds(buf, 120, 60);
+        CHECK(be.count > 30);
+        CHECK(be.maxX <= 110 && be.minX >= 70);
+
+        // textLength stretching: spacing keeps glyph ink size, while
+        // spacingAndGlyphs scales the glyphs horizontally.
+        SvgShape natural = textShape("HH", 10, 40, 30);
+        buf = morph_svg_detail::rasterizeSvg(
+            140, 60, true, tvb, SvgAlignXMidYMid, false, {natural}, {}, {}, {}, {}, white);
+        InkBounds bn = inkBounds(buf, 140, 60);
+
+        SvgShape spacing = textShape("HH", 10, 40, 30);
+        spacing.text.hasTextLength = true;
+        spacing.text.textLength = 100.0f;
+        buf = morph_svg_detail::rasterizeSvg(
+            140, 60, true, tvb, SvgAlignXMidYMid, false, {spacing}, {}, {}, {}, {}, white);
+        InkBounds bs = inkBounds(buf, 140, 60);
+        CHECK(bs.count > (int)((float)bn.count * 0.9f) &&
+              bs.count < (int)((float)bn.count * 1.1f));
+        CHECK(bs.maxX > bn.maxX + 30);
+
+        SvgShape glyphs = spacing;
+        glyphs.text.adjustGlyphs = true;
+        buf = morph_svg_detail::rasterizeSvg(
+            140, 60, true, tvb, SvgAlignXMidYMid, false, {glyphs}, {}, {}, {}, {}, white);
+        InkBounds bg = inkBounds(buf, 140, 60);
+        CHECK(bg.maxX > bn.maxX + 30);
+        CHECK(bg.count > (int)((float)bs.count * 1.3f));
+
+        // Bold selects the bold face and still expands to ink.
+        SvgShape bold = textShape("H", 10, 40, 30);
+        bold.text.bold = true;
+        buf = morph_svg_detail::rasterizeSvg(
+            120, 60, true, tvb, SvgAlignXMidYMid, false, {bold}, {}, {}, {}, {}, white);
+        CHECK(inkBounds(buf, 120, 60).count > 30);
+
+        // Stroke-only text paints through the normal stroke pipeline.
+        SvgShape outlined = textShape("H", 10, 40, 30);
+        outlined.fill = SvgPaint::none();
+        outlined.stroke = SvgPaint::color(1, 0, 0, 1);
+        outlined.strokeWidth = 1.0f;
+        buf = morph_svg_detail::rasterizeSvg(
+            120, 60, true, tvb, SvgAlignXMidYMid, false, {outlined}, {}, {}, {}, {}, white);
+        InkBounds bo = inkBounds(buf, 120, 60);
+        CHECK(bo.count > 20);
+    }
+
+    // 14. Raster <image>: data URI decode, preserveAspectRatio, clip, file.
+    {
+        const std::string png =
+            "data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP4z8DwHwyBNBgAAEnICfcD2WTxAAAAAElFTkSuQmCC";
+        // Stretch (align None): 2x2 image into 4x4 -> four solid quadrants.
+        SvgImage img;
+        img.href = png;
+        img.width = 4.0f;
+        img.height = 4.0f;
+        img.matrix[0] = 4.0f;
+        img.matrix[3] = 4.0f;
+        img.preserveAlign = SvgAlignNone;
+        SvgShape ish = rectShape(0, 0, 4, 4, SvgPaint::image(0));
+        float ivb[4] = {0, 0, 4, 4};
+        auto buf = morph_svg_detail::rasterizeSvg(
+            4, 4, true, ivb, SvgAlignXMidYMid, false, {ish}, {}, {}, {}, {}, white, {img});
+        px(buf, 4, 0, 0, p);
+        CHECK(near(p[0], 255) && near(p[1], 0) && near(p[2], 0) && near(p[3], 255));
+        px(buf, 4, 3, 0, p);
+        CHECK(near(p[0], 0) && near(p[1], 255) && near(p[2], 0) && near(p[3], 255));
+        px(buf, 4, 0, 3, p);
+        CHECK(near(p[0], 0) && near(p[1], 0) && near(p[2], 255) && near(p[3], 255));
+        px(buf, 4, 3, 3, p);
+        CHECK(near(p[0], 255) && near(p[1], 255) && near(p[2], 255) && near(p[3], 255));
+
+        // Shape opacity applies to the decoded image.
+        ish.opacity = 0.5f;
+        buf = morph_svg_detail::rasterizeSvg(
+            4, 4, true, ivb, SvgAlignXMidYMid, false, {ish}, {}, {}, {}, {}, white, {img});
+        px(buf, 4, 0, 0, p);
+        CHECK(near(p[0], 255) && near(p[1], 0) && near(p[3], 128, 4));
+        ish.opacity = 1.0f;
+
+        // Clip index masks the right half of the image shape.
+        SvgClipShape half;
+        half.path = rectShape(0, 0, 2, 4, SvgPaint::color(0, 0, 0, 1)).path;
+        ish.clips = {0};
+        buf = morph_svg_detail::rasterizeSvg(
+            4, 4, true, ivb, SvgAlignXMidYMid, false, {ish}, {}, {{half}}, {}, {}, white,
+            {img});
+        px(buf, 4, 0, 0, p);
+        CHECK(near(p[0], 255) && near(p[3], 255));
+        px(buf, 4, 3, 0, p);
+        CHECK(p[3] == 0);
+        ish.clips.clear();
+
+        // Meet xMidYMid letterboxes a 2x2 image into an 8x4 viewport.
+        SvgImage meet;
+        meet.href = png;
+        meet.width = 8.0f;
+        meet.height = 4.0f;
+        meet.matrix[0] = 8.0f;
+        meet.matrix[3] = 4.0f;
+        meet.preserveAlign = SvgAlignXMidYMid;
+        SvgShape msh = rectShape(0, 0, 8, 4, SvgPaint::image(0));
+        float mvb[4] = {0, 0, 8, 4};
+        buf = morph_svg_detail::rasterizeSvg(
+            8, 4, true, mvb, SvgAlignXMidYMid, false, {msh}, {}, {}, {}, {}, white, {meet});
+        px(buf, 8, 1, 1, p);
+        CHECK(p[3] == 0);
+        px(buf, 8, 2, 0, p);
+        CHECK(near(p[0], 255) && near(p[1], 0) && near(p[3], 255));
+        px(buf, 8, 5, 0, p);
+        CHECK(near(p[0], 0) && near(p[1], 255) && near(p[3], 255));
+        px(buf, 8, 6, 0, p);
+        CHECK(p[3] == 0);
+        px(buf, 8, 2, 3, p);
+        CHECK(near(p[2], 255) && near(p[3], 255));
+        px(buf, 8, 5, 3, p);
+        CHECK(near(p[0], 255) && near(p[1], 255) && near(p[2], 255) && near(p[3], 255));
+
+        // Slice xMinYMin fills an 8x2 viewport with the top of the image,
+        // clipped to the viewport bounds.
+        SvgImage slice;
+        slice.href = png;
+        slice.width = 8.0f;
+        slice.height = 2.0f;
+        slice.matrix[0] = 8.0f;
+        slice.matrix[3] = 2.0f;
+        slice.preserveAlign = SvgAlignXMinYMin;
+        slice.preserveSlice = true;
+        SvgShape ssh = rectShape(0, 0, 8, 2, SvgPaint::image(0));
+        float svb[4] = {0, 0, 8, 2};
+        buf = morph_svg_detail::rasterizeSvg(
+            8, 2, true, svb, SvgAlignXMidYMid, false, {ssh}, {}, {}, {}, {}, white, {slice});
+        px(buf, 8, 0, 0, p);
+        CHECK(near(p[0], 255) && near(p[1], 0) && near(p[3], 255));
+        px(buf, 8, 7, 0, p);
+        CHECK(near(p[0], 0) && near(p[1], 255) && near(p[3], 255));
+        px(buf, 8, 0, 1, p);
+        CHECK(p[0] > 220 && p[3] == 255);
+        px(buf, 8, 7, 1, p);
+        CHECK(p[1] > 220 && p[3] == 255);
+
+        // Local file href decodes through stb_image too (PPM, no data URI).
+        const char* path = "/tmp/morph_svg_test_img.ppm";
+        if (FILE* f = std::fopen(path, "wb")) {
+            std::fputs("P6\n2 2\n255\n", f);
+            const unsigned char raw[] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
+            std::fwrite(raw, 1, sizeof(raw), f);
+            std::fclose(f);
+            SvgImage fileImg;
+            fileImg.href = path;
+            fileImg.width = 2.0f;
+            fileImg.height = 2.0f;
+            fileImg.matrix[0] = 2.0f;
+            fileImg.matrix[3] = 2.0f;
+            fileImg.preserveAlign = SvgAlignNone;
+            SvgShape fsh = rectShape(0, 0, 2, 2, SvgPaint::image(0));
+            float fvb[4] = {0, 0, 2, 2};
+            buf = morph_svg_detail::rasterizeSvg(
+                2, 2, true, fvb, SvgAlignXMidYMid, false, {fsh}, {}, {}, {}, {}, white,
+                {fileImg});
+            px(buf, 2, 0, 0, p);
+            CHECK(near(p[0], 255) && near(p[1], 0) && near(p[3], 255));
+            px(buf, 2, 1, 1, p);
+            CHECK(near(p[0], 255) && near(p[1], 255) && near(p[2], 255) && near(p[3], 255));
+            std::remove(path);
+        }
     }
 
     std::printf("[svg] %d checks, %d failures\n", s_checks, s_failures);

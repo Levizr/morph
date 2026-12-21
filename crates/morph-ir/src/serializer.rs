@@ -661,6 +661,11 @@ impl IRSerializer {
         if !n.hover_animations.is_empty() {
             out.insert("hover_animations".to_string(), Self::animations(&n.hover_animations));
         }
+        if let Some(scene) = n.svg_scene.as_deref() {
+            // Canonical scene schema (morph-svg serde shape) is the dev
+            // protocol contract; the deserializer mirrors these field names.
+            out.insert("svg_scene".to_string(), serde_json::to_value(scene).unwrap_or(Value::Null));
+        }
         Value::Object(out)
     }
 }
@@ -845,6 +850,108 @@ mod tests {
         assert!(node.get("reactive_text").is_none());
         assert!(node.get("hover_style").is_none());
         assert!(node.get("animations").is_none());
+    }
+
+    #[test]
+    fn svg_scene_serializes_with_canonical_shape() {
+        use morph_svg::{
+            FillRule, LineCap, LineJoin, PathCmd, PreserveAlign, PreserveAspectRatio, SvgGradient,
+            SvgGradientKind, SvgGradientStop, SvgImage, SvgMask, SvgPaint, SvgPattern, SvgScene,
+            SvgShape, SvgSpread, SvgText, TextAnchor,
+        };
+        let mut window = sample_window();
+        let mut shape = SvgShape::new(
+            vec![PathCmd::M(0.0, 0.0), PathCmd::L(10.0, 0.0), PathCmd::Z],
+            SvgPaint::gradient(0),
+        );
+        shape.stroke = SvgPaint::color([0.0, 0.0, 0.0, 1.0]);
+        shape.stroke_linecap = LineCap::Round;
+        shape.stroke_linejoin = LineJoin::Bevel;
+        shape.clips = vec![0];
+        shape.masks = vec![0];
+        shape.text = Some(SvgText {
+            content: "A".to_string(),
+            matrix: [1.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+            font_size: 12.0,
+            font_weight_bold: true,
+            font_family: "DejaVu Sans".to_string(),
+            anchor: TextAnchor::Middle,
+            text_length: Some(20.0),
+            length_adjust: Default::default(),
+        });
+        let mut mask_shape = SvgShape::new(
+            vec![PathCmd::M(0.0, 0.0)],
+            SvgPaint::Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+        );
+        mask_shape.fill_rule = FillRule::EvenOdd;
+        let scene = SvgScene {
+            view_box: Some([0.0, 0.0, 24.0, 24.0]),
+            preserve_aspect_ratio: PreserveAspectRatio {
+                align: PreserveAlign::XMinYMax,
+                slice: true,
+            },
+            shapes: vec![shape],
+            gradients: vec![SvgGradient {
+                kind: SvgGradientKind::Linear { x1: 0.0, y1: 0.0, x2: 1.0, y2: 0.0 },
+                spread: SvgSpread::Repeat,
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                stops: vec![SvgGradientStop {
+                    offset: 0.5,
+                    color: SvgPaint::color([1.0, 0.0, 0.0, 1.0]),
+                    opacity: 0.5,
+                }],
+            }],
+            clips: vec![vec![morph_svg::SvgClipShape { path: vec![PathCmd::Z], even_odd: true }]],
+            masks: vec![SvgMask {
+                luminance: false,
+                region: vec![PathCmd::M(0.0, 0.0)],
+                shapes: vec![mask_shape],
+            }],
+            patterns: vec![SvgPattern {
+                width: 4.0,
+                height: 4.0,
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                shapes: vec![SvgShape::new(vec![PathCmd::Z], SvgPaint::None)],
+            }],
+            images: vec![SvgImage {
+                href: "data:image/png;base64,AAAA".to_string(),
+                width: 8.0,
+                height: 8.0,
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                preserve_aspect_ratio: PreserveAspectRatio {
+                    align: PreserveAlign::None,
+                    slice: false,
+                },
+            }],
+            features: vec!["path".to_string(), "gradient".to_string()],
+        };
+        window.nodes[0].node_type = "svg".to_string();
+        window.nodes[0].svg_scene = Some(Box::new(scene.clone()));
+        let value = IRSerializer::to_dict(&[window], None);
+        let svg = &value["windows"][0]["nodes"][0]["svg_scene"];
+        assert_eq!(svg["view_box"], serde_json::json!([0.0, 0.0, 24.0, 24.0]));
+        assert_eq!(svg["preserve_aspect_ratio"]["align"], "XMinYMax");
+        assert_eq!(svg["preserve_aspect_ratio"]["slice"], true);
+        assert_eq!(svg["shapes"][0]["path"][0], serde_json::json!({"m": [0.0, 0.0]}));
+        assert_eq!(svg["shapes"][0]["path"][2], serde_json::json!("z"));
+        assert_eq!(svg["shapes"][0]["fill"]["kind"], "gradient");
+        assert_eq!(svg["shapes"][0]["clips"], serde_json::json!([0]));
+        assert_eq!(svg["shapes"][0]["text"]["content"], "A");
+        assert_eq!(svg["shapes"][0]["text"]["text_length"], 20.0);
+        assert_eq!(svg["gradients"][0]["kind"]["kind"], "linear");
+        assert_eq!(svg["gradients"][0]["kind"]["x2"], 1.0);
+        assert_eq!(svg["clips"][0][0]["even_odd"], true);
+        assert_eq!(svg["masks"][0]["luminance"], false);
+        assert_eq!(svg["patterns"][0]["width"], 4.0);
+        assert_eq!(svg["images"][0]["href"], "data:image/png;base64,AAAA");
+        let round_trip: SvgScene = serde_json::from_value(svg.clone()).unwrap();
+        assert_eq!(round_trip, scene);
+    }
+
+    #[test]
+    fn node_without_svg_scene_omits_key() {
+        let value = IRSerializer::to_dict(&[sample_window()], None);
+        assert!(value["windows"][0]["nodes"][0].get("svg_scene").is_none());
     }
 
     #[test]

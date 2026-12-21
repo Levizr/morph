@@ -1,6 +1,6 @@
 # SVG Engine — Own Renderer, Chrome-Look Parity, Pay-for-What-You-Use Math
 
-**Status:** Phase 0 shipped for inline `<svg>` (`.svg` file import next) · **Priority:** medium · **Depends on:** [Icons & SVG](icons-svg.md) (subset + icon system), [Graphics APIs](../rendering/graphics-apis.md) (GPU path choice), [Animations](../css/animations.md) (choreography for later JS-driven animation)
+**Status:** Phase 0 and Phase 1 shipped for inline `<svg>` (`.svg` file import next) · **Priority:** medium · **Depends on:** [Icons & SVG](icons-svg.md) (subset + icon system), [Graphics APIs](../rendering/graphics-apis.md) (GPU path choice), [Animations](../css/animations.md) (choreography for later JS-driven animation)
 
 > **Note:** This is a future plan, not a commitment. The syntax and API shown here are proposals — they can be completely different when actually implemented.
 
@@ -227,9 +227,9 @@ Roughly: the path/fill core is amortized once (KB-scale), then each icon adds it
 | Raster image decode (`stbi_load`) | ✅ Shipped |
 | Inline `<svg>` Phase 0 (`crates/morph-svg` frontend-neutral scene builder + `runtime/cpp/ui/svg.h` rasterizer/cache) | ✅ Shipped |
 | `.svg` file import (`<img src="...svg">` / image context) | ❌ Next — `morph-svg::parse_svg_str` XML frontend already shares `SvgElement → build_scene` |
-| Full-fidelity static set: gradients, clip, mask, pattern, extended strokes, `<text>`, nested `<svg>`, `<image>` (Phase 1) | ❌ Planned (rejected with build diagnostics in Phase 0) |
-| Parity corpus + Chrome screenshot gating (§9) | ✅ `tests/runtime/check-svg-parity.py`, corpus under `tests/runtime/parity/svg-corpus`, 1x gate + 2x references, divergences in `svg-divergences.md` |
-| Per-capability `MORPH_FEATURE_SVG_*` elimination (§11) | ✅ `svg`/`svg_path`/`svg_arc`/`svg_stroke`/`svg_use` defines emitted per scene features; runtime stroke math gated |
+| Full-fidelity static set: gradients, clip, mask, pattern, extended strokes, `<text>`, nested `<svg>`, `<image>` (Phase 1) | ✅ Shipped: linear/radial gradients, clipPath, luminance/alpha mask, static pattern tiling, extended strokes, single-run LTR `<text>` (HarfBuzz/FreeType, `textLength`, anchors, font fallback identical to UI text), full `preserveAspectRatio`, nested `<svg>`, raster `<image>` (data URI + local path) |
+| Parity corpus + Chrome screenshot gating (§9) | ✅ `tests/runtime/check-svg-parity.py`, corpus under `tests/runtime/parity/svg-corpus`, 1x gate + 2x references, divergences in `svg-divergences.md` (Phase 1 cases for gradients, clips, masks, patterns, strokes, nested svg, text, images) |
+| Per-capability `MORPH_FEATURE_SVG_*` elimination (§11) | ✅ `svg`/`svg_path`/`svg_arc`/`svg_stroke`/`svg_use`/`svg_gradient`/`svg_clip`/`svg_mask`/`svg_pattern`/`svg_text`/`svg_image`/`svg_nested` defines emitted per scene features; runtime math gated per capability; `morph check` prints per-capability file attribution |
 | CSS animation on SVG attributes (Phase 2) | ❌ Planned (reuses animation engine) |
 | JS-driven SVG animation (Phase 3) | ❌ Far future (needs imperative animation API) |
 | SMIL / scripts in SVG | ❌ Explicit non-goal |
@@ -237,7 +237,7 @@ Roughly: the path/fill core is amortized once (KB-scale), then each icon adds it
 ## 15. Open questions
 
 - **Subset vs 1:1 tension with [Icons & SVG](icons-svg.md)** — that page says full SVG "is a browser, and we are not building a browser." This page scopes 1:1 to *rendering pixels within the supported subset*, not to DOM/scripting — confirm both pages carry that sentence so the positions never read as contradictory.
-- **`<text>` subset** — full shaping via HarfBuzz is reuse, but `textPath`, `tspan` positioning, and bidirectional edge cases each add surface. Which ships in Phase 1 vs later?
+- **`<text>` subset** — locked for Phase 1: single-run left-to-right `<text>` shaped by the existing HarfBuzz/FreeType stack with the UI font fallback list, `textLength` + `lengthAdjust` (`spacing`/`spacingAndGlyphs`), `text-anchor`, `dx`/`dy`, fill/stroke/clip/mask/gradient paint integration. `textPath`, positioned `<tspan>`, bidi edge cases, and color/emoji fonts are deferred; `<tspan>` and other child elements inside `<text>` are hard build diagnostics naming file + element + line.
 - **Filter subset order** — `feGaussianBlur` first is assumed (shadows/glows cover most UI); confirm against real icon/illustration corpora before locking.
 - **Authoring model** — decided: inline `<svg>` in `.mx` first (themeable via `currentColor`, no parser namespace changes), `.svg` file import next through the same `morph-svg` scene builder.
 - **`morph icons:add` pipeline** — project icon sets compile through Phase 0; who owns validation diagnostics shared with `morph check`?

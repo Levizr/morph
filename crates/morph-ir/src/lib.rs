@@ -15,7 +15,8 @@ pub mod text_shadow;
 pub mod transforms;
 
 pub use builder::{
-    binding_ident, is_instance_slot, qualified_binding_ref, IRBuilder, MODULE_NS_ROOT,
+    binding_ident, is_instance_slot, qualified_binding_ref, scan_inline_svg_usage, IRBuilder,
+    InlineSvgUsage, MODULE_NS_ROOT,
 };
 pub use gradient::{
     CenterCoord, GradientAxis, GradientKind, GradientPosition, GradientStop, IRGradient,

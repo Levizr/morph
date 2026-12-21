@@ -19,6 +19,11 @@ public:
     int preserveAlign = SvgAlignXMidYMid;
     bool preserveSlice = false;
     std::vector<SvgShape> shapes;
+    std::vector<SvgGradient> gradients;
+    std::vector<std::vector<SvgClipShape>> clips;
+    std::vector<SvgMask> masks;
+    std::vector<SvgPattern> patterns;
+    std::vector<SvgImage> images;
 
     // Texture cache keyed by rounded layout size + resolved effective color.
     mutable unsigned int svgTexture = 0;
@@ -79,7 +84,8 @@ public:
             svgTexture = 0;
         }
         std::vector<uint8_t> pixels = morph_svg_detail::rasterizeSvg(
-            rw, rh, hasViewBox, viewBox, preserveAlign, preserveSlice, shapes, color);
+            rw, rh, hasViewBox, viewBox, preserveAlign, preserveSlice, shapes,
+            gradients, clips, masks, patterns, color, images);
         if (pixels.empty()) {
             svgCacheValid = true;
             svgTexW = 0;

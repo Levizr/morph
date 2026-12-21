@@ -3,8 +3,8 @@
 //! Produces the same `SvgElement` tree the inline JSX frontend feeds into
 //! `build_scene`, so `.svg` file import reuses every bit of scene lowering
 //! and the entire runtime engine. Handles elements, attributes, comments,
-//! processing instructions, declarations, and CDATA; text content is ignored
-//! (Phase 0 has no `<text>`).
+//! processing instructions, declarations, and CDATA; character data is
+//! retained on the element for `<text>` lowering (other elements ignore it).
 
 use crate::build::build_scene;
 use crate::scene::{ParsedSvg, SvgDiagnostic, SvgElement};
@@ -18,6 +18,11 @@ pub fn parse_svg_str(src: &str) -> ParsedSvg {
                 view_box: None,
                 preserve_aspect_ratio: crate::scene::PreserveAspectRatio::default(),
                 shapes: Vec::new(),
+                gradients: Vec::new(),
+                clips: Vec::new(),
+                masks: Vec::new(),
+                patterns: Vec::new(),
+                images: Vec::new(),
                 features: vec!["path".into()],
             },
             diagnostics: vec![diag],
@@ -151,11 +156,18 @@ impl<'a> XmlParser<'a> {
         self.pos += 1;
         let tag = self.name()?;
         let mut attrs = Vec::new();
+        let mut text = String::new();
         loop {
             self.skip_ws();
             if self.starts_with("/>") {
                 self.pos += 2;
-                return Ok(SvgElement { tag, attrs, children: Vec::new(), line });
+                return Ok(SvgElement {
+                    tag,
+                    attrs,
+                    children: Vec::new(),
+                    line,
+                    text: String::new(),
+                });
             }
             if self.starts_with(">") {
                 self.pos += 1;
@@ -192,17 +204,24 @@ impl<'a> XmlParser<'a> {
                         self.err(format!("mismatched closing tag `</{close}>` for `<{tag}>`"))
                     );
                 }
-                return Ok(SvgElement { tag, attrs, children, line });
+                return Ok(SvgElement { tag, attrs, children, line, text });
             }
-            if self.starts_with("<!--") || self.starts_with("<?") || self.starts_with("<![CDATA[") {
+            if self.starts_with("<![CDATA[") {
+                if let Some(end) = self.rest().find("]]>") {
+                    text.push_str(&self.rest()[9..end]);
+                    self.pos += end + 3;
+                    continue;
+                }
+            }
+            if self.starts_with("<!--") || self.starts_with("<?") {
                 self.skip_misc()?;
                 continue;
             }
             if self.starts_with("<") {
                 children.push(self.element()?);
             } else {
-                // Text content: Phase 0 has no `<text>`, so skip it.
                 let next = self.rest().find('<').unwrap_or(self.rest().len());
+                text.push_str(&decode_entities(&self.rest()[..next]));
                 self.pos += next;
             }
         }

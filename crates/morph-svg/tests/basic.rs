@@ -7,6 +7,7 @@ fn el(tag: &str, attrs: &[(&str, &str)], children: Vec<SvgElement>) -> SvgElemen
         attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         children,
         line: 1,
+        text: String::new(),
     }
 }
 
@@ -179,22 +180,537 @@ fn unsupported_element_reports_element_and_line() {
     let root = el(
         "svg",
         &[],
-        vec![SvgElement { tag: "linearGradient".into(), attrs: vec![], children: vec![], line: 7 }],
+        vec![SvgElement {
+            tag: "filter".into(),
+            attrs: vec![],
+            children: vec![],
+            line: 7,
+            text: String::new(),
+        }],
     );
     let err = build_scene(&root).into_result().unwrap_err();
     assert_eq!(err[0].line, 7);
-    assert!(err[0].message.contains("linearGradient"));
+    assert!(err[0].message.contains("filter"));
 }
 
 #[test]
 fn unsupported_attribute_reports() {
+    let root =
+        el("svg", &[], vec![el("path", &[("d", "M0 0 L1 1"), ("filter", "url(#f)")], vec![])]);
+    let err = build_scene(&root).into_result().unwrap_err();
+    assert!(err[0].message.contains("filter"));
+}
+
+#[test]
+fn linear_gradient_object_bbox_resolves() {
     let root = el(
         "svg",
-        &[],
-        vec![el("path", &[("d", "M0 0 L1 1"), ("stroke-linecap", "round")], vec![])],
+        &[("viewBox", "0 0 100 50")],
+        vec![
+            el(
+                "defs",
+                &[],
+                vec![el(
+                    "linearGradient",
+                    &[("id", "g"), ("x1", "0"), ("y1", "0"), ("x2", "1"), ("y2", "0")],
+                    vec![
+                        el("stop", &[("offset", "0"), ("stop-color", "#ff0000")], vec![]),
+                        el(
+                            "stop",
+                            &[
+                                ("offset", "100%"),
+                                ("stop-color", "#0000ff"),
+                                ("stop-opacity", "0.5"),
+                            ],
+                            vec![],
+                        ),
+                    ],
+                )],
+            ),
+            el(
+                "rect",
+                &[("x", "10"), ("y", "5"), ("width", "40"), ("height", "20"), ("fill", "url(#g)")],
+                vec![],
+            ),
+        ],
     );
-    let err = build_scene(&root).into_result().unwrap_err();
-    assert!(err[0].message.contains("stroke-linecap"));
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let scene = parsed.scene;
+    assert!(scene.features.contains(&"gradient".to_string()));
+    assert_eq!(scene.gradients.len(), 1);
+    let g = &scene.gradients[0];
+    assert_eq!(g.kind, morph_svg::SvgGradientKind::Linear { x1: 0.0, y1: 0.0, x2: 1.0, y2: 0.0 });
+    assert_eq!(g.stops.len(), 2);
+    assert_eq!(g.stops[1].opacity, 0.5);
+    // bbox (10,5)-(50,25) maps gradient space into the rect.
+    assert_eq!(g.matrix, [40.0, 0.0, 0.0, 20.0, 10.0, 5.0]);
+    assert_eq!(scene.shapes[0].fill, SvgPaint::Gradient { index: 0 });
+}
+
+#[test]
+fn gradient_href_inherits_attrs_and_stops() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 10 10")],
+        vec![
+            el(
+                "defs",
+                &[],
+                vec![
+                    el(
+                        "linearGradient",
+                        &[("id", "base"), ("gradientUnits", "userSpaceOnUse"), ("x2", "20")],
+                        vec![
+                            el("stop", &[("offset", "0"), ("stop-color", "red")], vec![]),
+                            el("stop", &[("offset", "1"), ("stop-color", "blue")], vec![]),
+                        ],
+                    ),
+                    el(
+                        "linearGradient",
+                        &[("id", "child"), ("href", "#base"), ("spreadMethod", "repeat")],
+                        vec![],
+                    ),
+                ],
+            ),
+            el("rect", &[("width", "10"), ("height", "10"), ("fill", "url(#child)")], vec![]),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let g = &parsed.scene.gradients[0];
+    assert_eq!(g.spread, morph_svg::SvgSpread::Repeat);
+    assert!(matches!(g.kind, morph_svg::SvgGradientKind::Linear { x2, .. } if x2 == 20.0));
+    assert_eq!(g.stops.len(), 2);
+}
+
+#[test]
+fn rounded_rect_and_percentage_lengths() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 100 50")],
+        vec![el(
+            "rect",
+            &[("x", "10%"), ("width", "50%"), ("height", "100%"), ("rx", "10"), ("fill", "red")],
+            vec![],
+        )],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let shape = &parsed.scene.shapes[0];
+    // Rounded path starts at x+rx, y.
+    assert_eq!(shape.path[0], PathCmd::M(20.0, 0.0));
+    assert!(shape.path.iter().any(|c| matches!(c, PathCmd::C(..))));
+}
+
+#[test]
+fn extended_stroke_attributes_parse() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 100 100")],
+        vec![el(
+            "path",
+            &[
+                ("d", "M0 0 L100 0"),
+                ("stroke", "black"),
+                ("stroke-width", "4"),
+                ("stroke-linecap", "round"),
+                ("stroke-linejoin", "bevel"),
+                ("stroke-miterlimit", "6"),
+                ("stroke-dasharray", "10 5"),
+                ("stroke-dashoffset", "2"),
+            ],
+            vec![],
+        )],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let s = &parsed.scene.shapes[0];
+    assert_eq!(s.stroke_linecap, morph_svg::LineCap::Round);
+    assert_eq!(s.stroke_linejoin, morph_svg::LineJoin::Bevel);
+    assert_eq!(s.stroke_miterlimit, 6.0);
+    assert_eq!(s.stroke_dasharray, vec![10.0, 5.0]);
+    assert_eq!(s.stroke_dashoffset, 2.0);
+}
+
+#[test]
+fn clip_path_resolves_into_scene_coordinates() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 100 100")],
+        vec![
+            el(
+                "defs",
+                &[],
+                vec![el(
+                    "clipPath",
+                    &[("id", "c"), ("transform", "translate(10 0)")],
+                    vec![el(
+                        "rect",
+                        &[("x", "0"), ("y", "0"), ("width", "50"), ("height", "50")],
+                        vec![],
+                    )],
+                )],
+            ),
+            el(
+                "g",
+                &[("transform", "translate(5 5)"), ("clip-path", "url(#c)")],
+                vec![el("rect", &[("width", "80"), ("height", "80"), ("fill", "red")], vec![])],
+            ),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let scene = parsed.scene;
+    assert!(scene.features.contains(&"clip".to_string()));
+    assert_eq!(scene.clips.len(), 1);
+    assert_eq!(scene.shapes[0].clips, vec![0]);
+    // Clip child: translate(10 0) inside group translate(5 5) -> (15,5).
+    let first = &scene.clips[0][0].path[0];
+    assert_eq!(*first, PathCmd::M(15.0, 5.0));
+}
+
+#[test]
+fn mask_resolves_luminance_alpha_and_region() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 100 100")],
+        vec![
+            el(
+                "defs",
+                &[],
+                vec![
+                    el(
+                        "mask",
+                        &[("id", "lum"), ("maskContentUnits", "objectBoundingBox")],
+                        vec![el(
+                            "rect",
+                            &[("width", "1"), ("height", "1"), ("fill", "white")],
+                            vec![],
+                        )],
+                    ),
+                    el(
+                        "mask",
+                        &[
+                            ("id", "alpha"),
+                            ("mask-type", "alpha"),
+                            ("x", "10"),
+                            ("y", "10"),
+                            ("width", "50"),
+                            ("height", "50"),
+                            ("maskUnits", "userSpaceOnUse"),
+                        ],
+                        vec![el(
+                            "circle",
+                            &[("cx", "30"), ("cy", "30"), ("r", "20"), ("fill", "black")],
+                            vec![],
+                        )],
+                    ),
+                ],
+            ),
+            el(
+                "rect",
+                &[
+                    ("x", "10"),
+                    ("y", "20"),
+                    ("width", "40"),
+                    ("height", "30"),
+                    ("fill", "red"),
+                    ("mask", "url(#lum)"),
+                ],
+                vec![],
+            ),
+            el(
+                "rect",
+                &[
+                    ("x", "0"),
+                    ("y", "0"),
+                    ("width", "80"),
+                    ("height", "80"),
+                    ("fill", "blue"),
+                    ("mask", "url(#alpha)"),
+                ],
+                vec![],
+            ),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let scene = parsed.scene;
+    assert!(scene.features.contains(&"mask".to_string()));
+    assert_eq!(scene.masks.len(), 2);
+    assert_eq!(scene.shapes[0].masks, vec![0]);
+    assert_eq!(scene.shapes[1].masks, vec![1]);
+    let lum = &scene.masks[0];
+    assert!(lum.luminance);
+    assert_eq!(lum.shapes.len(), 1);
+    // objectBoundingBox mask content maps (0,0)-(1,1) onto rect (10,20,40,30).
+    assert_eq!(lum.shapes[0].path[0], PathCmd::M(10.0, 20.0));
+    let alpha = &scene.masks[1];
+    assert!(!alpha.luminance);
+    // userSpaceOnUse region rect (10,10,50,50).
+    assert_eq!(alpha.region[0], PathCmd::M(10.0, 10.0));
+}
+
+#[test]
+fn mask_reports_invalid_units_and_cycle() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 10 10")],
+        vec![
+            el("mask", &[("id", "bad"), ("maskUnits", "bogus")], vec![]),
+            el("rect", &[("width", "10"), ("height", "10"), ("mask", "url(#bad)")], vec![]),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.iter().any(|d| d.message.contains("invalid `maskUnits`")));
+}
+
+#[test]
+fn pattern_resolves_units_transform_and_content() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 100 100")],
+        vec![
+            el(
+                "defs",
+                &[],
+                vec![
+                    el(
+                        "pattern",
+                        &[
+                            ("id", "p"),
+                            ("x", "5"),
+                            ("y", "5"),
+                            ("width", "20"),
+                            ("height", "10"),
+                            ("patternUnits", "userSpaceOnUse"),
+                            ("patternTransform", "translate(2 3)"),
+                        ],
+                        vec![el(
+                            "rect",
+                            &[("width", "5"), ("height", "5"), ("fill", "red")],
+                            vec![],
+                        )],
+                    ),
+                    el(
+                        "pattern",
+                        &[
+                            ("id", "obb"),
+                            ("x", "0.25"),
+                            ("y", "0.5"),
+                            ("width", "0.5"),
+                            ("height", "0.25"),
+                            ("patternContentUnits", "objectBoundingBox"),
+                        ],
+                        vec![el(
+                            "rect",
+                            &[("width", "0.5"), ("height", "0.5"), ("fill", "blue")],
+                            vec![],
+                        )],
+                    ),
+                ],
+            ),
+            el(
+                "rect",
+                &[("x", "10"), ("y", "20"), ("width", "40"), ("height", "20"), ("fill", "url(#p)")],
+                vec![],
+            ),
+            el(
+                "rect",
+                &[
+                    ("x", "10"),
+                    ("y", "20"),
+                    ("width", "40"),
+                    ("height", "20"),
+                    ("fill", "url(#obb)"),
+                ],
+                vec![],
+            ),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let scene = parsed.scene;
+    assert!(scene.features.contains(&"pattern".to_string()));
+    assert_eq!(scene.patterns.len(), 2);
+    assert_eq!(scene.shapes[0].fill, SvgPaint::Pattern { index: 0 });
+    assert_eq!(scene.shapes[1].fill, SvgPaint::Pattern { index: 1 });
+    let p = &scene.patterns[0];
+    assert_eq!((p.width, p.height), (20.0, 10.0));
+    // tile origin = patternTransform(translate 2,3) * pattern x/y (5,5) = (7,8)
+    assert_eq!((p.matrix[4], p.matrix[5]), (7.0, 8.0));
+    assert_eq!(p.shapes.len(), 1);
+    assert_eq!(p.shapes[0].path[0], PathCmd::M(0.0, 0.0));
+    // objectBoundingBox: rect (10,20,40,20) -> tile 20x5 at origin (20,30).
+    let q = &scene.patterns[1];
+    assert_eq!((q.width, q.height), (20.0, 5.0));
+    assert_eq!((q.matrix[4], q.matrix[5]), (20.0, 30.0));
+    // Content units objectBoundingBox scale by bbox size (40x20): 0.5 -> 20x10.
+    assert_eq!(q.shapes[0].path[1], PathCmd::L(20.0, 0.0));
+    assert_eq!(q.shapes[0].path[2], PathCmd::L(20.0, 10.0));
+}
+
+#[test]
+fn pattern_reports_href_errors() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 10 10")],
+        vec![
+            el("pattern", &[("id", "a"), ("href", "#b"), ("width", "2"), ("height", "2")], vec![]),
+            el("pattern", &[("id", "b"), ("href", "#a"), ("width", "2"), ("height", "2")], vec![]),
+            el("rect", &[("width", "10"), ("height", "10"), ("fill", "url(#a)")], vec![]),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.iter().any(|d| d.message.contains("cyclic pattern")));
+}
+
+#[test]
+fn text_lowers_attributes_inheritance_and_text_length() {
+    let mut root = el(
+        "svg",
+        &[("viewBox", "0 0 100 50")],
+        vec![el(
+            "g",
+            &[("font-size", "20"), ("font-weight", "bold"), ("text-anchor", "middle")],
+            vec![el(
+                "text",
+                &[
+                    ("x", "50"),
+                    ("y", "25"),
+                    ("dx", "2"),
+                    ("dy", "-1"),
+                    ("fill", "#ff0000"),
+                    ("fill-opacity", "0.5"),
+                    ("textLength", "80"),
+                    ("lengthAdjust", "spacingAndGlyphs"),
+                ],
+                vec![],
+            )],
+        )],
+    );
+    root.children[0].children[0].text = "  Hello\n  World  ".into();
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let scene = parsed.scene;
+    assert!(scene.features.contains(&"text".to_string()));
+    assert_eq!(scene.shapes.len(), 1);
+    let shape = &scene.shapes[0];
+    assert!(shape.path.is_empty());
+    assert_eq!(shape.fill, SvgPaint::Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    assert!((shape.fill_opacity - 0.5).abs() < 1e-6);
+    let text = shape.text.as_ref().expect("text payload");
+    assert_eq!(text.content, "Hello World");
+    assert_eq!(text.font_size, 20.0);
+    assert!(text.font_weight_bold);
+    assert_eq!(text.anchor, morph_svg::TextAnchor::Middle);
+    assert_eq!(text.text_length, Some(80.0));
+    assert_eq!(text.length_adjust, morph_svg::LengthAdjust::SpacingAndGlyphs);
+    // Baseline origin: (50 + 2, 25 - 1) = (52, 24).
+    assert_eq!(&text.matrix[4..6], &[52.0, 24.0]);
+}
+
+#[test]
+fn text_tspan_is_rejected_with_element_and_line() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 10 10")],
+        vec![el("text", &[("x", "1"), ("y", "5")], vec![el("tspan", &[], vec![])])],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.iter().any(|d| d.element == "tspan"
+        && d.message.contains("unsupported element `<tspan>` inside `<text>`")));
+}
+
+#[test]
+fn xml_text_entities_and_cdata_are_retained() {
+    let parsed = parse_svg_str(
+        r#"<svg viewBox="0 0 100 50"><text x="5" y="20" font-size="12">A &amp; B<![CDATA[ <C> ]]></text></svg>"#,
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let text = parsed.scene.shapes[0].text.as_ref().expect("text");
+    assert_eq!(text.content, "A & B <C>");
+    assert_eq!(text.font_size, 12.0);
+    assert!(parsed.scene.features.contains(&"text".to_string()));
+}
+
+#[test]
+fn image_lowers_viewport_matrix_preserve_and_clip() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 100 50")],
+        vec![
+            el(
+                "clipPath",
+                &[("id", "c")],
+                vec![el(
+                    "rect",
+                    &[("x", "0"), ("y", "0"), ("width", "20"), ("height", "20")],
+                    vec![],
+                )],
+            ),
+            el(
+                "image",
+                &[
+                    ("x", "10"),
+                    ("y", "5"),
+                    ("width", "40"),
+                    ("height", "20"),
+                    ("href", "data:image/png;base64,AAAA"),
+                    ("preserveAspectRatio", "xMinYMax slice"),
+                    ("clip-path", "url(#c)"),
+                ],
+                vec![],
+            ),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let scene = parsed.scene;
+    assert!(scene.features.contains(&"image".to_string()));
+    assert_eq!(scene.images.len(), 1);
+    let img = &scene.images[0];
+    assert_eq!(img.href, "data:image/png;base64,AAAA");
+    assert_eq!((img.width, img.height), (40.0, 20.0));
+    assert_eq!(img.matrix, [40.0, 0.0, 0.0, 20.0, 10.0, 5.0]);
+    assert_eq!(img.preserve_aspect_ratio.align, morph_svg::PreserveAlign::XMinYMax);
+    assert!(img.preserve_aspect_ratio.slice);
+    assert_eq!(scene.shapes.len(), 1);
+    let shape = &scene.shapes[0];
+    assert_eq!(shape.fill, SvgPaint::image(0));
+    assert_eq!(shape.clips, vec![0]);
+    assert_eq!(shape.path[0], PathCmd::M(10.0, 5.0));
+}
+
+#[test]
+fn image_rejects_external_network_and_bad_data_uris() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 10 10")],
+        vec![
+            el(
+                "image",
+                &[("width", "10"), ("height", "10"), ("href", "https://example.com/a.png")],
+                vec![],
+            ),
+            el(
+                "image",
+                &[("width", "10"), ("height", "10"), ("href", "data:image/svg+xml;base64,AAAA")],
+                vec![],
+            ),
+            el("image", &[("width", "10"), ("height", "10")], vec![]),
+        ],
+    );
+    let parsed = build_scene(&root);
+    assert_eq!(parsed.diagnostics.len(), 3, "{:?}", parsed.diagnostics);
+    assert!(parsed.diagnostics.iter().any(|d| d.message.contains("network image references")));
+    assert!(parsed.diagnostics.iter().any(|d| d.message.contains("SVG images inside `<image>`")));
+    assert!(parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.element == "image" && d.message.contains("requires a non-empty `href`")));
+    assert!(parsed.scene.shapes.is_empty());
 }
 
 #[test]

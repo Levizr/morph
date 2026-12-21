@@ -12392,8 +12392,28 @@ static SUPPORTED_TAGS: &[&str] = &[
 /// `morph-svg` scene builder (so every rejection names element + line);
 /// the linter only needs to stop calling them unknown tags.
 static SVG_TAGS: &[&str] = &[
-    "svg", "g", "defs", "symbol", "use", "path", "rect", "circle", "ellipse", "line", "polyline",
+    "svg",
+    "g",
+    "defs",
+    "symbol",
+    "use",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
     "polygon",
+    "text",
+    "title",
+    "desc",
+    "image",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "clipPath",
+    "mask",
+    "pattern",
 ];
 
 static STUB_TAGS: &[&str] = &[];
@@ -12976,6 +12996,14 @@ fn lint_jsx(
                     continue;
                 }
                 if !is_allowed_prop(tag, prop) {
+                    // SVG subtrees are validated by the scene builder, which
+                    // knows their presentation attributes (and reports
+                    // unsupported ones with file + element + line). The
+                    // generic HTML prop table must not flag e.g. `stroke`
+                    // on SVG `<text>`.
+                    if child_in_svg {
+                        continue;
+                    }
                     // Component tags declare their own props (checked by
                     // `lint_component_usages` / `lint_graph`); the generic
                     // event-name hint only applies to native elements.
@@ -17034,6 +17062,15 @@ export default function App() {
             "App.mx",
         );
         assert!(!codes(&errs).contains(&"mx-key-misuse"), "{errs:?}");
+    }
+
+    #[test]
+    fn svg_presentation_attributes_are_not_html_prop_warnings() {
+        let errs = check(
+            "export default function App() { return (<body><svg viewBox=\"0 0 10 10\"><text x=\"1\" y=\"5\" font-family=\"DejaVu Sans\" font-size=\"4\" fill=\"none\" stroke=\"#c42\" stroke-width=\"0.5\">Hi</text><image href=\"data:image/png;base64,AA\" width=\"4\" height=\"4\" preserveAspectRatio=\"xMidYMid meet\" /></svg></body>) }",
+            "App.mx",
+        );
+        assert!(!codes(&errs).contains(&"mx-prop"), "{errs:?}");
     }
 
     #[test]

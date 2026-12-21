@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Phase-0 SVG Chrome-look parity harness.
+"""SVG Phase-1 Chrome-look parity harness.
 
 For every `*.svg` in `tests/runtime/parity/svg-corpus`:
 
 1. Capture headless Chrome reference screenshots at 1x and 2x DPR into
    `tests/runtime/parity/svg-reference/<name>@1x.png` and `@2x.png`.
+   References use `--disable-lcd-text` to match Morph's grayscale AA.
 2. Convert the SVG to an inline `<svg>` Morph app in a temp dir, build it,
    launch it on the X display, and screenshot its client window (1x).
 3. Compare the Morph shot against the Chrome 1x reference with ImageMagick
@@ -108,6 +109,9 @@ def shoot_chrome(svg_path, out_path, w, h, dpr):
         "--disable-gpu",
         "--no-sandbox",
         "--hide-scrollbars",
+        # Morph's SVG rasterizer is grayscale AA (no LCD subpixel text);
+        # capture Chrome in the same mode so text pixels are comparable.
+        "--disable-lcd-text",
         f"--force-device-scale-factor={dpr}",
         "--default-background-color=ffffffff",
         f"--window-size={w},{h}",

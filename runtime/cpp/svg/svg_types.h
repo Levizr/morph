@@ -1,20 +1,28 @@
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
-// Phase-0 SVG scene data shared by codegen-emitted builders, the dev-mode IR
+// SVG scene data shared by codegen-emitted builders, the dev-mode IR
 // deserializer, and the runtime rasterizer. Mirrors `crates/morph-svg`'s
 // canonical `SvgScene`: normalized absolute `M/L/C/Z` paths, resolved paints,
-// folded transforms, and viewBox/preserveAspectRatio presentation state.
+// paint servers, clip paths, folded transforms, and viewBox/preserveAspectRatio
+// presentation state.
 
 struct SvgPaint {
     enum Kind : uint8_t {
         None = 0,
         Color = 1,
         CurrentColor = 2,
+        Gradient = 3,
+        Pattern = 4,
+        Image = 5,
     };
     uint8_t kind = None;
     float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
+    unsigned int gradientIndex = 0;
+    unsigned int patternIndex = 0;
+    unsigned int imageIndex = 0;
 
     static SvgPaint none() { return SvgPaint(); }
     static SvgPaint color(float cr, float cg, float cb, float ca) {
@@ -26,6 +34,24 @@ struct SvgPaint {
     static SvgPaint currentColor() {
         SvgPaint p;
         p.kind = CurrentColor;
+        return p;
+    }
+    static SvgPaint gradient(unsigned int index) {
+        SvgPaint p;
+        p.kind = Gradient;
+        p.gradientIndex = index;
+        return p;
+    }
+    static SvgPaint pattern(unsigned int index) {
+        SvgPaint p;
+        p.kind = Pattern;
+        p.patternIndex = index;
+        return p;
+    }
+    static SvgPaint image(unsigned int index) {
+        SvgPaint p;
+        p.kind = Image;
+        p.imageIndex = index;
         return p;
     }
 };
@@ -68,6 +94,81 @@ struct SvgCmd {
     }
 };
 
+struct SvgGradientStop {
+    float offset = 0.0f;
+    SvgPaint color;
+    float opacity = 1.0f;
+};
+
+struct SvgGradient {
+    enum Kind : uint8_t {
+        Linear = 0,
+        Radial = 1,
+    };
+    enum Spread : uint8_t {
+        Pad = 0,
+        Reflect = 1,
+        Repeat = 2,
+    };
+    Kind kind = Linear;
+    Spread spread = Pad;
+    // Linear: (x1,y1) -> (x2,y2). Radial: center (cx,cy), radius r, focal
+    // point (fx,fy) and focal radius fr, all in gradient coordinate space.
+    float x1 = 0.0f, y1 = 0.0f, x2 = 1.0f, y2 = 0.0f;
+    float cx = 0.5f, cy = 0.5f, r = 0.5f, fx = 0.5f, fy = 0.5f, fr = 0.0f;
+    // Forward matrix [a b c d e f]: gradient coordinates -> final scene
+    // coordinates (objectBoundingBox and transforms already folded in).
+    float matrix[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    std::vector<SvgGradientStop> stops;
+};
+
+enum class SvgLineCap : uint8_t {
+    Butt = 0,
+    Round = 1,
+    Square = 2,
+};
+
+enum class SvgLineJoin : uint8_t {
+    Miter = 0,
+    Round = 1,
+    Bevel = 2,
+};
+
+struct SvgText {
+    enum Anchor : uint8_t {
+        Start = 0,
+        Middle = 1,
+        End = 2,
+    };
+    std::string content;
+    // Forward matrix [a b c d e f]: text-local coordinates (baseline at
+    // origin, user units) -> final scene coordinates.
+    float matrix[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    float fontSize = 16.0f;
+    bool bold = false;
+    std::string fontFamily;
+    Anchor anchor = Start;
+    bool hasTextLength = false;
+    float textLength = 0.0f;
+    bool adjustGlyphs = false;
+};
+
+struct SvgImage {
+    std::string href;
+    float width = 0.0f;
+    float height = 0.0f;
+    // Forward matrix [a b c d e f]: normalized viewport [0,1]x[0,1] ->
+    // final scene coordinates.
+    float matrix[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    int preserveAlign = 5;
+    bool preserveSlice = false;
+};
+
+struct SvgClipShape {
+    std::vector<SvgCmd> path;
+    bool evenOdd = false;
+};
+
 struct SvgShape {
     std::vector<SvgCmd> path;
     SvgPaint fill;
@@ -77,6 +178,28 @@ struct SvgShape {
     float strokeOpacity = 1.0f;
     float strokeWidth = 1.0f;
     float opacity = 1.0f;
+    SvgLineCap strokeLineCap = SvgLineCap::Butt;
+    SvgLineJoin strokeLineJoin = SvgLineJoin::Miter;
+    float strokeMiterLimit = 4.0f;
+    std::vector<float> strokeDashArray;
+    float strokeDashOffset = 0.0f;
+    std::vector<uint32_t> clips;
+    std::vector<uint32_t> masks;
+    bool hasText = false;
+    SvgText text;
+};
+
+struct SvgMask {
+    bool luminance = true;
+    std::vector<SvgCmd> region;
+    std::vector<SvgShape> shapes;
+};
+
+struct SvgPattern {
+    float width = 0.0f;
+    float height = 0.0f;
+    float matrix[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    std::vector<SvgShape> shapes;
 };
 
 // PreserveAspectRatio align indices (match `PreserveAlign::index()` in Rust).

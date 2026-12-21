@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180" viewBox="0 0 300 180">
+  <rect width="300" height="180" fill="#f7f7f2" />
+  <text x="10" y="34" font-family="DejaVu Sans" font-size="22" fill="#222831">Morph SVG text</text>
+  <text x="10" y="64" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#3366aa">Bold face 18px</text>
+  <text x="150" y="96" font-family="DejaVu Sans" font-size="16" text-anchor="middle" fill="#993322">Middle anchor</text>
+  <text x="290" y="126" font-family="DejaVu Sans" font-size="16" text-anchor="end" fill="#227744">End anchor</text>
+  <text x="10" y="158" font-family="DejaVu Sans" font-size="26" fill="none" stroke="#cc4422" stroke-width="0.8">Outline text</text>
+  <text x="220" y="158" font-family="DejaVu Sans" font-size="14" fill="#111111" opacity="0.55">faded</text>
+</svg>

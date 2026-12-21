@@ -785,7 +785,122 @@ static SvgPaint svgPaintFromJson(const JsonValue& p) {
     }
     if (k == "currentcolor")
         return SvgPaint::currentColor();
+    if (k == "gradient" && p.has("index"))
+        return SvgPaint::gradient((unsigned int)p["index"].asInt());
+    if (k == "pattern" && p.has("index"))
+        return SvgPaint::pattern((unsigned int)p["index"].asInt());
+    if (k == "image" && p.has("index"))
+        return SvgPaint::image((unsigned int)p["index"].asInt());
     return SvgPaint::none();
+}
+
+static void appendSvgPathFromJson(const JsonValue& arr, std::vector<SvgCmd>& out) {
+    if (arr.type() != JsonType::Array) return;
+    for (size_t j = 0; j < arr.size(); ++j) {
+        const JsonValue& cmd = arr[j];
+        if (cmd.type() == JsonType::String) {
+            if (cmd.asString() == "z" || cmd.asString() == "Z")
+                out.push_back(SvgCmd::close());
+        } else if (cmd.type() == JsonType::Object) {
+            if (cmd.has("m")) {
+                const JsonValue& a = cmd["m"];
+                if (a.type() == JsonType::Array && a.size() >= 2)
+                    out.push_back(SvgCmd::move(a[0].asFloat(), a[1].asFloat()));
+            } else if (cmd.has("l")) {
+                const JsonValue& a = cmd["l"];
+                if (a.type() == JsonType::Array && a.size() >= 2)
+                    out.push_back(SvgCmd::line(a[0].asFloat(), a[1].asFloat()));
+            } else if (cmd.has("c")) {
+                const JsonValue& a = cmd["c"];
+                if (a.type() == JsonType::Array && a.size() >= 6) {
+                    out.push_back(SvgCmd::cubic(
+                        a[0].asFloat(), a[1].asFloat(), a[2].asFloat(),
+                        a[3].asFloat(), a[4].asFloat(), a[5].asFloat()));
+                }
+            }
+        }
+    }
+}
+
+static SvgShape svgShapeFromJson(const JsonValue& sv) {
+    SvgShape shape;
+    if (sv.has("path"))
+        appendSvgPathFromJson(sv["path"], shape.path);
+    shape.fill = svgPaintFromJson(sv["fill"]);
+    if (sv.has("fill_opacity") && !sv["fill_opacity"].isNull())
+        shape.fillOpacity = sv["fill_opacity"].asFloat();
+    if (sv.has("fill_rule") && !sv["fill_rule"].isNull())
+        shape.evenOdd = sv["fill_rule"].asString() == "evenodd";
+    shape.stroke = svgPaintFromJson(sv["stroke"]);
+    if (sv.has("stroke_opacity") && !sv["stroke_opacity"].isNull())
+        shape.strokeOpacity = sv["stroke_opacity"].asFloat();
+    if (sv.has("stroke_width") && !sv["stroke_width"].isNull())
+        shape.strokeWidth = sv["stroke_width"].asFloat();
+    if (sv.has("opacity") && !sv["opacity"].isNull())
+        shape.opacity = sv["opacity"].asFloat();
+    if (sv.has("stroke_linecap") && !sv["stroke_linecap"].isNull()) {
+        const std::string& cap = sv["stroke_linecap"].asString();
+        if (cap == "round") shape.strokeLineCap = SvgLineCap::Round;
+        else if (cap == "square") shape.strokeLineCap = SvgLineCap::Square;
+        else shape.strokeLineCap = SvgLineCap::Butt;
+    }
+    if (sv.has("stroke_linejoin") && !sv["stroke_linejoin"].isNull()) {
+        const std::string& join = sv["stroke_linejoin"].asString();
+        if (join == "round") shape.strokeLineJoin = SvgLineJoin::Round;
+        else if (join == "bevel") shape.strokeLineJoin = SvgLineJoin::Bevel;
+        else shape.strokeLineJoin = SvgLineJoin::Miter;
+    }
+    if (sv.has("stroke_miterlimit") && !sv["stroke_miterlimit"].isNull())
+        shape.strokeMiterLimit = sv["stroke_miterlimit"].asFloat();
+    if (sv.has("stroke_dasharray") &&
+        sv["stroke_dasharray"].type() == JsonType::Array) {
+        const JsonValue& da = sv["stroke_dasharray"];
+        for (size_t j = 0; j < da.size(); ++j)
+            shape.strokeDashArray.push_back(da[j].asFloat());
+    }
+    if (sv.has("stroke_dashoffset") && !sv["stroke_dashoffset"].isNull())
+        shape.strokeDashOffset = sv["stroke_dashoffset"].asFloat();
+    if (sv.has("clips") && sv["clips"].type() == JsonType::Array) {
+        const JsonValue& cl = sv["clips"];
+        for (size_t j = 0; j < cl.size(); ++j)
+            shape.clips.push_back((uint32_t)cl[j].asInt());
+    }
+    if (sv.has("masks") && sv["masks"].type() == JsonType::Array) {
+        const JsonValue& ml = sv["masks"];
+        for (size_t j = 0; j < ml.size(); ++j)
+            shape.masks.push_back((uint32_t)ml[j].asInt());
+    }
+    if (sv.has("text") && !sv["text"].isNull() && sv["text"].type() == JsonType::Object) {
+        const JsonValue& tv = sv["text"];
+        shape.hasText = true;
+        if (tv.has("content") && !tv["content"].isNull())
+            shape.text.content = tv["content"].asString();
+        if (tv.has("matrix") && tv["matrix"].type() == JsonType::Array &&
+            tv["matrix"].size() >= 6) {
+            for (int m = 0; m < 6; ++m)
+                shape.text.matrix[m] = tv["matrix"][(size_t)m].asFloat();
+        }
+        if (tv.has("font_size") && !tv["font_size"].isNull())
+            shape.text.fontSize = tv["font_size"].asFloat();
+        if (tv.has("font_weight_bold") && !tv["font_weight_bold"].isNull())
+            shape.text.bold = tv["font_weight_bold"].asBool();
+        if (tv.has("font_family") && !tv["font_family"].isNull())
+            shape.text.fontFamily = tv["font_family"].asString();
+        if (tv.has("anchor") && !tv["anchor"].isNull()) {
+            const std::string& a = tv["anchor"].asString();
+            if (a == "middle") shape.text.anchor = SvgText::Middle;
+            else if (a == "end") shape.text.anchor = SvgText::End;
+            else shape.text.anchor = SvgText::Start;
+        }
+        if (tv.has("text_length") && !tv["text_length"].isNull()) {
+            shape.text.hasTextLength = true;
+            shape.text.textLength = tv["text_length"].asFloat();
+        }
+        if (tv.has("length_adjust") && !tv["length_adjust"].isNull())
+            shape.text.adjustGlyphs =
+                tv["length_adjust"].asString() == "spacingAndGlyphs";
+    }
+    return shape;
 }
 
 static void applySvgScene(SvgNode* node, const JsonValue& scene) {
@@ -817,50 +932,174 @@ static void applySvgScene(SvgNode* node, const JsonValue& scene) {
         bool slice = par.has("slice") && !par["slice"].isNull() && par["slice"].asBool();
         node->setPreserveAspectRatio(align, slice);
     }
+    if (scene.has("gradients") && scene["gradients"].type() == JsonType::Array) {
+        const JsonValue& gs = scene["gradients"];
+        for (size_t i = 0; i < gs.size(); ++i) {
+            const JsonValue& gv = gs[i];
+            if (gv.type() != JsonType::Object) continue;
+            SvgGradient g;
+            // Canonical serde shape nests the tagged geometry under `kind`
+            // (`{"kind":{"kind":"linear","x1":...}}`); older/flat producers
+            // put `kind` and geometry at the same level. Accept both.
+            const JsonValue* geom = &gv;
+            std::string kind;
+            if (gv.has("kind") && gv["kind"].type() == JsonType::Object) {
+                geom = &gv["kind"];
+                kind = (*geom)["kind"].asString();
+            } else if (gv.has("kind")) {
+                kind = gv["kind"].asString();
+            }
+            if (kind == "radial") {
+                g.kind = SvgGradient::Radial;
+                g.cx = (*geom)["cx"].asFloat();
+                g.cy = (*geom)["cy"].asFloat();
+                g.r = (*geom)["r"].asFloat();
+                g.fx = (*geom)["fx"].asFloat();
+                g.fy = (*geom)["fy"].asFloat();
+                g.fr = (*geom)["fr"].asFloat();
+            } else {
+                g.kind = SvgGradient::Linear;
+                g.x1 = (*geom)["x1"].asFloat();
+                g.y1 = (*geom)["y1"].asFloat();
+                g.x2 = (*geom)["x2"].asFloat();
+                g.y2 = (*geom)["y2"].asFloat();
+            }
+            if (gv.has("spread") && !gv["spread"].isNull()) {
+                const std::string& sp = gv["spread"].asString();
+                if (sp == "reflect") g.spread = SvgGradient::Reflect;
+                else if (sp == "repeat") g.spread = SvgGradient::Repeat;
+                else g.spread = SvgGradient::Pad;
+            }
+            if (gv.has("matrix") && gv["matrix"].type() == JsonType::Array &&
+                gv["matrix"].size() >= 6) {
+                for (int m = 0; m < 6; ++m)
+                    g.matrix[m] = gv["matrix"][(size_t)m].asFloat();
+            }
+            if (gv.has("stops") && gv["stops"].type() == JsonType::Array) {
+                const JsonValue& stops = gv["stops"];
+                for (size_t j = 0; j < stops.size(); ++j) {
+                    const JsonValue& sv = stops[j];
+                    if (sv.type() != JsonType::Object) continue;
+                    SvgGradientStop st;
+                    st.offset = sv["offset"].asFloat();
+                    st.color = svgPaintFromJson(sv["color"]);
+                    if (sv.has("opacity") && !sv["opacity"].isNull())
+                        st.opacity = sv["opacity"].asFloat();
+                    g.stops.push_back(st);
+                }
+            }
+            node->gradients.push_back(std::move(g));
+        }
+    }
+    if (scene.has("clips") && scene["clips"].type() == JsonType::Array) {
+        const JsonValue& cs = scene["clips"];
+        for (size_t i = 0; i < cs.size(); ++i) {
+            std::vector<SvgClipShape> clip;
+            const JsonValue& shapes = cs[i];
+            if (shapes.type() == JsonType::Array) {
+                for (size_t j = 0; j < shapes.size(); ++j) {
+                    const JsonValue& cv = shapes[j];
+                    if (cv.type() != JsonType::Object) continue;
+                    SvgClipShape shape;
+                    if (cv.has("path"))
+                        appendSvgPathFromJson(cv["path"], shape.path);
+                    if (cv.has("even_odd") && !cv["even_odd"].isNull())
+                        shape.evenOdd = cv["even_odd"].asBool();
+                    clip.push_back(std::move(shape));
+                }
+            }
+            node->clips.push_back(std::move(clip));
+        }
+    }
+    if (scene.has("masks") && scene["masks"].type() == JsonType::Array) {
+        const JsonValue& ms = scene["masks"];
+        for (size_t i = 0; i < ms.size(); ++i) {
+            const JsonValue& mv = ms[i];
+            if (mv.type() != JsonType::Object) continue;
+            SvgMask mask;
+            if (mv.has("luminance") && !mv["luminance"].isNull())
+                mask.luminance = mv["luminance"].asBool();
+            if (mv.has("region"))
+                appendSvgPathFromJson(mv["region"], mask.region);
+            if (mv.has("shapes") && mv["shapes"].type() == JsonType::Array) {
+                const JsonValue& shs = mv["shapes"];
+                for (size_t j = 0; j < shs.size(); ++j) {
+                    if (shs[j].type() != JsonType::Object) continue;
+                    mask.shapes.push_back(svgShapeFromJson(shs[j]));
+                }
+            }
+            node->masks.push_back(std::move(mask));
+        }
+    }
+    if (scene.has("patterns") && scene["patterns"].type() == JsonType::Array) {
+        const JsonValue& ps = scene["patterns"];
+        for (size_t i = 0; i < ps.size(); ++i) {
+            const JsonValue& pv = ps[i];
+            if (pv.type() != JsonType::Object) continue;
+            SvgPattern pattern;
+            if (pv.has("width") && !pv["width"].isNull())
+                pattern.width = pv["width"].asFloat();
+            if (pv.has("height") && !pv["height"].isNull())
+                pattern.height = pv["height"].asFloat();
+            if (pv.has("matrix") && pv["matrix"].type() == JsonType::Array &&
+                pv["matrix"].size() >= 6) {
+                for (int m = 0; m < 6; ++m)
+                    pattern.matrix[m] = pv["matrix"][(size_t)m].asFloat();
+            }
+            if (pv.has("shapes") && pv["shapes"].type() == JsonType::Array) {
+                const JsonValue& shs = pv["shapes"];
+                for (size_t j = 0; j < shs.size(); ++j) {
+                    if (shs[j].type() != JsonType::Object) continue;
+                    pattern.shapes.push_back(svgShapeFromJson(shs[j]));
+                }
+            }
+            node->patterns.push_back(std::move(pattern));
+        }
+    }
+    if (scene.has("images") && scene["images"].type() == JsonType::Array) {
+        const JsonValue& imgs = scene["images"];
+        for (size_t i = 0; i < imgs.size(); ++i) {
+            const JsonValue& iv = imgs[i];
+            if (iv.type() != JsonType::Object) continue;
+            SvgImage img;
+            if (iv.has("href") && !iv["href"].isNull())
+                img.href = iv["href"].asString();
+            if (iv.has("width") && !iv["width"].isNull())
+                img.width = iv["width"].asFloat();
+            if (iv.has("height") && !iv["height"].isNull())
+                img.height = iv["height"].asFloat();
+            if (iv.has("matrix") && iv["matrix"].type() == JsonType::Array &&
+                iv["matrix"].size() >= 6) {
+                for (int m = 0; m < 6; ++m)
+                    img.matrix[m] = iv["matrix"][(size_t)m].asFloat();
+            }
+            if (iv.has("preserve_aspect_ratio") &&
+                !iv["preserve_aspect_ratio"].isNull()) {
+                const JsonValue& par = iv["preserve_aspect_ratio"];
+                if (par.has("align") && !par["align"].isNull()) {
+                    const std::string& a = par["align"].asString();
+                    if (a == "None") img.preserveAlign = SvgAlignNone;
+                    else if (a == "XMinYMin") img.preserveAlign = SvgAlignXMinYMin;
+                    else if (a == "XMidYMin") img.preserveAlign = SvgAlignXMidYMin;
+                    else if (a == "XMaxYMin") img.preserveAlign = SvgAlignXMaxYMin;
+                    else if (a == "XMinYMid") img.preserveAlign = SvgAlignXMinYMid;
+                    else if (a == "XMidYMid") img.preserveAlign = SvgAlignXMidYMid;
+                    else if (a == "XMaxYMid") img.preserveAlign = SvgAlignXMaxYMid;
+                    else if (a == "XMinYMax") img.preserveAlign = SvgAlignXMinYMax;
+                    else if (a == "XMidYMax") img.preserveAlign = SvgAlignXMidYMax;
+                    else if (a == "XMaxYMax") img.preserveAlign = SvgAlignXMaxYMax;
+                }
+                if (par.has("slice") && !par["slice"].isNull())
+                    img.preserveSlice = par["slice"].asBool();
+            }
+            node->images.push_back(std::move(img));
+        }
+    }
     if (scene.has("shapes") && scene["shapes"].type() == JsonType::Array) {
         for (size_t i = 0; i < scene["shapes"].size(); ++i) {
             const JsonValue& sv = scene["shapes"][i];
             if (sv.type() != JsonType::Object) continue;
-            SvgShape shape;
-            if (sv.has("path") && sv["path"].type() == JsonType::Array) {
-                for (size_t j = 0; j < sv["path"].size(); ++j) {
-                    const JsonValue& cmd = sv["path"][j];
-                    if (cmd.type() == JsonType::String) {
-                        if (cmd.asString() == "z")
-                            shape.path.push_back(SvgCmd::close());
-                    } else if (cmd.type() == JsonType::Object) {
-                        if (cmd.has("m")) {
-                            const JsonValue& a = cmd["m"];
-                            if (a.type() == JsonType::Array && a.size() >= 2)
-                                shape.path.push_back(SvgCmd::move(a[0].asFloat(), a[1].asFloat()));
-                        } else if (cmd.has("l")) {
-                            const JsonValue& a = cmd["l"];
-                            if (a.type() == JsonType::Array && a.size() >= 2)
-                                shape.path.push_back(SvgCmd::line(a[0].asFloat(), a[1].asFloat()));
-                        } else if (cmd.has("c")) {
-                            const JsonValue& a = cmd["c"];
-                            if (a.type() == JsonType::Array && a.size() >= 6) {
-                                shape.path.push_back(SvgCmd::cubic(
-                                    a[0].asFloat(), a[1].asFloat(), a[2].asFloat(),
-                                    a[3].asFloat(), a[4].asFloat(), a[5].asFloat()));
-                            }
-                        }
-                    }
-                }
-            }
-            shape.fill = svgPaintFromJson(sv["fill"]);
-            if (!sv["fill_opacity"].isNull())
-                shape.fillOpacity = sv["fill_opacity"].asFloat();
-            if (sv.has("fill_rule") && !sv["fill_rule"].isNull())
-                shape.evenOdd = sv["fill_rule"].asString() == "evenodd";
-            shape.stroke = svgPaintFromJson(sv["stroke"]);
-            if (!sv["stroke_opacity"].isNull())
-                shape.strokeOpacity = sv["stroke_opacity"].asFloat();
-            if (!sv["stroke_width"].isNull())
-                shape.strokeWidth = sv["stroke_width"].asFloat();
-            if (!sv["opacity"].isNull())
-                shape.opacity = sv["opacity"].asFloat();
-            node->shapes.push_back(std::move(shape));
+            node->shapes.push_back(svgShapeFromJson(sv));
         }
     }
 }

@@ -513,6 +513,122 @@ pub fn rect_path(x: f32, y: f32, w: f32, h: f32) -> Vec<PathCmd> {
     ]
 }
 
+/// Build a rounded-rectangle path with cubic corners. Radii are clamped to
+/// half the width/height per SVG.
+pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, rx: f32, ry: f32) -> Vec<PathCmd> {
+    let rx = rx.max(0.0).min(w * 0.5);
+    let ry = ry.max(0.0).min(h * 0.5);
+    if rx <= 0.0 || ry <= 0.0 {
+        return rect_path(x, y, w, h);
+    }
+    const K: f32 = 0.552_284_8;
+    let kx = rx * K;
+    let ky = ry * K;
+    vec![
+        PathCmd::M(x + rx, y),
+        PathCmd::L(x + w - rx, y),
+        PathCmd::C(x + w - rx + kx, y, x + w, y + ry - ky, x + w, y + ry),
+        PathCmd::L(x + w, y + h - ry),
+        PathCmd::C(x + w, y + h - ry + ky, x + w - rx + kx, y + h, x + w - rx, y + h),
+        PathCmd::L(x + rx, y + h),
+        PathCmd::C(x + rx - kx, y + h, x, y + h - ry + ky, x, y + h - ry),
+        PathCmd::L(x, y + ry),
+        PathCmd::C(x, y + ry - ky, x + rx - kx, y, x + rx, y),
+        PathCmd::Z,
+    ]
+}
+
+/// Tight axis-aligned bounding box of a path in its own coordinate space.
+/// Cubic extrema are solved analytically so objectBoundingBox gradients and
+/// clips match browser boxes rather than control-point hulls.
+pub fn path_bbox(cmds: &[PathCmd]) -> Option<[f32; 4]> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut cur = (0.0_f32, 0.0_f32);
+    let mut start = cur;
+    let mut any = false;
+    let mut add = |x: f32, y: f32| {
+        if x < min_x {
+            min_x = x;
+        }
+        if x > max_x {
+            max_x = x;
+        }
+        if y < min_y {
+            min_y = y;
+        }
+        if y > max_y {
+            max_y = y;
+        }
+    };
+    for cmd in cmds {
+        match *cmd {
+            PathCmd::M(x, y) => {
+                cur = (x, y);
+                start = cur;
+                add(x, y);
+                any = true;
+            }
+            PathCmd::L(x, y) => {
+                add(x, y);
+                cur = (x, y);
+                any = true;
+            }
+            PathCmd::C(x1, y1, x2, y2, x, y) => {
+                let (p0x, p0y) = cur;
+                add(p0x, p0y);
+                add(x, y);
+                let eval = |t: f32, a: f32, b: f32, c: f32, d: f32| {
+                    let u = 1.0 - t;
+                    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+                };
+                cubic_extrema(p0x, x1, x2, x, &mut |t| {
+                    add(eval(t, p0x, x1, x2, x), p0y);
+                });
+                cubic_extrema(p0y, y1, y2, y, &mut |t| {
+                    add(p0x, eval(t, p0y, y1, y2, y));
+                });
+                cur = (x, y);
+                any = true;
+            }
+            PathCmd::Z => {
+                cur = start;
+            }
+        }
+    }
+    if any {
+        Some([min_x, min_y, max_x - min_x, max_y - min_y])
+    } else {
+        None
+    }
+}
+
+fn cubic_extrema(a: f32, b: f32, c: f32, d: f32, f: &mut dyn FnMut(f32)) {
+    let da = -3.0 * a + 9.0 * b - 9.0 * c + 3.0 * d;
+    let db = 6.0 * a - 12.0 * b + 6.0 * c;
+    let dc = -3.0 * a + 3.0 * b;
+    if da.abs() < 1e-9 {
+        if db.abs() > 1e-9 {
+            let t = -dc / db;
+            if t > 0.0 && t < 1.0 {
+                f(t);
+            }
+        }
+    } else {
+        let disc = db * db - 4.0 * da * dc;
+        if disc >= 0.0 {
+            let sq = disc.sqrt();
+            for t in [(-db + sq) / (2.0 * da), (-db - sq) / (2.0 * da)] {
+                if t > 0.0 && t < 1.0 {
+                    f(t);
+                }
+            }
+        }
+    }
+}
+
 /// Parse an SVG `transform` list into a 2D affine matrix.
 pub fn parse_transform(s: &str) -> Result<crate::scene::Matrix, String> {
     use crate::scene::Matrix;

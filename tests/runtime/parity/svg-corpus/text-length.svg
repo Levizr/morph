@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180" viewBox="0 0 300 180">
+  <rect width="300" height="180" fill="#ffffff" />
+  <text x="10" y="36" font-family="DejaVu Sans" font-size="18" textLength="200" lengthAdjust="spacing" fill="#1f3b73">Stretch spacing</text>
+  <text x="10" y="78" font-family="DejaVu Sans" font-size="18" textLength="200" lengthAdjust="spacingAndGlyphs" fill="#733b1f">Stretch glyphs</text>
+  <text x="150" y="120" font-family="DejaVu Sans" font-size="18" text-anchor="middle" textLength="260" fill="#1f733b">Middle length</text>
+  <text x="10" y="160" font-family="DejaVu Sans" font-size="20" textLength="120" fill="#552277">Compressed text</text>
+</svg>

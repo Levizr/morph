@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150">
+  <defs>
+    <linearGradient id="lineGrad" gradientUnits="userSpaceOnUse" x1="20" y1="0" x2="280" y2="0">
+      <stop offset="0" stop-color="#ff2255"/>
+      <stop offset="0.5" stop-color="#ffdd00"/>
+      <stop offset="1" stop-color="#2288ff"/>
+    </linearGradient>
+  </defs>
+  <path d="M20 22 H130" fill="none" stroke="#223344" stroke-width="12" stroke-linecap="butt"/>
+  <path d="M20 52 H130" fill="none" stroke="#223344" stroke-width="12" stroke-linecap="round"/>
+  <path d="M20 82 H130" fill="none" stroke="#223344" stroke-width="12" stroke-linecap="square"/>
+  <polyline points="160,18 195,55 230,20" fill="none" stroke="#aa1144" stroke-width="10" stroke-linejoin="miter" stroke-miterlimit="10"/>
+  <polyline points="160,70 195,107 230,72" fill="none" stroke="#1166aa" stroke-width="10" stroke-linejoin="bevel"/>
+  <polyline points="160,116 195,138 230,118" fill="none" stroke="#118855" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M15 118 H285" fill="none" stroke="url(#lineGrad)" stroke-width="10" stroke-dasharray="24 10 6 10" stroke-dashoffset="7" stroke-linecap="round" stroke-opacity="0.75"/>
+  <rect x="250" y="20" width="40" height="40" fill="#ff6600" fill-opacity="0.6" stroke="#003366" stroke-width="6" stroke-opacity="0.5"/>
+  <circle cx="270" cy="112" r="20" fill="#22aa66" fill-opacity="0.5"/>
+</svg>

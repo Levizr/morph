@@ -1,8 +1,47 @@
-//! SVG paint / color parsing for the Phase 0 subset.
+//! SVG paint / color parsing.
 
 use crate::scene::SvgPaint;
 
-/// Parse an SVG paint value (`none`, `currentColor`, hex, rgb(), named).
+/// Parsed `fill`/`stroke` attribute value: either a direct paint or a
+/// same-document `url(#id)` paint-server reference with optional fallback.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaintValue {
+    Paint(SvgPaint),
+    Url { id: String, fallback: SvgPaint },
+}
+
+/// Parse an SVG paint value (`none`, `currentColor`, hex, rgb(), named), or
+/// a `url(#id)` paint-server reference.
+pub fn parse_paint_value(raw: &str) -> Result<PaintValue, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("empty paint value".into());
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("url(") {
+        let close = s.find(')').ok_or_else(|| format!("unterminated `url(` in paint `{s}`"))?;
+        let target = s[4..close].trim();
+        let target = target
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .or_else(|| target.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')))
+            .unwrap_or(target);
+        let Some(id) = target.strip_prefix('#') else {
+            return Err(format!(
+                "only same-document `url(#id)` paint references are supported (got `{target}`)"
+            ));
+        };
+        if id.is_empty() {
+            return Err("empty paint reference `url(#)`".into());
+        }
+        let rest = s[close + 1..].trim();
+        let fallback = if rest.is_empty() { SvgPaint::None } else { parse_paint(rest)? };
+        return Ok(PaintValue::Url { id: id.to_string(), fallback });
+    }
+    parse_paint(s).map(PaintValue::Paint)
+}
+
+/// Parse a direct paint value (`none`, `currentColor`, hex, rgb(), named).
 pub fn parse_paint(raw: &str) -> Result<SvgPaint, String> {
     let s = raw.trim();
     if s.is_empty() {
@@ -19,14 +58,23 @@ pub fn parse_paint(raw: &str) -> Result<SvgPaint, String> {
         return parse_hex(hex).map(SvgPaint::color);
     }
     if lower.starts_with("url(") {
-        return Err(format!(
-            "paint servers (`{s}`: gradients/patterns) are not supported in the Phase 0 SVG subset"
-        ));
+        return Err(format!("unexpected paint server reference `{s}`"));
     }
     if lower.starts_with("rgb(") || lower.starts_with("rgba(") {
         return parse_rgb_func(&lower).map(SvgPaint::color);
     }
     named_color(&lower).map(SvgPaint::color)
+}
+
+/// Parse a `<stop>` `stop-color` value: color or `currentColor` (no `none`).
+pub fn parse_stop_color(raw: &str) -> Result<SvgPaint, String> {
+    let p = parse_paint(raw)?;
+    match p {
+        SvgPaint::None | SvgPaint::Gradient { .. } | SvgPaint::Pattern { .. } => {
+            Err(format!("invalid stop color `{raw}`"))
+        }
+        other => Ok(other),
+    }
 }
 
 fn parse_hex(hex: &str) -> Result<[f32; 4], String> {

@@ -7006,8 +7006,13 @@ fn build_inline_svg_scene(
             child_elements.push(el);
         }
     }
-    let root =
-        morph_svg::SvgElement { tag: tag.to_string(), attrs, children: child_elements, line };
+    let root = morph_svg::SvgElement {
+        tag: tag.to_string(),
+        attrs,
+        children: child_elements,
+        line,
+        text: String::new(),
+    };
     let parsed = morph_svg::build_scene(&root);
     for d in &parsed.diagnostics {
         diagnostics.push(format!("line {}: <{}>: {}", d.line, d.element, d.message));
@@ -7016,6 +7021,227 @@ fn build_inline_svg_scene(
         anyhow::bail!("svg {}: {}", module.display(), diagnostics.join("; "));
     }
     Ok(parsed.scene)
+}
+
+/// Capability usage found in inline `<svg>` subtrees of one source module.
+/// Keys are capability names (`path`, `gradient`, ...); values are the
+/// sorted element/construct labels that triggered them (`linearGradient`,
+/// `clipPath`, ...). `morph check` uses this for size attribution.
+#[derive(Debug, Clone, Default)]
+pub struct InlineSvgUsage {
+    pub capabilities: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+
+impl InlineSvgUsage {
+    pub fn is_empty(&self) -> bool {
+        self.capabilities.is_empty()
+    }
+
+    pub fn add(&mut self, capability: &str, label: &str) {
+        self.capabilities.entry(capability.to_string()).or_default().insert(label.to_string());
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        for (cap, labels) in &other.capabilities {
+            let entry = self.capabilities.entry(cap.clone()).or_default();
+            entry.extend(labels.iter().cloned());
+        }
+    }
+}
+
+/// Scan a parsed source module for inline `<svg>` scenes and report which
+/// SVG capabilities they need. Invalid SVG subtrees produce no attribution
+/// here (their hard diagnostics come from the builder/linter).
+pub fn scan_inline_svg_usage(source: &morph_parser::MxSource) -> InlineSvgUsage {
+    let mut out = InlineSvgUsage::default();
+    for comp in &source.components {
+        scan_jsx_svg_usage(&comp.jsx, &mut out);
+    }
+    out
+}
+
+fn scan_jsx_svg_usage(node: &morph_parser::JsxNode, out: &mut InlineSvgUsage) {
+    match node {
+        morph_parser::JsxNode::Element { tag, props, children, line, .. } => {
+            if tag == "svg" {
+                let mut diagnostics = Vec::new();
+                let mut attrs = Vec::new();
+                for (k, v) in props {
+                    if matches!(k.as_str(), "className" | "class" | "style" | "ref" | "key") {
+                        continue;
+                    }
+                    if matches!(k.as_str(), "width" | "height")
+                        && matches!(v, morph_parser::JsxPropValue::String(_))
+                    {
+                        continue;
+                    }
+                    if k.starts_with("on")
+                        && matches!(
+                            v,
+                            morph_parser::JsxPropValue::Fn(_) | morph_parser::JsxPropValue::Ref(_)
+                        )
+                    {
+                        continue;
+                    }
+                    match v {
+                        morph_parser::JsxPropValue::String(s) => {
+                            attrs.push((k.clone(), s.clone()));
+                        }
+                        morph_parser::JsxPropValue::Bool => {
+                            attrs.push((k.clone(), "true".to_string()));
+                        }
+                        _ => {}
+                    }
+                }
+                attrs.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut child_elements = Vec::new();
+                for child in children {
+                    if let Some(el) = jsx_svg_element(child, tag, *line, &mut diagnostics) {
+                        child_elements.push(el);
+                    }
+                }
+                let root = morph_svg::SvgElement {
+                    tag: tag.clone(),
+                    attrs,
+                    children: child_elements,
+                    line: *line,
+                    text: String::new(),
+                };
+                let parsed = morph_svg::build_scene(&root);
+                if parsed.diagnostics.is_empty() {
+                    let mut labels = collect_svg_element_labels(&root);
+                    // Derive gradient element names from resolved gradients so
+                    // an unused `<linearGradient>` in `<defs>` is not blamed.
+                    if let Some(set) = labels.get_mut("gradient") {
+                        set.clear();
+                        for g in &parsed.scene.gradients {
+                            set.insert(match g.kind {
+                                morph_svg::SvgGradientKind::Linear { .. } => {
+                                    "linearGradient".to_string()
+                                }
+                                morph_svg::SvgGradientKind::Radial { .. } => {
+                                    "radialGradient".to_string()
+                                }
+                            });
+                        }
+                    }
+                    for feature in &parsed.scene.features {
+                        let mut used = false;
+                        if let Some(set) = labels.get(feature.as_str()) {
+                            for label in set {
+                                out.add(feature, label);
+                                used = true;
+                            }
+                        }
+                        if !used {
+                            out.add(feature, &capability_default_label(feature));
+                        }
+                    }
+                }
+                return;
+            }
+            for child in children {
+                scan_jsx_svg_usage(child, out);
+            }
+        }
+        morph_parser::JsxNode::Fragment { children, .. } => {
+            for child in children {
+                scan_jsx_svg_usage(child, out);
+            }
+        }
+        morph_parser::JsxNode::Conditional { then_branch, else_branch, .. } => {
+            for child in then_branch.iter().chain(else_branch.iter()) {
+                scan_jsx_svg_usage(child, out);
+            }
+        }
+        morph_parser::JsxNode::List { item_template, .. } => {
+            scan_jsx_svg_usage(item_template, out);
+        }
+        _ => {}
+    }
+}
+
+fn capability_default_label(feature: &str) -> String {
+    match feature {
+        "arc" => "path".to_string(),
+        "stroke" => "stroke".to_string(),
+        "use" => "use".to_string(),
+        "gradient" => "gradient".to_string(),
+        "clip" => "clip".to_string(),
+        "mask" => "mask".to_string(),
+        "pattern" => "pattern".to_string(),
+        "text" => "text".to_string(),
+        "image" => "image".to_string(),
+        "nested" => "svg".to_string(),
+        _ => "path".to_string(),
+    }
+}
+
+fn collect_svg_element_labels(
+    root: &morph_svg::SvgElement,
+) -> std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>> {
+    fn walk(
+        el: &morph_svg::SvgElement,
+        depth: usize,
+        out: &mut std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
+    ) {
+        let tag = el.tag.as_str();
+        if depth > 0 && tag == "svg" {
+            out.entry("nested").or_default().insert("svg".to_string());
+        }
+        match tag {
+            "linearGradient" => {
+                out.entry("gradient").or_default().insert("linearGradient".to_string());
+            }
+            "radialGradient" => {
+                out.entry("gradient").or_default().insert("radialGradient".to_string());
+            }
+            "clipPath" => {
+                out.entry("clip").or_default().insert("clipPath".to_string());
+            }
+            "mask" => {
+                out.entry("mask").or_default().insert("mask".to_string());
+            }
+            "pattern" => {
+                out.entry("pattern").or_default().insert("pattern".to_string());
+            }
+            "text" => {
+                out.entry("text").or_default().insert("text".to_string());
+            }
+            "image" => {
+                out.entry("image").or_default().insert("image".to_string());
+            }
+            "use" => {
+                out.entry("use").or_default().insert("use".to_string());
+            }
+            "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
+                out.entry("path").or_default().insert(tag.to_string());
+                if el.attr("d").is_some_and(|d| d.bytes().any(|b| matches!(b, b'a' | b'A'))) {
+                    out.entry("arc").or_default().insert("path".to_string());
+                }
+            }
+            _ => {}
+        }
+        for (k, v) in &el.attrs {
+            let has_stroke = k == "stroke" && v.trim() != "none" && !v.trim().is_empty();
+            let styled_stroke = k == "style"
+                && v.split(';').any(|decl| {
+                    let mut parts = decl.splitn(2, ':');
+                    let name = parts.next().unwrap_or("").trim();
+                    let value = parts.next().unwrap_or("").trim();
+                    name == "stroke" && !value.is_empty() && value != "none"
+                });
+            if has_stroke || styled_stroke {
+                out.entry("stroke").or_default().insert("stroke".to_string());
+            }
+        }
+        for child in &el.children {
+            walk(child, depth + 1, out);
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, 0, &mut out);
+    out
 }
 
 /// Whether the SVG scene builder knows this element. Used only to decide
@@ -7039,6 +7265,8 @@ fn svg_known_tag(tag: &str) -> bool {
             | "polygon"
             | "title"
             | "desc"
+            | "text"
+            | "image"
     )
 }
 
@@ -7055,12 +7283,12 @@ fn jsx_svg_element(
 ) -> Option<morph_svg::SvgElement> {
     match node {
         morph_parser::JsxNode::Text(text) => {
-            if matches!(parent_tag, "title" | "desc") || text.trim().is_empty() {
+            if matches!(parent_tag, "title" | "desc" | "text") || text.trim().is_empty() {
                 return None;
             }
             if svg_known_tag(parent_tag) {
                 diagnostics.push(format!(
-                    "line {parent_line}: <{parent_tag}>: text content inside SVG is not supported in the Phase 0 subset (only `<title>`/`<desc>`)"
+                    "line {parent_line}: <{parent_tag}>: stray text content inside SVG (only `<text>`, `<title>`, and `<desc>` may contain text)"
                 ));
             }
             None
@@ -7086,7 +7314,14 @@ fn jsx_svg_element(
             }
             attrs.sort_by(|a, b| a.0.cmp(&b.0));
             let mut child_elements = Vec::new();
+            let mut text = String::new();
             for child in children {
+                if let morph_parser::JsxNode::Text(t) = child {
+                    if matches!(tag.as_str(), "text" | "title" | "desc") {
+                        text.push_str(t);
+                        continue;
+                    }
+                }
                 if let Some(el) = jsx_svg_element(child, tag, *line, diagnostics) {
                     child_elements.push(el);
                 }
@@ -7096,6 +7331,7 @@ fn jsx_svg_element(
                 attrs,
                 children: child_elements,
                 line: *line,
+                text,
             })
         }
         morph_parser::JsxNode::Fragment { line, .. }
@@ -12265,16 +12501,101 @@ export default function App() {
         write_file(
             &root,
             "App.mx",
-            "export default function App() {\n  return (\n    <body>\n      <svg viewBox=\"0 0 10 10\">\n        <path d=\"M0 0 L1 1\" stroke-linecap=\"round\" />\n      </svg>\n    </body>\n  )\n}\n",
+            "export default function App() {\n  return (\n    <body>\n      <svg viewBox=\"0 0 10 10\">\n        <path d=\"M0 0 L1 1\" filter=\"url(#f)\" />\n      </svg>\n    </body>\n  )\n}\n",
         );
         let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
         let err = IRBuilder::new()
             .build_with_graph(&graph, &[], &HashMap::new())
-            .expect_err("stroke-linecap must fail the build");
+            .expect_err("filter must fail the build");
         let msg = err.to_string();
-        assert!(msg.contains("stroke-linecap"), "{msg}");
+        assert!(msg.contains("filter"), "{msg}");
         assert!(msg.contains("path"), "{msg}");
         assert!(msg.contains("line 5"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_text_and_image_lower_scene_and_features() {
+        let root = scratch("inline_svg_text_image");
+        write_file(
+            &root,
+            "App.mx",
+            r##"
+export default function App() {
+  return (
+    <body>
+      <svg viewBox="0 0 60 40">
+        <text x="4" y="20" font-family="DejaVu Sans" font-size="14" font-weight="bold" fill="#112233">Hello SVG</text>
+        <image x="30" y="4" width="24" height="24" href="data:image/png;base64,AAAA" preserveAspectRatio="xMinYMax slice" />
+      </svg>
+    </body>
+  )
+}
+"##,
+        );
+        let win = &build_root(&root)[0];
+        let svg = win
+            .nodes
+            .iter()
+            .flat_map(|n| std::iter::once(n).chain(n.children.iter()))
+            .find(|n| n.node_type == "svg")
+            .expect("svg node");
+        let scene = svg.svg_scene.as_ref().expect("scene");
+        assert!(scene.has_feature("text"), "{:?}", scene.features);
+        assert!(scene.has_feature("image"), "{:?}", scene.features);
+        let text_shape = scene.shapes.iter().find(|s| s.text.is_some()).expect("text shape");
+        let text = text_shape.text.as_ref().unwrap();
+        assert_eq!(text.content, "Hello SVG");
+        assert_eq!(text.font_family, "DejaVu Sans");
+        assert_eq!(text.font_size, 14.0);
+        assert!(text.font_weight_bold);
+        assert_eq!(text.matrix, [1.0, 0.0, 0.0, 1.0, 4.0, 20.0]);
+        assert_eq!(scene.images.len(), 1);
+        let img = &scene.images[0];
+        assert_eq!(img.href, "data:image/png;base64,AAAA");
+        assert_eq!((img.width, img.height), (24.0, 24.0));
+        assert_eq!(img.matrix, [24.0, 0.0, 0.0, 24.0, 30.0, 4.0]);
+        assert_eq!(img.preserve_aspect_ratio.align, morph_svg::PreserveAlign::XMinYMax);
+        assert!(img.preserve_aspect_ratio.slice);
+        let image_shape = scene.shapes.iter().find(|s| s.fill == morph_svg::SvgPaint::image(0));
+        assert!(image_shape.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_tspan_is_rejected_with_element_and_line() {
+        let root = scratch("inline_svg_tspan");
+        write_file(
+            &root,
+            "App.mx",
+            "export default function App() {\n  return (\n    <body>\n      <svg viewBox=\"0 0 10 10\">\n        <text x=\"0\" y=\"5\"><tspan>Hi</tspan></text>\n      </svg>\n    </body>\n  )\n}\n",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &[], &HashMap::new())
+            .expect_err("tspan must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("tspan"), "{msg}");
+        assert!(msg.contains("line 5"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_external_image_is_hard_diagnostic_with_line() {
+        let root = scratch("inline_svg_ext_image");
+        write_file(
+            &root,
+            "App.mx",
+            "export default function App() {\n  return (\n    <body>\n      <svg viewBox=\"0 0 10 10\">\n        <image href=\"https://example.com/a.png\" width=\"4\" height=\"4\" />\n      </svg>\n    </body>\n  )\n}\n",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &[], &HashMap::new())
+            .expect_err("external image must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("image"), "{msg}");
+        assert!(msg.contains("line 5"), "{msg}");
+        assert!(msg.contains("network image references"), "{msg}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

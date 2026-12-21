@@ -1,8 +1,57 @@
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use morph_parser::LintError;
+
+/// Capability order for `morph check` SVG attribution output — matches
+/// scene feature discovery order and runtime define order.
+const SVG_FEATURE_ORDER: &[&str] = &[
+    "path", "arc", "stroke", "use", "gradient", "clip", "mask", "pattern", "text", "image",
+    "nested",
+];
+
+/// Aggregate inline-`<svg>` capability usage across checked files. Returns one
+/// line per capability, e.g.
+/// `svg-gradient: linearGradient used by 3 files → +gradient math`.
+fn svg_feature_attribution(files: &[(String, String)]) -> Vec<String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut labels: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (filename, content) in files {
+        let Ok(src) = morph_parser::parse_mx_str(content, filename) else { continue };
+        let usage = morph_ir::scan_inline_svg_usage(&src);
+        for (cap, used_labels) in usage.capabilities {
+            if used_labels.is_empty() {
+                continue;
+            }
+            *counts.entry(cap.clone()).or_default() += 1;
+            labels.entry(cap).or_default().extend(used_labels);
+        }
+    }
+    let mut ordered: Vec<String> = SVG_FEATURE_ORDER
+        .iter()
+        .filter(|cap| counts.contains_key(**cap))
+        .map(|cap| (*cap).to_string())
+        .collect();
+    for cap in counts.keys() {
+        if !ordered.contains(cap) {
+            ordered.push(cap.clone());
+        }
+    }
+    ordered
+        .into_iter()
+        .map(|cap| {
+            let n = counts.get(&cap).copied().unwrap_or(0);
+            let files_word = if n == 1 { "file" } else { "files" };
+            let used_labels = labels
+                .get(&cap)
+                .map(|set| set.iter().cloned().collect::<Vec<_>>().join("/"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cap.clone());
+            format!("svg-{cap}: {used_labels} used by {n} {files_word} → +{cap} math")
+        })
+        .collect()
+}
 
 /// True for files Morph will lint (strict TS/TSX + .mx). JS-family files are
 /// intentionally excluded so they don't silently pass.
@@ -492,6 +541,25 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
         }
     }
 
+    // ── SVG feature usage / size attribution ──
+    // Aggregate inline-`<svg>` capabilities across checked sources so size
+    // growth from an icon (path math) to a chart (gradient/clip/text math)
+    // is visible at check time, matching build's per-capability defines.
+    let svg_inputs: Vec<(String, String)> = mx_files
+        .iter()
+        .filter(|f| !f.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "css"))
+        .filter_map(|f| {
+            contents.get(&f.display().to_string()).map(|c| (f.display().to_string(), c.clone()))
+        })
+        .collect();
+    let svg_lines = svg_feature_attribution(&svg_inputs);
+    if !svg_lines.is_empty() {
+        crate::logger::log_info("SVG feature usage:");
+        for line in &svg_lines {
+            crate::logger::log_bullet(line);
+        }
+    }
+
     println!();
     crate::logger::log_success(&format!("All {} file(s) passed.", mx_files.len()));
     println!();
@@ -581,5 +649,113 @@ mod tests {
         assert_eq!(project_entry(&root, Some("src/Other.tsx")), Some(overridden.clone()));
         assert_eq!(resolve_check_entry(&root, None, Some("src/Other.tsx")), Some(overridden));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn svg_feature_attribution_counts_files_and_names_used_elements() {
+        let src_a = r#"
+export default function A() {
+  return (
+    <body>
+      <svg viewBox="0 0 10 10">
+        <defs>
+          <linearGradient id="g"><stop offset="0" stop-color="red" /><stop offset="1" stop-color="blue" /></linearGradient>
+        </defs>
+        <rect width="10" height="10" fill="url(#g)" />
+      </svg>
+    </body>
+  )
+}
+"#;
+        let src_b = r#"
+export default function B() {
+  return (
+    <body>
+      <svg viewBox="0 0 10 10">
+        <defs>
+          <linearGradient id="g"><stop offset="0" stop-color="red" /><stop offset="1" stop-color="blue" /></linearGradient>
+        </defs>
+        <rect width="10" height="10" fill="url(#g)" stroke="black" />
+      </svg>
+    </body>
+  )
+}
+"#;
+        let src_c = r#"
+export default function C() {
+  return (
+    <body>
+      <svg viewBox="0 0 10 10">
+        <path d="M0 0 L10 10" stroke="black" />
+      </svg>
+    </body>
+  )
+}
+"#;
+        let files = vec![
+            ("A.mx".to_string(), src_a.to_string()),
+            ("B.mx".to_string(), src_b.to_string()),
+            ("C.mx".to_string(), src_c.to_string()),
+        ];
+        let lines = svg_feature_attribution(&files);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "svg-gradient: linearGradient used by 2 files → +gradient math"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "svg-stroke: stroke used by 2 files → +stroke math"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "svg-path: path used by 1 file → +path math"
+                || l == "svg-path: path/rect used by 2 files → +path math"
+                || l.starts_with("svg-path: ")),
+            "{lines:?}"
+        );
+        // Fixed capability ordering: path before stroke before gradient.
+        let pos = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix)).unwrap();
+        assert!(pos("svg-path:") < pos("svg-stroke:"));
+        assert!(pos("svg-stroke:") < pos("svg-gradient:"));
+    }
+
+    #[test]
+    fn svg_feature_attribution_is_silent_without_svg() {
+        let files = vec![(
+            "App.mx".to_string(),
+            "export default function App() { return <div>hi</div> }\n".to_string(),
+        )];
+        assert!(svg_feature_attribution(&files).is_empty());
+    }
+
+    #[test]
+    fn svg_feature_attribution_lists_text_image_and_nested_usage() {
+        let src = r#"
+export default function App() {
+  return (
+    <body>
+      <svg viewBox="0 0 10 10">
+        <text x="1" y="5" font-size="4">Hi</text>
+        <image href="data:image/png;base64,AAAA" width="4" height="4" />
+        <svg x="1" y="1" width="4" height="4"><rect width="2" height="2" /></svg>
+      </svg>
+    </body>
+  )
+}
+"#;
+        let lines = svg_feature_attribution(&[("App.mx".to_string(), src.to_string())]);
+        assert!(
+            lines.iter().any(|l| l == "svg-text: text used by 1 file → +text math"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "svg-image: image used by 1 file → +image math"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "svg-nested: svg used by 1 file → +nested math"),
+            "{lines:?}"
+        );
     }
 }

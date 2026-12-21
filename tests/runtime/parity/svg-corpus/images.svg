@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="240" viewBox="0 0 300 240">
+  <defs>
+    <clipPath id="rounded">
+      <rect x="10" y="140" width="180" height="90" rx="14" />
+    </clipPath>
+  </defs>
+  <rect width="300" height="240" fill="#f2f4f8" />
+  <image x="10" y="10" width="90" height="120" preserveAspectRatio="none" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAfUlEQVR4nLWTMQqAMAxFnwVv4JzZk3Ry8Die09npH0MHHUQEraWtmjHkfRIeqWbvV0lcy8yQRDc0wf5RLgan9N0b+BaQC5vZGVACS9oDSmEA9waGDyxUbT+tsaFx6ACozVhKLTzBdYqFGLykWIjBUGDhulGWhdA5yb/wm4UNi6iE8i12raEAAAAASUVORK5CYII=" />
+  <image x="105" y="10" width="90" height="120" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAfUlEQVR4nLWTMQqAMAxFnwVv4JzZk3Ry8Die09npH0MHHUQEraWtmjHkfRIeqWbvV0lcy8yQRDc0wf5RLgan9N0b+BaQC5vZGVACS9oDSmEA9waGDyxUbT+tsaFx6ACozVhKLTzBdYqFGLykWIjBUGDhulGWhdA5yb/wm4UNi6iE8i12raEAAAAASUVORK5CYII=" />
+  <image x="200" y="10" width="90" height="120" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAfUlEQVR4nLWTMQqAMAxFnwVv4JzZk3Ry8Die09npH0MHHUQEraWtmjHkfRIeqWbvV0lcy8yQRDc0wf5RLgan9N0b+BaQC5vZGVACS9oDSmEA9waGDyxUbT+tsaFx6ACozVhKLTzBdYqFGLykWIjBUGDhulGWhdA5yb/wm4UNi6iE8i12raEAAAAASUVORK5CYII=" />
+  <image x="10" y="140" width="180" height="90" preserveAspectRatio="none" clip-path="url(#rounded)" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAfUlEQVR4nLWTMQqAMAxFnwVv4JzZk3Ry8Die09npH0MHHUQEraWtmjHkfRIeqWbvV0lcy8yQRDc0wf5RLgan9N0b+BaQC5vZGVACS9oDSmEA9waGDyxUbT+tsaFx6ACozVhKLTzBdYqFGLykWIjBUGDhulGWhdA5yb/wm4UNi6iE8i12raEAAAAASUVORK5CYII=" />
+  <image x="200" y="140" width="90" height="90" opacity="0.5" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAfUlEQVR4nLWTMQqAMAxFnwVv4JzZk3Ry8Die09npH0MHHUQEraWtmjHkfRIeqWbvV0lcy8yQRDc0wf5RLgan9N0b+BaQC5vZGVACS9oDSmEA9waGDyxUbT+tsaFx6ACozVhKLTzBdYqFGLykWIjBUGDhulGWhdA5yb/wm4UNi6iE8i12raEAAAAASUVORK5CYII=" />
+</svg>

@@ -472,6 +472,142 @@ fn svg_paint_expr(paint: &morph_svg::SvgPaint) -> String {
             fmt_precise(*a)
         ),
         morph_svg::SvgPaint::CurrentColor => "SvgPaint::currentColor()".to_string(),
+        morph_svg::SvgPaint::Gradient { index } => format!("SvgPaint::gradient({index})"),
+        morph_svg::SvgPaint::Pattern { index } => format!("SvgPaint::pattern({index})"),
+        morph_svg::SvgPaint::Image { index } => format!("SvgPaint::image({index})"),
+    }
+}
+
+fn cpp_string_literal(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\{:03o}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn svg_cmds_expr(path: &[morph_svg::PathCmd]) -> String {
+    let cmds: Vec<String> = path
+        .iter()
+        .map(|cmd| match cmd {
+            morph_svg::PathCmd::M(x, y) => {
+                format!("SvgCmd::move({}, {})", fmt_precise(*x), fmt_precise(*y))
+            }
+            morph_svg::PathCmd::L(x, y) => {
+                format!("SvgCmd::line({}, {})", fmt_precise(*x), fmt_precise(*y))
+            }
+            morph_svg::PathCmd::C(x1, y1, x2, y2, x, y) => format!(
+                "SvgCmd::cubic({}, {}, {}, {}, {}, {})",
+                fmt_precise(*x1),
+                fmt_precise(*y1),
+                fmt_precise(*x2),
+                fmt_precise(*y2),
+                fmt_precise(*x),
+                fmt_precise(*y)
+            ),
+            morph_svg::PathCmd::Z => "SvgCmd::close()".to_string(),
+        })
+        .collect();
+    format!("{{{}}}", cmds.join(", "))
+}
+
+fn emit_svg_shape_fields(
+    var: &str,
+    shape: &morph_svg::SvgShape,
+    indent: &str,
+    lines: &mut Vec<String>,
+) {
+    lines.push(format!("{indent}{var}.path = {};", svg_cmds_expr(&shape.path)));
+    lines.push(format!("{indent}{var}.fill = {};", svg_paint_expr(&shape.fill)));
+    lines.push(format!("{indent}{var}.fillOpacity = {};", fmt_precise(shape.fill_opacity)));
+    if shape.fill_rule == morph_svg::FillRule::EvenOdd {
+        lines.push(format!("{indent}{var}.evenOdd = true;"));
+    }
+    lines.push(format!("{indent}{var}.stroke = {};", svg_paint_expr(&shape.stroke)));
+    lines.push(format!("{indent}{var}.strokeOpacity = {};", fmt_precise(shape.stroke_opacity)));
+    lines.push(format!("{indent}{var}.strokeWidth = {};", fmt_precise(shape.stroke_width)));
+    lines.push(format!("{indent}{var}.opacity = {};", fmt_precise(shape.opacity)));
+    lines.push(format!(
+        "{indent}{var}.strokeLineCap = SvgLineCap::{};",
+        match shape.stroke_linecap {
+            morph_svg::LineCap::Butt => "Butt",
+            morph_svg::LineCap::Round => "Round",
+            morph_svg::LineCap::Square => "Square",
+        }
+    ));
+    lines.push(format!(
+        "{indent}{var}.strokeLineJoin = SvgLineJoin::{};",
+        match shape.stroke_linejoin {
+            morph_svg::LineJoin::Miter => "Miter",
+            morph_svg::LineJoin::Round => "Round",
+            morph_svg::LineJoin::Bevel => "Bevel",
+        }
+    ));
+    lines.push(format!(
+        "{indent}{var}.strokeMiterLimit = {};",
+        fmt_precise(shape.stroke_miterlimit)
+    ));
+    if !shape.stroke_dasharray.is_empty() {
+        let vals: Vec<String> = shape.stroke_dasharray.iter().map(|v| fmt_precise(*v)).collect();
+        lines.push(format!("{indent}{var}.strokeDashArray = {{{}}};", vals.join(", ")));
+    }
+    if shape.stroke_dashoffset != 0.0 {
+        lines.push(format!(
+            "{indent}{var}.strokeDashOffset = {};",
+            fmt_precise(shape.stroke_dashoffset)
+        ));
+    }
+    if !shape.clips.is_empty() {
+        let vals: Vec<String> = shape.clips.iter().map(|v| v.to_string()).collect();
+        lines.push(format!("{indent}{var}.clips = {{{}}};", vals.join(", ")));
+    }
+    if !shape.masks.is_empty() {
+        let vals: Vec<String> = shape.masks.iter().map(|v| v.to_string()).collect();
+        lines.push(format!("{indent}{var}.masks = {{{}}};", vals.join(", ")));
+    }
+    if let Some(t) = &shape.text {
+        lines.push(format!("{indent}{var}.hasText = true;"));
+        lines.push(format!("{indent}{var}.text.content = {};", cpp_string_literal(&t.content)));
+        for (i, v) in t.matrix.iter().enumerate() {
+            lines.push(format!("{indent}{var}.text.matrix[{i}] = {};", fmt_precise(*v)));
+        }
+        lines.push(format!("{indent}{var}.text.fontSize = {};", fmt_precise(t.font_size)));
+        if t.font_weight_bold {
+            lines.push(format!("{indent}{var}.text.bold = true;"));
+        }
+        if !t.font_family.is_empty() {
+            lines.push(format!(
+                "{indent}{var}.text.fontFamily = {};",
+                cpp_string_literal(&t.font_family)
+            ));
+        }
+        lines.push(format!(
+            "{indent}{var}.text.anchor = SvgText::{};",
+            match t.anchor {
+                morph_svg::TextAnchor::Start => "Start",
+                morph_svg::TextAnchor::Middle => "Middle",
+                morph_svg::TextAnchor::End => "End",
+            }
+        ));
+        if let Some(tl) = t.text_length {
+            lines.push(format!("{indent}{var}.text.hasTextLength = true;"));
+            lines.push(format!("{indent}{var}.text.textLength = {};", fmt_precise(tl)));
+        }
+        if t.length_adjust == morph_svg::LengthAdjust::SpacingAndGlyphs {
+            lines.push(format!("{indent}{var}.text.adjustGlyphs = true;"));
+        }
     }
 }
 
@@ -498,44 +634,123 @@ fn emit_svg_scene(
         scene.preserve_aspect_ratio.align.index(),
         if scene.preserve_aspect_ratio.slice { "true" } else { "false" }
     ));
+    for g in &scene.gradients {
+        lines.push(format!("{indent}{{"));
+        lines.push(format!("{indent}    SvgGradient g;"));
+        match &g.kind {
+            morph_svg::SvgGradientKind::Linear { x1, y1, x2, y2 } => {
+                lines.push(format!("{indent}    g.kind = SvgGradient::Linear;"));
+                lines.push(format!("{indent}    g.x1 = {};", fmt_precise(*x1)));
+                lines.push(format!("{indent}    g.y1 = {};", fmt_precise(*y1)));
+                lines.push(format!("{indent}    g.x2 = {};", fmt_precise(*x2)));
+                lines.push(format!("{indent}    g.y2 = {};", fmt_precise(*y2)));
+            }
+            morph_svg::SvgGradientKind::Radial { cx, cy, r, fx, fy, fr } => {
+                lines.push(format!("{indent}    g.kind = SvgGradient::Radial;"));
+                lines.push(format!("{indent}    g.cx = {};", fmt_precise(*cx)));
+                lines.push(format!("{indent}    g.cy = {};", fmt_precise(*cy)));
+                lines.push(format!("{indent}    g.r = {};", fmt_precise(*r)));
+                lines.push(format!("{indent}    g.fx = {};", fmt_precise(*fx)));
+                lines.push(format!("{indent}    g.fy = {};", fmt_precise(*fy)));
+                lines.push(format!("{indent}    g.fr = {};", fmt_precise(*fr)));
+            }
+        }
+        lines.push(format!(
+            "{indent}    g.spread = SvgGradient::{};",
+            match g.spread {
+                morph_svg::SvgSpread::Pad => "Pad",
+                morph_svg::SvgSpread::Reflect => "Reflect",
+                morph_svg::SvgSpread::Repeat => "Repeat",
+            }
+        ));
+        for (i, v) in g.matrix.iter().enumerate() {
+            lines.push(format!("{indent}    g.matrix[{i}] = {};", fmt_precise(*v)));
+        }
+        for stop in &g.stops {
+            lines.push(format!(
+                "{indent}    g.stops.push_back(SvgGradientStop{{{}, {}, {}}});",
+                fmt_precise(stop.offset),
+                svg_paint_expr(&stop.color),
+                fmt_precise(stop.opacity)
+            ));
+        }
+        lines.push(format!("{indent}    {node_id}->gradients.push_back(std::move(g));"));
+        lines.push(format!("{indent}}}"));
+    }
+    for clip in &scene.clips {
+        lines.push(format!("{indent}{{"));
+        lines.push(format!("{indent}    std::vector<SvgClipShape> clip;"));
+        for cs in clip {
+            lines.push(format!("{indent}    {{"));
+            lines.push(format!("{indent}        SvgClipShape cs;"));
+            lines.push(format!("{indent}        cs.path = {};", svg_cmds_expr(&cs.path)));
+            if cs.even_odd {
+                lines.push(format!("{indent}        cs.evenOdd = true;"));
+            }
+            lines.push(format!("{indent}        clip.push_back(std::move(cs));"));
+            lines.push(format!("{indent}    }}"));
+        }
+        lines.push(format!("{indent}    {node_id}->clips.push_back(std::move(clip));"));
+        lines.push(format!("{indent}}}"));
+    }
+    for mask in &scene.masks {
+        lines.push(format!("{indent}{{"));
+        lines.push(format!("{indent}    SvgMask mask;"));
+        if !mask.luminance {
+            lines.push(format!("{indent}    mask.luminance = false;"));
+        }
+        lines.push(format!("{indent}    mask.region = {};", svg_cmds_expr(&mask.region)));
+        for shape in &mask.shapes {
+            lines.push(format!("{indent}    {{"));
+            lines.push(format!("{indent}        SvgShape shape;"));
+            emit_svg_shape_fields("shape", shape, &format!("{indent}        "), lines);
+            lines.push(format!("{indent}        mask.shapes.push_back(std::move(shape));"));
+            lines.push(format!("{indent}    }}"));
+        }
+        lines.push(format!("{indent}    {node_id}->masks.push_back(std::move(mask));"));
+        lines.push(format!("{indent}}}"));
+    }
+    for pattern in &scene.patterns {
+        lines.push(format!("{indent}{{"));
+        lines.push(format!("{indent}    SvgPattern pattern;"));
+        lines.push(format!("{indent}    pattern.width = {};", fmt_precise(pattern.width)));
+        lines.push(format!("{indent}    pattern.height = {};", fmt_precise(pattern.height)));
+        for (i, v) in pattern.matrix.iter().enumerate() {
+            lines.push(format!("{indent}    pattern.matrix[{i}] = {};", fmt_precise(*v)));
+        }
+        for shape in &pattern.shapes {
+            lines.push(format!("{indent}    {{"));
+            lines.push(format!("{indent}        SvgShape shape;"));
+            emit_svg_shape_fields("shape", shape, &format!("{indent}        "), lines);
+            lines.push(format!("{indent}        pattern.shapes.push_back(std::move(shape));"));
+            lines.push(format!("{indent}    }}"));
+        }
+        lines.push(format!("{indent}    {node_id}->patterns.push_back(std::move(pattern));"));
+        lines.push(format!("{indent}}}"));
+    }
+    for image in &scene.images {
+        lines.push(format!("{indent}{{"));
+        lines.push(format!("{indent}    SvgImage image;"));
+        lines.push(format!("{indent}    image.href = {};", cpp_string_literal(&image.href)));
+        lines.push(format!("{indent}    image.width = {};", fmt_precise(image.width)));
+        lines.push(format!("{indent}    image.height = {};", fmt_precise(image.height)));
+        for (i, v) in image.matrix.iter().enumerate() {
+            lines.push(format!("{indent}    image.matrix[{i}] = {};", fmt_precise(*v)));
+        }
+        lines.push(format!(
+            "{indent}    image.preserveAlign = {};",
+            image.preserve_aspect_ratio.align.index()
+        ));
+        if image.preserve_aspect_ratio.slice {
+            lines.push(format!("{indent}    image.preserveSlice = true;"));
+        }
+        lines.push(format!("{indent}    {node_id}->images.push_back(std::move(image));"));
+        lines.push(format!("{indent}}}"));
+    }
     for shape in &scene.shapes {
-        let cmds: Vec<String> = shape
-            .path
-            .iter()
-            .map(|cmd| match cmd {
-                morph_svg::PathCmd::M(x, y) => {
-                    format!("SvgCmd::move({}, {})", fmt_precise(*x), fmt_precise(*y))
-                }
-                morph_svg::PathCmd::L(x, y) => {
-                    format!("SvgCmd::line({}, {})", fmt_precise(*x), fmt_precise(*y))
-                }
-                morph_svg::PathCmd::C(x1, y1, x2, y2, x, y) => format!(
-                    "SvgCmd::cubic({}, {}, {}, {}, {}, {})",
-                    fmt_precise(*x1),
-                    fmt_precise(*y1),
-                    fmt_precise(*x2),
-                    fmt_precise(*y2),
-                    fmt_precise(*x),
-                    fmt_precise(*y)
-                ),
-                morph_svg::PathCmd::Z => "SvgCmd::close()".to_string(),
-            })
-            .collect();
         lines.push(format!("{indent}{{"));
         lines.push(format!("{indent}    SvgShape shape;"));
-        lines.push(format!("{indent}    shape.path = {{{}}};", cmds.join(", ")));
-        lines.push(format!("{indent}    shape.fill = {};", svg_paint_expr(&shape.fill)));
-        lines.push(format!("{indent}    shape.fillOpacity = {};", fmt_precise(shape.fill_opacity)));
-        if shape.fill_rule == morph_svg::FillRule::EvenOdd {
-            lines.push(format!("{indent}    shape.evenOdd = true;"));
-        }
-        lines.push(format!("{indent}    shape.stroke = {};", svg_paint_expr(&shape.stroke)));
-        lines.push(format!(
-            "{indent}    shape.strokeOpacity = {};",
-            fmt_precise(shape.stroke_opacity)
-        ));
-        lines.push(format!("{indent}    shape.strokeWidth = {};", fmt_precise(shape.stroke_width)));
-        lines.push(format!("{indent}    shape.opacity = {};", fmt_precise(shape.opacity)));
+        emit_svg_shape_fields("shape", shape, &format!("{indent}    "), lines);
         lines.push(format!("{indent}    {node_id}->shapes.push_back(shape);"));
         lines.push(format!("{indent}}}"));
     }
@@ -4641,26 +4856,62 @@ mod tests {
             view_box: Some([0.0, 0.0, 24.0, 24.0]),
             preserve_aspect_ratio: PreserveAspectRatio::default(),
             shapes: vec![SvShapeHelper::make(PathCmd::M(1.0, 2.5), SvgPaint::CurrentColor)],
-            features: vec!["path".into()],
+            gradients: Vec::new(),
+            clips: vec![vec![morph_svg::SvgClipShape {
+                path: vec![
+                    PathCmd::M(0.0, 0.0),
+                    PathCmd::L(24.0, 0.0),
+                    PathCmd::L(24.0, 24.0),
+                    PathCmd::Z,
+                ],
+                even_odd: true,
+            }]],
+            masks: vec![morph_svg::SvgMask {
+                luminance: false,
+                region: vec![
+                    PathCmd::M(0.0, 0.0),
+                    PathCmd::L(24.0, 0.0),
+                    PathCmd::L(24.0, 24.0),
+                    PathCmd::Z,
+                ],
+                shapes: vec![SvShapeHelper::make(
+                    PathCmd::M(2.0, 2.0),
+                    SvgPaint::color([0.0, 0.0, 0.0, 1.0]),
+                )],
+            }],
+            patterns: vec![morph_svg::SvgPattern {
+                width: 8.0,
+                height: 6.0,
+                matrix: [1.0, 0.0, 0.0, 1.0, 3.0, 4.0],
+                shapes: vec![SvShapeHelper::make(PathCmd::M(0.0, 0.0), SvgPaint::pattern(7))],
+            }],
+            images: vec![morph_svg::SvgImage {
+                href: "data:image/png;base64,AAAA".into(),
+                width: 4.0,
+                height: 2.0,
+                matrix: [4.0, 0.0, 0.0, 2.0, 1.0, 2.0],
+                preserve_aspect_ratio: PreserveAspectRatio::default(),
+            }],
+            features: vec!["path".into(), "clip".into(), "mask".into(), "pattern".into()],
         };
         struct SvShapeHelper;
         impl SvShapeHelper {
             fn make(cmd: PathCmd, fill: SvgPaint) -> SvgShape {
-                SvgShape {
-                    path: vec![
+                let mut shape = SvgShape::new(
+                    vec![
                         cmd,
                         PathCmd::L(4.0, 2.5),
                         PathCmd::C(5.0, 6.0, 7.0, 8.0, 9.0, 9.0),
                         PathCmd::Z,
                     ],
                     fill,
-                    fill_opacity: 0.5,
-                    fill_rule: FillRule::EvenOdd,
-                    stroke: SvgPaint::color([1.0, 0.0, 0.0, 1.0]),
-                    stroke_opacity: 1.0,
-                    stroke_width: 2.0,
-                    opacity: 0.8,
-                }
+                );
+                shape.fill_opacity = 0.5;
+                shape.fill_rule = FillRule::EvenOdd;
+                shape.stroke = SvgPaint::color([1.0, 0.0, 0.0, 1.0]);
+                shape.stroke_width = 2.0;
+                shape.opacity = 0.8;
+                shape
             }
         }
         let mut lines = Vec::new();
@@ -4673,12 +4924,27 @@ mod tests {
         assert!(out.contains("SvgCmd::line(4.0f, 2.5f)"), "{out}");
         assert!(out.contains("SvgCmd::cubic(5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 9.0f)"), "{out}");
         assert!(out.contains("SvgCmd::close()"), "{out}");
+        assert!(out.contains("node_0001->clips.push_back(std::move(clip));"), "{out}");
+        assert!(out.contains("cs.evenOdd = true;"), "{out}");
         assert!(out.contains("shape.fill = SvgPaint::currentColor();"), "{out}");
         assert!(out.contains("shape.fillOpacity = 0.5f;"), "{out}");
         assert!(out.contains("shape.evenOdd = true;"), "{out}");
         assert!(out.contains("shape.stroke = SvgPaint::color(1.0f, 0.0f, 0.0f, 1.0f);"), "{out}");
         assert!(out.contains("shape.strokeWidth = 2.0f;"), "{out}");
         assert!(out.contains("shape.opacity = 0.8f;"), "{out}");
+        assert!(out.contains("node_0001->masks.push_back(std::move(mask));"), "{out}");
+        assert!(out.contains("mask.luminance = false;"), "{out}");
+        assert!(out.contains("mask.region = {SvgCmd::move(0.0f, 0.0f)"), "{out}");
+        assert!(out.contains("mask.shapes.push_back(std::move(shape));"), "{out}");
+        assert!(out.contains("pattern.width = 8.0f;"), "{out}");
+        assert!(out.contains("pattern.height = 6.0f;"), "{out}");
+        assert!(out.contains("pattern.matrix[4] = 3.0f;"), "{out}");
+        assert!(out.contains("pattern.shapes.push_back(std::move(shape));"), "{out}");
+        assert!(out.contains("shape.fill = SvgPaint::pattern(7);"), "{out}");
+        assert!(out.contains("node_0001->patterns.push_back(std::move(pattern));"), "{out}");
+        assert!(out.contains("node_0001->images.push_back(std::move(image));"), "{out}");
+        assert!(out.contains("image.href = \"data:image/png;base64,AAAA\";"), "{out}");
+        assert!(out.contains("image.width = 4.0f;"), "{out}");
         assert!(out.contains("node_0001->shapes.push_back(shape);"), "{out}");
     }
 

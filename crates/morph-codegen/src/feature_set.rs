@@ -514,6 +514,9 @@ impl FeatureSet {
                     if let Some(scene) = &node.svg_scene {
                         for capability in &scene.features {
                             self.features.insert(format!("svg_{capability}"));
+                            if capability == "text" {
+                                self.features.insert("harfbuzz".into());
+                            }
                         }
                     }
                 }
@@ -863,6 +866,27 @@ impl FeatureSet {
             }
             if self.features.contains("svg_use") {
                 d.push("MORPH_FEATURE_SVG_USE".into());
+            }
+            if self.features.contains("svg_gradient") {
+                d.push("MORPH_FEATURE_SVG_GRADIENT".into());
+            }
+            if self.features.contains("svg_clip") {
+                d.push("MORPH_FEATURE_SVG_CLIP".into());
+            }
+            if self.features.contains("svg_mask") {
+                d.push("MORPH_FEATURE_SVG_MASK".into());
+            }
+            if self.features.contains("svg_pattern") {
+                d.push("MORPH_FEATURE_SVG_PATTERN".into());
+            }
+            if self.features.contains("svg_text") {
+                d.push("MORPH_FEATURE_SVG_TEXT".into());
+            }
+            if self.features.contains("svg_image") {
+                d.push("MORPH_FEATURE_SVG_IMAGE".into());
+            }
+            if self.features.contains("svg_nested") {
+                d.push("MORPH_FEATURE_SVG_NESTED".into());
             }
         }
         if self.features.contains("microtasks") {
@@ -1235,6 +1259,11 @@ mod tests {
             view_box: Some([0.0, 0.0, 10.0, 10.0]),
             preserve_aspect_ratio: Default::default(),
             shapes: Vec::new(),
+            gradients: Vec::new(),
+            clips: Vec::new(),
+            masks: Vec::new(),
+            patterns: Vec::new(),
+            images: Vec::new(),
             features: vec!["path".into()],
         };
         node.svg_scene = Some(Box::new(scene.clone()));
@@ -1248,8 +1277,22 @@ mod tests {
         assert!(!defines.contains(&"MORPH_FEATURE_SVG_ARC".to_string()));
         assert!(!defines.contains(&"MORPH_FEATURE_SVG_STROKE".to_string()));
         assert!(!defines.contains(&"MORPH_FEATURE_SVG_USE".to_string()));
+        assert!(!defines.contains(&"MORPH_FEATURE_SVG_GRADIENT".to_string()));
+        assert!(!defines.contains(&"MORPH_FEATURE_SVG_CLIP".to_string()));
 
-        scene.features = vec!["path".into(), "arc".into(), "stroke".into(), "use".into()];
+        scene.features = vec![
+            "path".into(),
+            "arc".into(),
+            "stroke".into(),
+            "use".into(),
+            "gradient".into(),
+            "clip".into(),
+            "mask".into(),
+            "pattern".into(),
+            "text".into(),
+            "image".into(),
+            "nested".into(),
+        ];
         let mut fs = FeatureSet::new();
         let node2 = IRNode {
             node_id: "node_0002".to_string(),
@@ -1266,6 +1309,14 @@ mod tests {
             "MORPH_FEATURE_SVG_ARC",
             "MORPH_FEATURE_SVG_STROKE",
             "MORPH_FEATURE_SVG_USE",
+            "MORPH_FEATURE_SVG_GRADIENT",
+            "MORPH_FEATURE_SVG_CLIP",
+            "MORPH_FEATURE_SVG_MASK",
+            "MORPH_FEATURE_SVG_PATTERN",
+            "MORPH_FEATURE_SVG_TEXT",
+            "MORPH_FEATURE_SVG_IMAGE",
+            "MORPH_FEATURE_SVG_NESTED",
+            "MORPH_FEATURE_HARFBUZZ",
         ] {
             assert!(defines.contains(&want.to_string()), "{want} should be defined");
         }

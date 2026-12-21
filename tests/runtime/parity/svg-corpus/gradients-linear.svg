@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150">
+  <defs>
+    <linearGradient id="bbox" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff0000"/>
+      <stop offset="0.5" stop-color="#00ff00" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#0000ff"/>
+    </linearGradient>
+    <linearGradient id="user" gradientUnits="userSpaceOnUse" x1="20" y1="0" x2="180" y2="0" spreadMethod="reflect">
+      <stop offset="0" stop-color="#222222"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="repeat" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="40" y2="0" spreadMethod="repeat" gradientTransform="rotate(25)">
+      <stop offset="0" stop-color="#ff8800"/>
+      <stop offset="1" stop-color="#0066ff"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffee00"/>
+      <stop offset="1" stop-color="#aa00ff"/>
+    </linearGradient>
+    <linearGradient id="child" href="#base" x2="0" y2="1"/>
+  </defs>
+  <rect x="10" y="10" width="130" height="55" fill="url(#bbox)"/>
+  <rect x="155" y="10" width="135" height="55" fill="url(#user)"/>
+  <rect x="10" y="80" width="130" height="55" fill="url(#repeat)"/>
+  <rect x="155" y="80" width="135" height="55" fill="url(#child)" transform="rotate(12 222 108)"/>
+</svg>

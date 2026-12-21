@@ -92,7 +92,7 @@ impl Matrix {
     }
 }
 
-/// Paint servers supported in Phase 0.
+/// Paint sources supported by the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SvgPaint {
@@ -105,12 +105,169 @@ pub enum SvgPaint {
     },
     #[serde(rename = "currentcolor")]
     CurrentColor,
+    /// Reference into [`SvgScene::gradients`].
+    Gradient {
+        index: u32,
+    },
+    /// Reference into [`SvgScene::patterns`].
+    Pattern {
+        index: u32,
+    },
+    /// Reference into [`SvgScene::images`].
+    Image {
+        index: u32,
+    },
 }
 
 impl SvgPaint {
     pub fn color(c: Rgba) -> Self {
         Self::Color { r: c[0], g: c[1], b: c[2], a: c[3] }
     }
+
+    pub fn gradient(index: u32) -> Self {
+        Self::Gradient { index }
+    }
+
+    pub fn pattern(index: u32) -> Self {
+        Self::Pattern { index }
+    }
+
+    pub fn image(index: u32) -> Self {
+        Self::Image { index }
+    }
+}
+
+/// How a gradient behaves outside its 0..1 stop range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SvgSpread {
+    Pad,
+    Reflect,
+    Repeat,
+}
+
+/// One gradient color stop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgGradientStop {
+    pub offset: f32,
+    /// `Color` or `CurrentColor` (gradient paint servers are not valid here).
+    pub color: SvgPaint,
+    pub opacity: f32,
+}
+
+/// Gradient geometry in gradient coordinates. The `matrix` on
+/// [`SvgGradient`] maps these coordinates into final scene space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SvgGradientKind {
+    Linear { x1: f32, y1: f32, x2: f32, y2: f32 },
+    Radial { cx: f32, cy: f32, r: f32, fx: f32, fy: f32, fr: f32 },
+}
+
+/// A resolved paint server. `matrix` is `[a b c d e f]` mapping gradient
+/// coordinates to final scene coordinates (objectBoundingBox and all
+/// ancestor transforms already folded in).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgGradient {
+    pub kind: SvgGradientKind,
+    pub spread: SvgSpread,
+    pub matrix: [f32; 6],
+    pub stops: Vec<SvgGradientStop>,
+}
+
+/// A resolved `<pattern>`: one tile's content in tile-local coordinates
+/// (`[0,width] x [0,height]`). `matrix` maps tile-local coordinates to final
+/// scene coordinates (patternUnits, patternTransform, and ancestors folded).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgPattern {
+    pub width: f32,
+    pub height: f32,
+    pub matrix: [f32; 6],
+    pub shapes: Vec<SvgShape>,
+}
+
+/// Horizontal anchoring for `<text>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAnchor {
+    #[default]
+    Start,
+    Middle,
+    End,
+}
+
+/// How `textLength` is achieved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LengthAdjust {
+    #[default]
+    Spacing,
+    #[serde(rename = "spacingAndGlyphs")]
+    SpacingAndGlyphs,
+}
+
+/// Shaped `<text>` payload carried by an otherwise ordinary [`SvgShape`].
+/// `matrix` maps text-local coordinates (baseline at origin, one unit per
+/// scene user unit at `font_size`) into final scene coordinates. The runtime
+/// expands glyph outlines into the shape's `path` before rasterization using
+/// the shipped FreeType/HarfBuzz stack.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgText {
+    pub content: String,
+    pub matrix: [f32; 6],
+    pub font_size: f32,
+    #[serde(default)]
+    pub font_weight_bold: bool,
+    #[serde(default)]
+    pub font_family: String,
+    #[serde(default)]
+    pub anchor: TextAnchor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_length: Option<f32>,
+    #[serde(default)]
+    pub length_adjust: LengthAdjust,
+}
+
+/// A resolved raster `<image>` asset. `matrix` maps the normalized viewport
+/// `[0,1] x [0,1]` into final scene coordinates; `preserve_aspect_ratio`
+/// positions the image content inside that viewport once its intrinsic size
+/// is known at runtime.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgImage {
+    pub href: String,
+    /// Viewport size in the element's user coordinate system, needed to fit
+    /// the image content under `preserveAspectRatio`.
+    pub width: f32,
+    pub height: f32,
+    /// Forward matrix `[a b c d e f]` mapping the normalized viewport
+    /// `[0,1] x [0,1]` into final scene coordinates.
+    pub matrix: [f32; 6],
+    #[serde(default)]
+    pub preserve_aspect_ratio: PreserveAspectRatio,
+}
+
+/// `stroke-linecap` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LineCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+/// `stroke-linejoin` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LineJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+fn default_miter_limit() -> f32 {
+    4.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +354,70 @@ pub struct SvgShape {
     pub stroke_opacity: f32,
     pub stroke_width: f32,
     pub opacity: f32,
+    #[serde(default)]
+    pub stroke_linecap: LineCap,
+    #[serde(default)]
+    pub stroke_linejoin: LineJoin,
+    #[serde(default = "default_miter_limit")]
+    pub stroke_miterlimit: f32,
+    #[serde(default)]
+    pub stroke_dasharray: Vec<f32>,
+    #[serde(default)]
+    pub stroke_dashoffset: f32,
+    /// Resolved clip-path indices from [`SvgScene::clips`] (intersected).
+    #[serde(default)]
+    pub clips: Vec<u32>,
+    /// Resolved mask indices from [`SvgScene::masks`] (multiplied).
+    #[serde(default)]
+    pub masks: Vec<u32>,
+    /// When set this shape is a `<text>` element whose glyph outlines are
+    /// expanded into `path` at runtime before rasterization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<SvgText>,
+}
+
+impl SvgShape {
+    /// Baseline shape with Phase-0 stroke defaults; useful in tests/builders.
+    pub fn new(path: Vec<PathCmd>, fill: SvgPaint) -> Self {
+        Self {
+            path,
+            fill,
+            fill_opacity: 1.0,
+            fill_rule: FillRule::NonZero,
+            stroke: SvgPaint::None,
+            stroke_opacity: 1.0,
+            stroke_width: 1.0,
+            opacity: 1.0,
+            stroke_linecap: LineCap::Butt,
+            stroke_linejoin: LineJoin::Miter,
+            stroke_miterlimit: 4.0,
+            stroke_dasharray: Vec::new(),
+            stroke_dashoffset: 0.0,
+            clips: Vec::new(),
+            masks: Vec::new(),
+            text: None,
+        }
+    }
+}
+
+/// A resolved `<mask>`: content shapes in final scene coordinates plus the
+/// mask region rectangle (also final scene coordinates). Rendering uses the
+/// luminance (default) or alpha channel of the content, multiplied by region
+/// coverage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgMask {
+    /// `true` for `mask-type: luminance` (default), `false` for `alpha`.
+    pub luminance: bool,
+    pub region: Vec<PathCmd>,
+    pub shapes: Vec<SvgShape>,
+}
+
+/// One geometry leaf inside a resolved clip path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgClipShape {
+    pub path: Vec<PathCmd>,
+    #[serde(default)]
+    pub even_odd: bool,
 }
 
 /// Canonical scene consumed by the runtime `SvgNode`.
@@ -206,7 +427,24 @@ pub struct SvgScene {
     pub view_box: Option<[f32; 4]>,
     pub preserve_aspect_ratio: PreserveAspectRatio,
     pub shapes: Vec<SvgShape>,
-    /// Capability names used by this scene (`path`, `arc`, `stroke`, `use`).
+    /// Gradient paint servers referenced by shapes.
+    #[serde(default)]
+    pub gradients: Vec<SvgGradient>,
+    /// Clip paths resolved to final scene coordinates; each entry is the
+    /// union of its child geometries, intersected with the shape's clips.
+    #[serde(default)]
+    pub clips: Vec<Vec<SvgClipShape>>,
+    /// Resolved masks referenced by shapes.
+    #[serde(default)]
+    pub masks: Vec<SvgMask>,
+    /// Resolved patterns referenced by shapes.
+    #[serde(default)]
+    pub patterns: Vec<SvgPattern>,
+    /// Resolved raster image assets referenced by shapes.
+    #[serde(default)]
+    pub images: Vec<SvgImage>,
+    /// Capability names used by this scene (`path`, `arc`, `stroke`, `use`,
+    /// `gradient`, `clip`, `mask`, `pattern`, `text`, `image`, `nested`).
     /// Codegen maps each to a `MORPH_FEATURE_SVG_*` define.
     #[serde(default)]
     pub features: Vec<String>,
@@ -225,6 +463,8 @@ pub struct SvgElement {
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Self>,
     pub line: usize,
+    /// Raw character data directly inside this element (used by `<text>`).
+    pub text: String,
 }
 
 impl SvgElement {

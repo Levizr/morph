@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150">
+  <defs>
+    <linearGradient id="maskFade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <mask id="lumMask" maskContentUnits="objectBoundingBox">
+      <rect x="0" y="0" width="1" height="1" fill="url(#maskFade)"/>
+    </mask>
+    <mask id="alphaMask" mask-type="alpha">
+      <circle cx="210" cy="55" r="42" fill="#2266dd" fill-opacity="0.6"/>
+    </mask>
+    <mask id="userMask" maskUnits="userSpaceOnUse" x="100" y="95" width="180" height="55">
+      <circle cx="150" cy="122" r="35" fill="#ffffff"/>
+      <rect x="160" y="95" width="80" height="55" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect x="20" y="20" width="120" height="100" fill="#ee5544" mask="url(#lumMask)"/>
+  <rect x="155" y="10" width="130" height="90" fill="#22aa55" mask="url(#alphaMask)"/>
+  <rect x="100" y="95" width="180" height="55" fill="#8844cc" mask="url(#userMask)"/>
+</svg>
