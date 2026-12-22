@@ -51,12 +51,16 @@ morph new . --ext tsx
 ### `morph install` — Install Runtime and Packages
 
 ```bash
-morph install
+morph install                 # install everything in morph.config.json
+morph install morph-icons     # add the latest version and install it
+morph i morph-icons@^0.1.0    # explicit version range (i is an alias)
 ```
 
 Downloads the C++ runtime (matching `morph.config.json` `runtime.version`) from GitHub Releases into the global cache `~/.morph/cache/runtimes/cpp/vX.Y.Z/` and symlinks it into `.morph/runtime/`.
 
 It also resolves every registry dependency in `dependencies` through the [Morph Registry](https://morph.levizr.com/registry), downloads the matching GitHub release archive, verifies its SHA-256 from the registry metadata, and extracts it to `.morph/packages/<name>@<version>/`. Updates `morph.lock`, which pins both the runtime and installed package versions.
+
+Passing one or more package names installs them and adds them to `morph.config.json` `dependencies`. A bare name resolves the latest version and records a caret range (`^<version>`); `name@<version-range>` records that requirement. Local path dependencies already in the config are also installed when they use registry specs and left untouched otherwise.
 
 Run this after `morph new` if you skipped or declined the interactive runtime prompt (for example when using `-y`), after editing `dependencies`, or when switching runtime versions manually. `morph dev` and `morph build` require the matching runtime to be cached and do not download it themselves.
 

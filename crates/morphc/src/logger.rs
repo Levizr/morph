@@ -34,7 +34,7 @@ pub(crate) fn print_features() {
         ("Hot Reload Dev", "Edit code → instant window update via Unix socket IPC"),
         ("Tailwind CSS", "500+ built-in utility classes + arbitrary values"),
         ("Custom C++ Nodes", "Drop into C++ for full OpenGL control"),
-        ("Package System", "Install community packages via `morph pkg add`"),
+        ("Package System", "Install registry packages via `morph install <package>`"),
         ("Viewports", "Embed raw OpenGL canvases inside your UI layout"),
         ("Oxc & LightningCSS", "3× faster parsing, typed CSS, parallel builds"),
     ];

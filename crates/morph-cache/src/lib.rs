@@ -703,6 +703,44 @@ fn install_one_package(
     })
 }
 
+/// A package requested explicitly on the CLI (`morph install morph-icons`
+/// or `morph install morph-icons@^0.1.0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageInstallRequest {
+    pub name: String,
+    /// Version requirement supplied after `@`; `None` means latest.
+    pub spec: Option<String>,
+}
+
+/// Parse and validate a CLI package argument (`name` or `name@<requirement>`).
+pub fn parse_package_install_request(input: &str) -> Result<PackageInstallRequest> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("package name cannot be empty");
+    }
+    let (name, spec) = match trimmed.split_once('@') {
+        Some((name, spec)) => {
+            let spec = spec.trim();
+            if spec.is_empty() {
+                anyhow::bail!("missing version requirement after '@' in {input:?}");
+            }
+            (name.trim(), Some(spec.to_string()))
+        }
+        None => (trimmed, None),
+    };
+    if !valid_package_name(name) {
+        anyhow::bail!(
+            "invalid package name {name:?} (use lowercase letters, digits, '.', '_' or '-')"
+        );
+    }
+    if let Some(spec) = &spec {
+        if !spec.eq_ignore_ascii_case("latest") && semver::VersionReq::parse(spec).is_err() {
+            anyhow::bail!("invalid version requirement {spec:?} for package {name:?}");
+        }
+    }
+    Ok(PackageInstallRequest { name: name.to_string(), spec })
+}
+
 /// Install every registry dependency from `morph.config.json` into
 /// `.morph/packages/<name>@<version>/`. Local path dependencies are left
 /// alone (the resolver reads them in place). Returns lockfile records in
@@ -1216,6 +1254,25 @@ not-a-hash  morph-broken.tar.gz
             }
         });
         TestServer { base, stop, handle: Some(handle) }
+    }
+
+    #[test]
+    fn parses_package_install_requests() {
+        let req = parse_package_install_request("morph-icons").unwrap();
+        assert_eq!(req.name, "morph-icons");
+        assert_eq!(req.spec, None);
+
+        let req = parse_package_install_request("morph-icons@^0.1.0").unwrap();
+        assert_eq!(req.name, "morph-icons");
+        assert_eq!(req.spec.as_deref(), Some("^0.1.0"));
+
+        let req = parse_package_install_request("morph-icons@latest").unwrap();
+        assert_eq!(req.spec.as_deref(), Some("latest"));
+
+        assert!(parse_package_install_request("").is_err());
+        assert!(parse_package_install_request("BadName").is_err());
+        assert!(parse_package_install_request("morph-icons@").is_err());
+        assert!(parse_package_install_request("morph-icons@not-a-range").is_err());
     }
 
     #[test]

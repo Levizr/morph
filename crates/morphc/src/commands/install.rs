@@ -3,12 +3,23 @@ use colored::Colorize;
 use morph_config::MorphConfig;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run(packages: Vec<String>) -> Result<()> {
     let cwd = std::env::current_dir()?;
-    run_with_dir(&cwd)
+    let requests = packages
+        .iter()
+        .map(|arg| morph_cache::parse_package_install_request(arg))
+        .collect::<Result<Vec<_>>>()?;
+    run_with_dir_and_packages(&cwd, &requests)
 }
 
 pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
+    run_with_dir_and_packages(project_dir, &[])
+}
+
+fn run_with_dir_and_packages(
+    project_dir: &Path,
+    requests: &[morph_cache::PackageInstallRequest],
+) -> Result<()> {
     let config_path = project_dir.join("morph.config.json");
     let morph_dir = project_dir.join(".morph");
 
@@ -19,11 +30,11 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
         );
     }
 
-    let config = MorphConfig::from_file(&config_path)?;
+    let mut config = MorphConfig::from_file(&config_path)?;
     config.validate()?;
 
-    let runtime_type = &config.runtime.runtime_type;
-    let version = &config.runtime.version;
+    let runtime_type = config.runtime.runtime_type.clone();
+    let version = config.runtime.version.clone();
 
     crate::logger::log_banner("Morph Install — Runtime Setup");
 
@@ -31,16 +42,16 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
     crate::logger::log_key("Runtime", &format!("{} v{}", runtime_type.cyan(), version.dimmed()));
 
     crate::logger::log_step("Checking global cache");
-    let cached_dir = morph_cache::global_runtime_version_dir(runtime_type, version)?;
+    let cached_dir = morph_cache::global_runtime_version_dir(&runtime_type, &version)?;
 
     // A matching nearby local runtime (the repo's own `runtime/cpp/`) wins
     // over the release cache: the working tree is newer than the last
     // tarball, and a stale cache must never shadow it (docs/dev/bugs#1).
     // `download_runtime` re-syncs the cache from local when they differ.
-    let local_match = morph_cache::find_local_runtime(runtime_type)
-        .is_some_and(|(_, local_version)| &local_version == version);
+    let local_match = morph_cache::find_local_runtime(&runtime_type)
+        .is_some_and(|(_, local_version)| local_version == version);
 
-    if !local_match && morph_cache::is_runtime_cached(runtime_type, version) {
+    if !local_match && morph_cache::is_runtime_cached(&runtime_type, &version) {
         crate::logger::log_success(&format!(
             "Found in cache: {}",
             cached_dir.display().to_string().dimmed()
@@ -60,7 +71,7 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
             ));
         }
         let pb = crate::logger::spinner("Downloading runtime...");
-        morph_cache::download_runtime(runtime_type, version).with_context(|| {
+        morph_cache::download_runtime(&runtime_type, &version).with_context(|| {
             pb.finish_and_clear();
             format!("failed to install runtime {runtime_type} v{version}")
         })?;
@@ -71,22 +82,59 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
     // Link to project .morph/runtime
     crate::logger::log_step("Linking runtime to project");
     std::fs::create_dir_all(&morph_dir)?;
-    let project_runtime = morph_cache::link_runtime_to_project(runtime_type, version, &morph_dir)?;
+    let project_runtime =
+        morph_cache::link_runtime_to_project(&runtime_type, &version, &morph_dir)?;
 
     crate::logger::log_success(&format!(
         "Linked to {}",
         project_runtime.display().to_string().dimmed()
     ));
 
-    // Install registry packages declared in morph.config.json.
+    // Install registry packages declared in morph.config.json, plus any
+    // packages explicitly requested on the command line.
+    let mut dependencies = config.dependencies.clone();
+    for request in requests {
+        let spec = request.spec.as_deref().unwrap_or("latest");
+        dependencies.insert(request.name.clone(), spec.to_string());
+    }
+
     crate::logger::log_step("Installing packages");
-    let packages = morph_cache::install_package_dependencies(project_dir, &config.dependencies)
+    let packages = morph_cache::install_package_dependencies(project_dir, &dependencies)
         .context("failed to install package dependencies")?;
     if packages.is_empty() {
         crate::logger::log_muted("No registry packages to install");
     } else {
         for pkg in &packages {
             crate::logger::log_success(&format!("{}@{}", pkg.name.cyan(), pkg.version.green()));
+        }
+    }
+
+    if !requests.is_empty() {
+        crate::logger::log_step("Updating configuration");
+        let mut changed = false;
+        for request in requests {
+            let value = match request.spec.as_deref() {
+                Some(spec) if !spec.eq_ignore_ascii_case("latest") => spec.to_string(),
+                _ => {
+                    let resolved =
+                        packages.iter().find(|pkg| pkg.name == request.name).with_context(
+                            || format!("failed to resolve installed version for {}", request.name),
+                        )?;
+                    format!("^{}", resolved.version)
+                }
+            };
+            if config.dependencies.get(&request.name) != Some(&value) {
+                config.dependencies.insert(request.name.clone(), value);
+                changed = true;
+            }
+        }
+        if changed {
+            config
+                .save(&config_path)
+                .with_context(|| format!("failed to update {}", config_path.display()))?;
+            crate::logger::log_success("Updated morph.config.json");
+        } else {
+            crate::logger::log_muted("Dependencies already up to date");
         }
     }
 
@@ -100,7 +148,7 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
         "unknown".to_string()
     };
 
-    morph_cache::write_lock_file(project_dir, runtime_type, version, &sha, &packages)?;
+    morph_cache::write_lock_file(project_dir, &runtime_type, &version, &sha, &packages)?;
     crate::logger::log_success(&format!("Wrote {}", "morph.lock".cyan()));
 
     // Editor support is generated locally and stays in sync with this morphc
@@ -127,7 +175,7 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
     println!();
 
     // Check compatibility warning
-    check_version_compatibility(version);
+    check_version_compatibility(&version);
 
     Ok(())
 }
