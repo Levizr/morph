@@ -16,8 +16,8 @@ pub mod xml;
 pub use build::{build_scene, parse_length, parse_length_basis};
 pub use scene::{
     FillRule, LengthAdjust, LineCap, LineJoin, Matrix, ParsedSvg, PathCmd, PreserveAlign,
-    PreserveAspectRatio, SvgClipShape, SvgDiagnostic, SvgElement, SvgGradient, SvgGradientKind,
-    SvgGradientStop, SvgImage, SvgMask, SvgPaint, SvgPattern, SvgScene, SvgShape, SvgSpread,
-    SvgText, TextAnchor,
+    PreserveAspectRatio, SvgAnimConfig, SvgChainEntry, SvgClipShape, SvgDiagnostic, SvgElement,
+    SvgElementAnim, SvgGradient, SvgGradientKind, SvgGradientStop, SvgImage, SvgMask, SvgPaint,
+    SvgPattern, SvgScene, SvgShape, SvgSpread, SvgStateStyle, SvgText, SvgTransformBox, TextAnchor,
 };
 pub use xml::parse_svg_str;

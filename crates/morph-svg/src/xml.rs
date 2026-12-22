@@ -23,6 +23,7 @@ pub fn parse_svg_str(src: &str) -> ParsedSvg {
                 masks: Vec::new(),
                 patterns: Vec::new(),
                 images: Vec::new(),
+                elements: Vec::new(),
                 features: vec!["path".into()],
             },
             diagnostics: vec![diag],
@@ -167,6 +168,7 @@ impl<'a> XmlParser<'a> {
                     children: Vec::new(),
                     line,
                     text: String::new(),
+                    ..Default::default()
                 });
             }
             if self.starts_with(">") {
@@ -204,7 +206,7 @@ impl<'a> XmlParser<'a> {
                         self.err(format!("mismatched closing tag `</{close}>` for `<{tag}>`"))
                     );
                 }
-                return Ok(SvgElement { tag, attrs, children, line, text });
+                return Ok(SvgElement { tag, attrs, children, line, text, ..Default::default() });
             }
             if self.starts_with("<![CDATA[") {
                 if let Some(end) = self.rest().find("]]>") {

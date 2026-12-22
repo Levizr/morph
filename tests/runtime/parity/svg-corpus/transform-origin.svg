@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120">
+  <!-- fill-box: rotate about the rect's own center (30, 20) -->
+  <rect x="10" y="10" width="40" height="20" fill="#e03030"
+        style="transform-box: fill-box; transform-origin: 50% 50%; transform: rotate(35deg)" />
+  <!-- view-box: rotate about (50, 60) = 25%/50% of the 200x120 view box -->
+  <rect x="120" y="10" width="40" height="20" fill="#3050e0"
+        style="transform-box: view-box; transform-origin: 25% 50%; transform: rotate(35deg)" />
+  <!-- default origin for a child: the view-box corner (0, 0) -->
+  <rect x="30" y="80" width="30" height="15" fill="#30a030" transform="rotate(20)" />
+</svg>

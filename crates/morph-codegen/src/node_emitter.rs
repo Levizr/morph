@@ -528,6 +528,7 @@ fn emit_svg_shape_fields(
     shape: &morph_svg::SvgShape,
     indent: &str,
     lines: &mut Vec<String>,
+    with_chain: bool,
 ) {
     lines.push(format!("{indent}{var}.path = {};", svg_cmds_expr(&shape.path)));
     lines.push(format!("{indent}{var}.fill = {};", svg_paint_expr(&shape.fill)));
@@ -608,6 +609,110 @@ fn emit_svg_shape_fields(
         if t.length_adjust == morph_svg::LengthAdjust::SpacingAndGlyphs {
             lines.push(format!("{indent}{var}.text.adjustGlyphs = true;"));
         }
+    }
+    if with_chain {
+        for e in &shape.chain {
+            lines.push(format!("{indent}{{"));
+            lines.push(format!("{indent}    SvgChainEntry e;"));
+            lines.push(format!("{indent}    e.element = {};", e.element));
+            for (i, v) in e.own_matrix.iter().enumerate() {
+                lines.push(format!("{indent}    e.ownMatrix[{i}] = {};", fmt_precise(*v)));
+            }
+            for (i, v) in e.plain_matrix.iter().enumerate() {
+                lines.push(format!("{indent}    e.plainMatrix[{i}] = {};", fmt_precise(*v)));
+            }
+            if !e.transform_css.is_empty() {
+                lines.push(format!(
+                    "{indent}    e.transformCss = {};",
+                    cpp_string_literal(&e.transform_css)
+                ));
+            }
+            for (i, v) in e.entry_matrix.iter().enumerate() {
+                lines.push(format!("{indent}    e.entryMatrix[{i}] = {};", fmt_precise(*v)));
+            }
+            lines.push(format!(
+                "{indent}    e.origin[0] = {}; e.origin[1] = {};",
+                fmt_precise(e.origin[0]),
+                fmt_precise(e.origin[1])
+            ));
+            lines.push(format!(
+                "{indent}    e.refSize[0] = {}; e.refSize[1] = {};",
+                fmt_precise(e.ref_size[0]),
+                fmt_precise(e.ref_size[1])
+            ));
+            lines.push(format!("{indent}    e.staticOpacity = {};", fmt_precise(e.static_opacity)));
+            if e.has_fill {
+                lines.push(format!("{indent}    e.hasFill = true;"));
+            }
+            if e.has_stroke {
+                lines.push(format!("{indent}    e.hasStroke = true;"));
+            }
+            if e.has_fill_opacity {
+                lines.push(format!("{indent}    e.hasFillOpacity = true;"));
+            }
+            if e.has_stroke_opacity {
+                lines.push(format!("{indent}    e.hasStrokeOpacity = true;"));
+            }
+            if e.is_root {
+                lines.push(format!("{indent}    e.isRoot = true;"));
+            }
+            lines.push(format!("{indent}    {var}.chain.push_back(e);"));
+            lines.push(format!("{indent}}}"));
+        }
+    }
+}
+
+fn svg_easing_index(s: &str) -> u8 {
+    match s {
+        "linear" => 0,
+        "ease-in" => 1,
+        "ease-out" => 2,
+        _ => 3,
+    }
+}
+
+fn svg_direction_index(s: &str) -> u8 {
+    match s {
+        "reverse" => 1,
+        "alternate" => 2,
+        "alternate-reverse" => 3,
+        _ => 0,
+    }
+}
+
+fn svg_fill_mode_index(s: &str) -> u8 {
+    match s {
+        "forwards" => 1,
+        "backwards" => 2,
+        "both" => 3,
+        _ => 0,
+    }
+}
+
+fn emit_svg_state_style(target: &str, st: &morph_svg::SvgStateStyle, lines: &mut Vec<String>) {
+    if let Some(p) = &st.fill {
+        lines.push(format!("{target}.hasFill = true;"));
+        lines.push(format!("{target}.fill = {};", svg_paint_expr(p)));
+    }
+    if let Some(p) = &st.stroke {
+        lines.push(format!("{target}.hasStroke = true;"));
+        lines.push(format!("{target}.stroke = {};", svg_paint_expr(p)));
+    }
+    if let Some(v) = st.fill_opacity {
+        lines.push(format!("{target}.hasFillOpacity = true;"));
+        lines.push(format!("{target}.fillOpacity = {};", fmt_precise(v)));
+    }
+    if let Some(v) = st.stroke_opacity {
+        lines.push(format!("{target}.hasStrokeOpacity = true;"));
+        lines.push(format!("{target}.strokeOpacity = {};", fmt_precise(v)));
+    }
+    if let Some(v) = st.opacity {
+        lines.push(format!("{target}.hasOpacity = true;"));
+        lines.push(format!("{target}.opacity = {};", fmt_precise(v)));
+    }
+    if let Some(css) = &st.transform_css {
+        lines.push(format!("{target}.hasTransform = true;"));
+        lines.push(format!("{target}.transformCss = {};", cpp_string_literal(css)));
     }
 }
 
@@ -703,7 +808,7 @@ fn emit_svg_scene(
         for shape in &mask.shapes {
             lines.push(format!("{indent}    {{"));
             lines.push(format!("{indent}        SvgShape shape;"));
-            emit_svg_shape_fields("shape", shape, &format!("{indent}        "), lines);
+            emit_svg_shape_fields("shape", shape, &format!("{indent}        "), lines, false);
             lines.push(format!("{indent}        mask.shapes.push_back(std::move(shape));"));
             lines.push(format!("{indent}    }}"));
         }
@@ -721,7 +826,7 @@ fn emit_svg_scene(
         for shape in &pattern.shapes {
             lines.push(format!("{indent}    {{"));
             lines.push(format!("{indent}        SvgShape shape;"));
-            emit_svg_shape_fields("shape", shape, &format!("{indent}        "), lines);
+            emit_svg_shape_fields("shape", shape, &format!("{indent}        "), lines, false);
             lines.push(format!("{indent}        pattern.shapes.push_back(std::move(shape));"));
             lines.push(format!("{indent}    }}"));
         }
@@ -747,12 +852,76 @@ fn emit_svg_scene(
         lines.push(format!("{indent}    {node_id}->images.push_back(std::move(image));"));
         lines.push(format!("{indent}}}"));
     }
+    // Phase-2 runtime metadata is emitted only when some element actually
+    // animates/transitions, keeping static scenes byte-identical.
+    let needs_runtime = scene.elements.iter().any(|e| {
+        !e.animations.is_empty()
+            || e.transition_duration > 0.0
+            || !e.hover.is_empty()
+            || !e.active.is_empty()
+    });
     for shape in &scene.shapes {
         lines.push(format!("{indent}{{"));
         lines.push(format!("{indent}    SvgShape shape;"));
-        emit_svg_shape_fields("shape", shape, &format!("{indent}    "), lines);
+        emit_svg_shape_fields("shape", shape, &format!("{indent}    "), lines, needs_runtime);
         lines.push(format!("{indent}    {node_id}->shapes.push_back(shape);"));
         lines.push(format!("{indent}}}"));
+    }
+    if needs_runtime {
+        for el in &scene.elements {
+            lines.push(format!("{indent}{{"));
+            lines.push(format!("{indent}    SvgElementAnim ea;"));
+            if !el.tag.is_empty() {
+                lines.push(format!("{indent}    ea.tag = {};", cpp_string_literal(&el.tag)));
+            }
+            for a in &el.animations {
+                lines.push(format!("{indent}    {{"));
+                lines.push(format!("{indent}        SvgAnimConfig ac;"));
+                lines.push(format!("{indent}        ac.name = {};", cpp_string_literal(&a.name)));
+                lines.push(format!("{indent}        ac.duration = {};", fmt_precise(a.duration)));
+                lines.push(format!("{indent}        ac.delay = {};", fmt_precise(a.delay)));
+                lines.push(format!(
+                    "{indent}        ac.iterations = {};",
+                    fmt_precise(a.iterations)
+                ));
+                lines.push(format!("{indent}        ac.easing = {};", svg_easing_index(&a.easing)));
+                lines.push(format!(
+                    "{indent}        ac.direction = {};",
+                    svg_direction_index(&a.direction)
+                ));
+                lines.push(format!(
+                    "{indent}        ac.fillMode = {};",
+                    svg_fill_mode_index(&a.fill_mode)
+                ));
+                if !a.running {
+                    lines.push(format!("{indent}        ac.running = false;"));
+                }
+                lines.push(format!("{indent}        ea.animations.push_back(ac);"));
+                lines.push(format!("{indent}    }}"));
+            }
+            if el.transition_duration > 0.0 {
+                lines.push(format!(
+                    "{indent}    ea.transitionDuration = {};",
+                    fmt_precise(el.transition_duration)
+                ));
+                lines.push(format!(
+                    "{indent}    ea.transitionEasing = {};",
+                    svg_easing_index(&el.transition_easing)
+                ));
+            }
+            let mut hover_lines = Vec::new();
+            emit_svg_state_style("ea.hover", &el.hover, &mut hover_lines);
+            for l in hover_lines {
+                lines.push(format!("{indent}{l}"));
+            }
+            let mut active_lines = Vec::new();
+            emit_svg_state_style("ea.active", &el.active, &mut active_lines);
+            for l in active_lines {
+                lines.push(format!("{indent}{l}"));
+            }
+            lines.push(format!("{indent}    {node_id}->elements.push_back(std::move(ea));"));
+            lines.push(format!("{indent}}}"));
+        }
     }
 }
 
@@ -4286,6 +4455,13 @@ pub fn keyframe_registration_code(
                     if enum_name == "BoxShadow" && !features.contains("shadow") {
                         continue;
                     }
+                    // Same gate for SVG paint keyframes: only scenes that
+                    // use CSS animation on SVG elements sample them.
+                    if matches!(enum_name, "Fill" | "Stroke" | "FillOpacity" | "StrokeOpacity")
+                        && !features.contains("svg_animate_css")
+                    {
+                        continue;
+                    }
                     // Same gate for grid: no grid runtime, no keyframes.
                     if matches!(
                         enum_name,
@@ -4372,6 +4548,10 @@ fn raw_prop_to_enum(prop: &str) -> Option<&'static str> {
         "left" => Some("Left"),
         "top" => Some("Top"),
         "transform" => Some("Transform"),
+        "fill" => Some("Fill"),
+        "stroke" => Some("Stroke"),
+        "fill-opacity" => Some("FillOpacity"),
+        "stroke-opacity" => Some("StrokeOpacity"),
         // Grid keyframes ride raw CSS and flip discretely at the
         // midpoint (like browsers); gated on the grid runtime below.
         "grid-template-columns" => Some("GridTemplateColumns"),
@@ -4892,6 +5072,7 @@ mod tests {
                 matrix: [4.0, 0.0, 0.0, 2.0, 1.0, 2.0],
                 preserve_aspect_ratio: PreserveAspectRatio::default(),
             }],
+            elements: vec![],
             features: vec!["path".into(), "clip".into(), "mask".into(), "pattern".into()],
         };
         struct SvShapeHelper;

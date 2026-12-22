@@ -256,6 +256,12 @@ static KeyframeProperty keyframePropFor(const std::string& cssProp) {
     if (cssProp == "left") return KeyframeProperty::Left;
     if (cssProp == "top") return KeyframeProperty::Top;
     if (cssProp == "transform") return KeyframeProperty::Transform;
+#ifdef MORPH_FEATURE_SVG_ANIMATE_CSS
+    if (cssProp == "fill") return KeyframeProperty::Fill;
+    if (cssProp == "stroke") return KeyframeProperty::Stroke;
+    if (cssProp == "fill-opacity") return KeyframeProperty::FillOpacity;
+    if (cssProp == "stroke-opacity") return KeyframeProperty::StrokeOpacity;
+#endif
 #ifdef MORPH_FEATURE_GRADIENT
     if (cssProp == "background-image") return KeyframeProperty::BgGradient;
 #endif
@@ -900,7 +906,98 @@ static SvgShape svgShapeFromJson(const JsonValue& sv) {
             shape.text.adjustGlyphs =
                 tv["length_adjust"].asString() == "spacingAndGlyphs";
     }
+    if (sv.has("chain") && sv["chain"].type() == JsonType::Array) {
+        const JsonValue& ch = sv["chain"];
+        auto read6 = [](const JsonValue& obj, const char* key, float out[6]) {
+            if (obj.has(key) && obj[key].type() == JsonType::Array &&
+                obj[key].size() >= 6)
+                for (int m = 0; m < 6; ++m) out[m] = obj[key][(size_t)m].asFloat();
+        };
+        auto read2 = [](const JsonValue& obj, const char* key, float out[2]) {
+            if (obj.has(key) && obj[key].type() == JsonType::Array &&
+                obj[key].size() >= 2) {
+                out[0] = obj[key][0].asFloat();
+                out[1] = obj[key][1].asFloat();
+            }
+        };
+        for (size_t j = 0; j < ch.size(); ++j) {
+            const JsonValue& ev = ch[j];
+            if (ev.type() != JsonType::Object) continue;
+            SvgChainEntry e;
+            if (ev.has("element") && !ev["element"].isNull())
+                e.element = (uint32_t)ev["element"].asInt();
+            read6(ev, "own_matrix", e.ownMatrix);
+            read6(ev, "plain_matrix", e.plainMatrix);
+            read6(ev, "entry_matrix", e.entryMatrix);
+            if (ev.has("transform_css") && !ev["transform_css"].isNull())
+                e.transformCss = ev["transform_css"].asString();
+            read2(ev, "origin", e.origin);
+            read2(ev, "ref_size", e.refSize);
+            if (ev.has("static_opacity") && !ev["static_opacity"].isNull())
+                e.staticOpacity = ev["static_opacity"].asFloat();
+            if (ev.has("has_fill") && !ev["has_fill"].isNull())
+                e.hasFill = ev["has_fill"].asBool();
+            if (ev.has("has_stroke") && !ev["has_stroke"].isNull())
+                e.hasStroke = ev["has_stroke"].asBool();
+            if (ev.has("has_fill_opacity") && !ev["has_fill_opacity"].isNull())
+                e.hasFillOpacity = ev["has_fill_opacity"].asBool();
+            if (ev.has("has_stroke_opacity") && !ev["has_stroke_opacity"].isNull())
+                e.hasStrokeOpacity = ev["has_stroke_opacity"].asBool();
+            if (ev.has("is_root") && !ev["is_root"].isNull())
+                e.isRoot = ev["is_root"].asBool();
+            shape.chain.push_back(std::move(e));
+        }
+    }
     return shape;
+}
+
+static uint8_t svgEasingIndexFromName(const std::string& s) {
+    if (s == "linear") return 0;
+    if (s == "ease-in") return 1;
+    if (s == "ease-out") return 2;
+    return 3;
+}
+
+static uint8_t svgDirectionIndexFromName(const std::string& s) {
+    if (s == "reverse") return 1;
+    if (s == "alternate") return 2;
+    if (s == "alternate-reverse") return 3;
+    return 0;
+}
+
+static uint8_t svgFillModeIndexFromName(const std::string& s) {
+    if (s == "forwards") return 1;
+    if (s == "backwards") return 2;
+    if (s == "both") return 3;
+    return 0;
+}
+
+static void svgStateStyleFromJson(const JsonValue& v, SvgStateStyle& st) {
+    if (v.type() != JsonType::Object) return;
+    if (v.has("fill") && !v["fill"].isNull()) {
+        st.hasFill = true;
+        st.fill = svgPaintFromJson(v["fill"]);
+    }
+    if (v.has("stroke") && !v["stroke"].isNull()) {
+        st.hasStroke = true;
+        st.stroke = svgPaintFromJson(v["stroke"]);
+    }
+    if (v.has("fill_opacity") && !v["fill_opacity"].isNull()) {
+        st.hasFillOpacity = true;
+        st.fillOpacity = v["fill_opacity"].asFloat();
+    }
+    if (v.has("stroke_opacity") && !v["stroke_opacity"].isNull()) {
+        st.hasStrokeOpacity = true;
+        st.strokeOpacity = v["stroke_opacity"].asFloat();
+    }
+    if (v.has("opacity") && !v["opacity"].isNull()) {
+        st.hasOpacity = true;
+        st.opacity = v["opacity"].asFloat();
+    }
+    if (v.has("transform_css") && !v["transform_css"].isNull()) {
+        st.hasTransform = true;
+        st.transformCss = v["transform_css"].asString();
+    }
 }
 
 static void applySvgScene(SvgNode* node, const JsonValue& scene) {
@@ -1100,6 +1197,51 @@ static void applySvgScene(SvgNode* node, const JsonValue& scene) {
             const JsonValue& sv = scene["shapes"][i];
             if (sv.type() != JsonType::Object) continue;
             node->shapes.push_back(svgShapeFromJson(sv));
+        }
+    }
+    if (scene.has("elements") && scene["elements"].type() == JsonType::Array) {
+        const JsonValue& els = scene["elements"];
+        for (size_t i = 0; i < els.size(); ++i) {
+            const JsonValue& ev = els[i];
+            if (ev.type() != JsonType::Object) continue;
+            SvgElementAnim ea;
+            if (ev.has("tag") && !ev["tag"].isNull())
+                ea.tag = ev["tag"].asString();
+            if (ev.has("animations") && ev["animations"].type() == JsonType::Array) {
+                const JsonValue& ans = ev["animations"];
+                for (size_t j = 0; j < ans.size(); ++j) {
+                    const JsonValue& av = ans[j];
+                    if (av.type() != JsonType::Object) continue;
+                    SvgAnimConfig ac;
+                    if (av.has("name") && !av["name"].isNull())
+                        ac.name = av["name"].asString();
+                    if (av.has("duration") && !av["duration"].isNull())
+                        ac.duration = av["duration"].asFloat();
+                    if (av.has("delay") && !av["delay"].isNull())
+                        ac.delay = av["delay"].asFloat();
+                    if (av.has("iterations") && !av["iterations"].isNull())
+                        ac.iterations = av["iterations"].asFloat();
+                    if (av.has("easing") && !av["easing"].isNull())
+                        ac.easing = svgEasingIndexFromName(av["easing"].asString());
+                    if (av.has("direction") && !av["direction"].isNull())
+                        ac.direction = svgDirectionIndexFromName(av["direction"].asString());
+                    if (av.has("fill_mode") && !av["fill_mode"].isNull())
+                        ac.fillMode = svgFillModeIndexFromName(av["fill_mode"].asString());
+                    if (av.has("running") && !av["running"].isNull())
+                        ac.running = av["running"].asBool();
+                    ea.animations.push_back(std::move(ac));
+                }
+            }
+            if (ev.has("transition_duration") && !ev["transition_duration"].isNull())
+                ea.transitionDuration = ev["transition_duration"].asFloat();
+            if (ev.has("transition_easing") && !ev["transition_easing"].isNull())
+                ea.transitionEasing =
+                    svgEasingIndexFromName(ev["transition_easing"].asString());
+            if (ev.has("hover") && !ev["hover"].isNull())
+                svgStateStyleFromJson(ev["hover"], ea.hover);
+            if (ev.has("active") && !ev["active"].isNull())
+                svgStateStyleFromJson(ev["active"], ea.active);
+            node->elements.push_back(std::move(ea));
         }
     }
 }

@@ -642,6 +642,117 @@ int main() {
         }
     }
 
+    // 13. Phase 2: CSS animation of fill/opacity/transform on SVG elements.
+    {
+#ifdef MORPH_FEATURE_SVG_ANIMATE_CSS
+        morphClearKeyframes();
+        morphAddKeyframe("fadeFill", 0.0f, {{KeyframeProperty::Fill, {}, "#ff0000"}});
+        morphAddKeyframe("fadeFill", 1.0f, {{KeyframeProperty::Fill, {}, "#0000ff"}});
+        morphAddKeyframe("fadeOp", 0.0f, {{KeyframeProperty::Opacity, {0.0f, 0, 0, 0}, ""}});
+        morphAddKeyframe("fadeOp", 1.0f, {{KeyframeProperty::Opacity, {1.0f, 0, 0, 0}, ""}});
+        morphAddKeyframe("spin90", 0.0f, {{KeyframeProperty::Transform, {}, "rotate(0deg)"}});
+        morphAddKeyframe("spin90", 1.0f, {{KeyframeProperty::Transform, {}, "rotate(90deg)"}});
+
+        auto entry = [](uint32_t el, bool root) {
+            SvgChainEntry e;
+            e.element = el;
+            e.isRoot = root;
+            return e;
+        };
+        auto nearF = [](float a, float b) { return std::abs(a - b) < 1e-3f; };
+
+        // Fill + opacity sampling; base shapes stay immutable.
+        {
+            SvgNode node;
+            node.w = 100; node.h = 100;
+            SvgShape s = rectShape(0, 0, 10, 10, SvgPaint::color(1, 0, 0, 1));
+            s.chain = {entry(0, true), entry(1, false)};
+            node.shapes = {s};
+            SvgElementAnim rootEl;
+            SvgElementAnim rectEl;
+            SvgAnimConfig fillAnim;
+            fillAnim.name = "fadeFill";
+            fillAnim.duration = 2.0f;
+            fillAnim.iterations = 1.0f;
+            fillAnim.easing = 0;
+            fillAnim.fillMode = 1;  // forwards
+            SvgAnimConfig opAnim;
+            opAnim.name = "fadeOp";
+            opAnim.duration = 2.0f;
+            opAnim.iterations = 1.0f;
+            opAnim.easing = 0;
+            opAnim.fillMode = 1;
+            rectEl.animations = {fillAnim, opAnim};
+            node.elements = {rootEl, rectEl};
+            node.update(1.0f);  // halfway (linear): purple at 50% opacity
+            CHECK(node.svgEffActive);
+            CHECK(node.effShapes[0].fill.kind == SvgPaint::Color);
+            CHECK(nearF(node.effShapes[0].fill.r, 0.5f));
+            CHECK(nearF(node.effShapes[0].fill.b, 0.5f));
+            CHECK(nearF(node.effShapes[0].opacity, 0.5f));
+            CHECK(nearF(node.shapes[0].opacity, 1.0f));
+            node.update(1.0f);  // finished, fill forwards holds blue/opaque
+            CHECK(nearF(node.effShapes[0].fill.b, 1.0f));
+            CHECK(nearF(node.effShapes[0].opacity, 1.0f));
+            CHECK(node.shapes[0].fill.r == 1.0f && node.shapes[0].fill.b == 0.0f);
+        }
+
+        // Transform rotation about the fill-box center (origin 30,35).
+        {
+            SvgNode node;
+            node.w = 100; node.h = 100;
+            SvgShape s = rectShape(10, 20, 40, 30, SvgPaint::color(1, 0, 0, 1));
+            SvgChainEntry leaf = entry(1, false);
+            leaf.origin[0] = 30.0f;
+            leaf.origin[1] = 35.0f;
+            leaf.refSize[0] = 40.0f;
+            leaf.refSize[1] = 30.0f;
+            s.chain = {entry(0, true), leaf};
+            node.shapes = {s};
+            SvgElementAnim rootEl;
+            SvgElementAnim rectEl;
+            SvgAnimConfig spin;
+            spin.name = "spin90";
+            spin.duration = 1.0f;
+            spin.iterations = 1.0f;
+            spin.easing = 0;
+            spin.fillMode = 1;
+            rectEl.animations = {spin};
+            node.elements = {rootEl, rectEl};
+            node.update(1.0f);
+            const SvgCmd& first = node.effShapes[0].path[0];
+            CHECK(first.type == SvgCmd::Move);
+            CHECK(nearF(first.x, 45.0f) && nearF(first.y, 15.0f));
+            CHECK(node.shapes[0].path[0].x == 10.0f && node.shapes[0].path[0].y == 20.0f);
+        }
+
+        // Hover transition on fill via shape hit-testing.
+        {
+            SvgNode node;
+            node.w = 100; node.h = 100;
+            node.x = 0; node.y = 0;
+            SvgShape s = rectShape(0, 0, 100, 100, SvgPaint::color(1, 0, 0, 1));
+            s.chain = {entry(0, true), entry(1, false)};
+            node.shapes = {s};
+            SvgElementAnim rootEl;
+            SvgElementAnim rectEl;
+            rectEl.transitionDuration = 1.0f;
+            rectEl.transitionEasing = 0;  // linear
+            rectEl.hover.hasFill = true;
+            rectEl.hover.fill = SvgPaint::color(0, 0, 1, 1);
+            node.elements = {rootEl, rectEl};
+            MorphNode* hit = node.hitTest(50.0f, 50.0f);
+            CHECK(hit == &node);
+            CHECK(node.svgHoveredShape == 0);
+            node.update(0.5f);
+            CHECK(node.effShapes[0].fill.r > 0.4f && node.effShapes[0].fill.r < 0.6f);
+            CHECK(node.effShapes[0].fill.b > 0.4f && node.effShapes[0].fill.b < 0.6f);
+            node.update(0.5f);
+            CHECK(nearF(node.effShapes[0].fill.b, 1.0f));
+        }
+#endif // MORPH_FEATURE_SVG_ANIMATE_CSS
+    }
+
     std::printf("[svg] %d checks, %d failures\n", s_checks, s_failures);
     return s_failures == 0 ? 0 : 1;
 }

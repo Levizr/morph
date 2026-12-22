@@ -811,7 +811,7 @@ public:
     // Recursive hit test carrying the inverse accumulated transform
     // (nullptr when no transform is compiled, else the identity for the
     // root). Screen coords are mapped into each node's local space.
-    MorphNode* hitTestImpl(float ex, float ey, const float* accInv);
+    virtual MorphNode* hitTestImpl(float ex, float ey, const float* accInv);
     void addChild(MorphNode* child) {
         children.push_back(child);
         child->parent = this;
@@ -925,7 +925,7 @@ public:
     // (running compositor animations or transitions). Guards the off-screen
     // culling: such subtrees must stay in the frame or the compositor would
     // freeze their interpolation and stall the completion event.
-    bool subtreeMayMove() const;
+    virtual bool subtreeMayMove() const;
 
     virtual ~MorphNode() {
 #ifdef MORPH_FEATURE_REF

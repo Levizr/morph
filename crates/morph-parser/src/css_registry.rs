@@ -103,6 +103,11 @@ pub static KNOWN_PROPERTIES: &[&str] = &[
     "cursor",
     "transform",
     "transform-origin",
+    "transform-box",
+    "fill",
+    "stroke",
+    "fill-opacity",
+    "stroke-opacity",
     "transition",
     "transition-duration",
     "transition-timing-function",
@@ -230,7 +235,8 @@ pub fn property_feature(prop: &str) -> Option<&'static str> {
         }
         "letter-spacing" => Some("text"),
         "text-shadow" => Some("textshadow"),
-        "transform" | "transform-origin" => Some("transform"),
+        "transform" | "transform-origin" | "transform-box" => Some("transform"),
+        "fill" | "stroke" | "fill-opacity" | "stroke-opacity" => Some("svg_animate_css"),
         "animation" | "animation-duration" => Some("animation"),
         "scrollbar-width"
         | "scrollbar-color"

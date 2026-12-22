@@ -12,25 +12,8 @@
 
 namespace morph_anim_detail {
 
-// Mirrors the easing curves in style.cpp (shared with transitions).
-inline float applyEasing(float t, Easing e) {
-    switch (e) {
-        case Easing::Linear:   return t;
-        case Easing::EaseIn:   return t * t;
-        case Easing::EaseOut:  return 1.0f - (1.0f - t) * (1.0f - t);
-        case Easing::EaseInOut:
-            return t < 0.5f ? 2.0f * t * t
-                            : 1.0f - (float)pow(-2.0f * t + 2.0f, 2.0f) / 2.0f;
-    }
-    return t;
-}
-
-inline const KeyframeValue* findValue(const Keyframe& kf,
-                                      KeyframeProperty prop) {
-    for (const auto& v : kf.values)
-        if (v.prop == prop) return &v;
-    return nullptr;
-}
+// Easing, keyframe lookup, per-property sampling, and the phase machine
+// live in style/features/animation.h (shared with the SvgNode sampler).
 
 // Resolve a raw CSS length against a base size. `%` uses the base;
 // every other unit resolves through the node's own environment
@@ -61,6 +44,8 @@ inline bool resolveValue(const KeyframeValue& kv, MorphNode* node, float out[4])
         case KeyframeProperty::Height:
         case KeyframeProperty::Left:
         case KeyframeProperty::Top:
+        case KeyframeProperty::FillOpacity:
+        case KeyframeProperty::StrokeOpacity:
         case KeyframeProperty::BorderWidth: {
             if (!kv.css.empty()) {
                 // % resolves against the parent's box for width/height/left/top,
@@ -89,6 +74,8 @@ inline bool resolveValue(const KeyframeValue& kv, MorphNode* node, float out[4])
         case KeyframeProperty::BgColor:
         case KeyframeProperty::Color:
         case KeyframeProperty::BorderColor:
+        case KeyframeProperty::Fill:
+        case KeyframeProperty::Stroke:
             for (int i = 0; i < 4; i++) out[i] = kv.v[i];
             return true;
         default:
@@ -110,46 +97,8 @@ inline bool resolveTransform(const KeyframeValue& kv, MorphNode* node,
 #endif
 
 // ── Sampling ────────────────────────────────────────────────────
-// Per-property keyframe semantics (CSS Animations L2):
-//   - Between two keyframes that both set the property → interpolate.
-//   - After the last keyframe that sets it → hold that keyframe's value.
-//   - Before any keyframe sets it → use the underlying style value.
-// Duplicate offsets were merged at parse time (later block wins per prop).
-struct SampledValue {
-    bool applies = false;          // false → leave the style value untouched
-    const KeyframeValue* left = nullptr;   // last keyframe ≤ t that sets prop
-    const KeyframeValue* right = nullptr;  // first keyframe ≥ t that sets prop
-    float f = 0.0f;                // interpolation factor within [left, right]
-};
-
-inline SampledValue sampleProperty(const std::vector<Keyframe>& kfs,
-                                   KeyframeProperty prop, float t) {
-    SampledValue out;
-    const Keyframe* leftKf = nullptr;
-    const Keyframe* rightKf = nullptr;
-    for (const auto& kf : kfs) {
-        const KeyframeValue* v = findValue(kf, prop);
-        if (!v) continue;
-        if (kf.offset <= t + 1e-6f) {
-            out.left = v;
-            leftKf = &kf;
-        } else if (!out.right) {
-            out.right = v;
-            rightKf = &kf;
-            break;
-        }
-    }
-    if (!out.left) return out;             // before any keyframe → underlying
-    out.applies = true;
-    if (!out.right || leftKf == rightKf) { // hold the last defined value
-        out.right = nullptr;
-        return out;
-    }
-    float span = rightKf->offset - leftKf->offset;
-    if (span <= 1e-9f) { out.right = nullptr; return out; }
-    out.f = (t - leftKf->offset) / span;
-    return out;
-}
+// Per-property semantics live in morph_anim_detail::sampleProperty
+// (animation.h), shared with the SVG element sampler.
 
 // Write a sampled value onto the node's style, marking dirty appropriately.
 inline void applyValue(MorphNode* node, KeyframeProperty prop, const float* v) {
@@ -580,14 +529,12 @@ inline void restoreProp(MorphNode* node, KeyframeProperty prop,
 }
 
 // Restore every property in the mask (KeyframeProperty bit indices).
+// restoreProp no-ops properties with no MorphStyle field (the SVG paint
+// properties), so the full 64-bit range is safe to walk.
 inline void restoreProps(MorphNode* node, const MorphStyle& base,
-                         uint32_t mask) {
-#ifdef MORPH_FEATURE_GRID
-    for (int p = 0; p <= (int)KeyframeProperty::ColumnGap; p++)
-#else
-    for (int p = 0; p <= (int)KeyframeProperty::BoxShadow; p++)
-#endif
-        if (mask & ((uint32_t)1 << p))
+                         uint64_t mask) {
+    for (int p = 0; p < 64; p++)
+        if (mask & ((uint64_t)1 << p))
             restoreProp(node, (KeyframeProperty)p, base);
 }
 
@@ -624,34 +571,15 @@ void MorphNode::updateCssAnimations(float dt) {
         // Advance the clock (play-state: paused freezes the sample position).
         if (anim.running) st.elapsed += dt;
 
-        auto sampleAndApply = [&](float iterPos) {
+        auto sampleAndApply = [&](float te) {
             // Snapshot the pre-animation style before this animation writes
             // anything, so a non-holding fill can revert it on finish.
             if (!st.baseCaptured) {
                 m_cssAnimBases[i] = style;
                 st.baseCaptured = true;
             }
-            float iter = std::floor(iterPos);
-            float local = iterPos - iter;
-            int iterIdx = (int)iter;
-            float t;
-            switch (anim.direction) {
-                case AnimDirection::Reverse: t = 1.0f - local; break;
-                case AnimDirection::Alternate:
-                    t = (iterIdx % 2 == 0) ? local : 1.0f - local;
-                    break;
-                case AnimDirection::AlternateReverse:
-                    t = (iterIdx % 2 == 0) ? 1.0f - local : local;
-                    break;
-                default: t = local; break;
-            }
-            float te = morph_anim_detail::applyEasing(t, anim.easing);
-
             const auto& kfs = morphKeyframes()[anim.name];
             if (kfs.empty()) return;
-            // A keyframe at exactly 100% maps to t=1; guard floating error.
-            if (te > 1.0f) te = 1.0f;
-            if (te < 0.0f) te = 0.0f;
 
             for (KeyframeProperty prop : {
                      KeyframeProperty::Opacity, KeyframeProperty::BgColor,
@@ -834,27 +762,26 @@ void MorphNode::updateCssAnimations(float dt) {
             st.active = true;
         };
 
-        float p = st.elapsed - anim.delay;
-        if (p < 0.0f) {
-            // Not started: `backwards`/`both` show the first keyframe.
-            if (anim.fillMode == AnimFillMode::Backwards ||
-                anim.fillMode == AnimFillMode::Both) {
-                sampleAndApply(0.0f);
-            }
-        } else {
-            float iterPos = p / anim.duration;
-            if (anim.iterations >= 0.0f && iterPos >= anim.iterations) {
-                // Finished: `forwards`/`both` hold the end state.  Sampling
-                // just *before* the boundary reproduces the final keyframe
-                // (exact `iterations` wraps around to iteration 0's first
-                // frame — e.g. 1.0 would show the 0% frame instead of the
-                // 100%).  A fractional tail (e.g. 2.5 iterations) stops
-                // mid-iteration, like browsers.
-                if (anim.fillMode == AnimFillMode::Forwards ||
+        float te = 0.0f;
+        switch (morph_anim_detail::animationPhase(anim, st.elapsed, te)) {
+            case morph_anim_detail::AnimPhase::Before:
+                // Not started: `backwards`/`both` show the first keyframe.
+                if (anim.fillMode == AnimFillMode::Backwards ||
                     anim.fillMode == AnimFillMode::Both) {
-                    if (anim.iterations > 0.0f)
-                        sampleAndApply(anim.iterations - 1e-5f);
-                } else if (st.baseCaptured && !st.reverted) {
+                    sampleAndApply(te);
+                }
+                break;
+            case morph_anim_detail::AnimPhase::Active:
+                st.started = true;
+                sampleAndApply(te);
+                break;
+            case morph_anim_detail::AnimPhase::FinishedHold:
+                // `forwards`/`both` hold the end state (see animationPhase
+                // for the just-before-boundary sampling rationale).
+                sampleAndApply(te);
+                break;
+            case morph_anim_detail::AnimPhase::FinishedRevert:
+                if (st.baseCaptured && !st.reverted) {
                     // fill none/backwards: the animation's effect ends —
                     // revert the properties it animated to their
                     // pre-animation values (browsers drop the effect).
@@ -862,15 +789,12 @@ void MorphNode::updateCssAnimations(float dt) {
                         const auto& kfs = morphKeyframes()[anim.name];
                         for (const auto& kf : kfs)
                             for (const auto& v : kf.values)
-                                st.propsMask |= (uint32_t)1 << (int)v.prop;
+                                st.propsMask |= (uint64_t)1 << (int)v.prop;
                     }
                     morph_anim_detail::restoreProps(this, m_cssAnimBases[i], st.propsMask);
                     st.reverted = true;
                 }
-            } else {
-                st.started = true;
-                sampleAndApply(iterPos);
-            }
+                break;
         }
     }
 }

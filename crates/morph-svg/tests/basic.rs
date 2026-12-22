@@ -8,6 +8,7 @@ fn el(tag: &str, attrs: &[(&str, &str)], children: Vec<SvgElement>) -> SvgElemen
         children,
         line: 1,
         text: String::new(),
+        ..Default::default()
     }
 }
 
@@ -186,6 +187,7 @@ fn unsupported_element_reports_element_and_line() {
             children: vec![],
             line: 7,
             text: String::new(),
+            ..Default::default()
         }],
     );
     let err = build_scene(&root).into_result().unwrap_err();
@@ -747,4 +749,122 @@ fn ellipse_path_closes() {
 #[test]
 fn identity_transform() {
     assert_eq!(parse_transform("").unwrap(), Matrix::IDENTITY);
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+#[test]
+fn transform_origin_fill_box_center() {
+    let mut rect = el(
+        "rect",
+        &[("x", "10"), ("y", "20"), ("width", "40"), ("height", "30"), ("fill", "#f00")],
+        vec![],
+    );
+    rect.css = vec![
+        ("transform-box".into(), "fill-box".into()),
+        ("transform-origin".into(), "50% 50%".into()),
+        ("transform".into(), "rotate(90)".into()),
+    ];
+    let root = el("svg", &[("width", "200"), ("height", "100")], vec![rect]);
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    // Center (30, 35); corner (10, 20) offset (-20, -15) rotated 90° -> (15, -20).
+    match parsed.scene.shapes[0].path[0] {
+        PathCmd::M(x, y) => assert!(close(x, 45.0) && close(y, 15.0), "{x},{y}"),
+        other => panic!("expected M, got {other:?}"),
+    }
+    assert!(parsed.scene.has_feature("animate_css"));
+}
+
+#[test]
+fn transform_origin_view_box_percentages() {
+    let mut rect =
+        el("rect", &[("x", "10"), ("y", "20"), ("width", "20"), ("height", "30")], vec![]);
+    rect.css = vec![
+        ("transform-box".into(), "view-box".into()),
+        ("transform-origin".into(), "50% 50%".into()),
+        ("transform".into(), "rotate(180)".into()),
+    ];
+    let root =
+        el("svg", &[("viewBox", "10 20 100 50"), ("width", "200"), ("height", "100")], vec![rect]);
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    // View-box rect is (10, 20, 100, 50): origin (60, 45); (10, 20) -> (110, 70).
+    let first = parsed.scene.shapes[0].path[0];
+    match first {
+        PathCmd::M(x, y) => assert!(close(x, 110.0) && close(y, 70.0), "{first:?}"),
+        other => panic!("expected M, got {other:?}"),
+    }
+}
+
+#[test]
+fn transform_origin_child_default_is_reference_corner() {
+    let rect = el(
+        "rect",
+        &[("x", "10"), ("y", "20"), ("width", "20"), ("height", "30"), ("transform", "rotate(90)")],
+        vec![],
+    );
+    let root = el("svg", &[("width", "200"), ("height", "100")], vec![rect]);
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    // Default origin (0, 0): (10, 20) rotated 90° -> (-20, 10).
+    match parsed.scene.shapes[0].path[0] {
+        PathCmd::M(x, y) => assert!(close(x, -20.0) && close(y, 10.0), "{x},{y}"),
+        other => panic!("expected M, got {other:?}"),
+    }
+}
+
+#[test]
+fn css_and_style_override_presentation_attributes() {
+    let mut rect = el(
+        "rect",
+        &[("x", "0"), ("y", "0"), ("width", "10"), ("height", "10"), ("fill", "#f00")],
+        vec![],
+    );
+    rect.css = vec![("fill".into(), "#00f".into())];
+    let root = el("svg", &[], vec![rect]);
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.scene.shapes[0].fill, SvgPaint::color([0.0, 0.0, 1.0, 1.0]));
+
+    // Inline `style` attribute beats both.
+    let rect2 = el(
+        "rect",
+        &[
+            ("x", "0"),
+            ("y", "0"),
+            ("width", "10"),
+            ("height", "10"),
+            ("fill", "#f00"),
+            ("style", "fill: #0f0; opacity: 0.5"),
+        ],
+        vec![],
+    );
+    let mut rect2 = rect2;
+    rect2.css = vec![("fill".into(), "#00f".into())];
+    let root2 = el("svg", &[], vec![rect2]);
+    let parsed2 = build_scene(&root2);
+    assert!(parsed2.diagnostics.is_empty(), "{:?}", parsed2.diagnostics);
+    assert_eq!(parsed2.scene.shapes[0].fill, SvgPaint::color([0.0, 1.0, 0.0, 1.0]));
+    assert!(close(parsed2.scene.shapes[0].opacity, 0.5));
+}
+
+#[test]
+fn element_animation_metadata_and_chain() {
+    let mut rect =
+        el("rect", &[("x", "10"), ("y", "20"), ("width", "40"), ("height", "30")], vec![]);
+    rect.animations =
+        vec![morph_svg::SvgAnimConfig { name: "spin".into(), duration: 2.0, ..Default::default() }];
+    let root = el("svg", &[("width", "200"), ("height", "100")], vec![rect]);
+    let parsed = build_scene(&root);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert!(parsed.scene.has_feature("animate_css"));
+    assert_eq!(parsed.scene.elements.len(), 2);
+    assert_eq!(parsed.scene.elements[1].animations[0].name, "spin");
+    let chain = &parsed.scene.shapes[0].chain;
+    assert_eq!(chain.len(), 2);
+    assert!(chain[0].is_root);
+    assert_eq!(chain[1].element, 1);
 }

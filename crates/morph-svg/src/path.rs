@@ -629,8 +629,24 @@ fn cubic_extrema(a: f32, b: f32, c: f32, d: f32, f: &mut dyn FnMut(f32)) {
     }
 }
 
-/// Parse an SVG `transform` list into a 2D affine matrix.
+/// Parse an SVG `transform` list into a 2D affine matrix. Percentages are
+/// rejected (the attribute grammar has none).
 pub fn parse_transform(s: &str) -> Result<crate::scene::Matrix, String> {
+    parse_transform_impl(s, [0.0, 0.0], false)
+}
+
+/// Parse a CSS `transform` value where `translate()` lengths may be
+/// percentages, resolved against `bases` (`[width, height]` of the
+/// reference box). Percentages anywhere else are an error.
+pub fn parse_transform_pct(s: &str, bases: [f32; 2]) -> Result<crate::scene::Matrix, String> {
+    parse_transform_impl(s, bases, true)
+}
+
+fn parse_transform_impl(
+    s: &str,
+    bases: [f32; 2],
+    allow_pct: bool,
+) -> Result<crate::scene::Matrix, String> {
     use crate::scene::Matrix;
     let mut total = Matrix::IDENTITY;
     let bytes = s.as_bytes();
@@ -666,7 +682,11 @@ pub fn parse_transform(s: &str) -> Result<crate::scene::Matrix, String> {
         }
         let args_str = &s[arg_start..i];
         i += 1; // ')'
-        let args = parse_number_list(args_str)?;
+        let args = if allow_pct && name == "translate" {
+            parse_number_list_pct(args_str, bases)?
+        } else {
+            parse_number_list(args_str)?
+        };
         let local = match name {
             "translate" => match args.as_slice() {
                 [tx] => Matrix::translate(*tx, 0.0),
@@ -709,11 +729,54 @@ pub fn parse_transform(s: &str) -> Result<crate::scene::Matrix, String> {
     Ok(total)
 }
 
+fn parse_number_list_pct(s: &str, bases: [f32; 2]) -> Result<Vec<f32>, String> {
+    let mut scanner = Scanner::new(s);
+    let mut out = Vec::new();
+    while scanner.has_number() {
+        let index = out.len();
+        let value = scanner.number()?;
+        // `px` (and other absolute units) suffixes are accepted and ignored,
+        // matching CSS length syntax in user units.
+        if scanner.pos < scanner.bytes.len() && scanner.bytes[scanner.pos].is_ascii_alphabetic() {
+            while scanner.pos < scanner.bytes.len()
+                && scanner.bytes[scanner.pos].is_ascii_alphabetic()
+            {
+                scanner.pos += 1;
+            }
+            out.push(value);
+            continue;
+        }
+        if scanner.pos < scanner.bytes.len() && scanner.bytes[scanner.pos] == b'%' {
+            scanner.pos += 1;
+            let basis = match index {
+                0 => bases[0],
+                1 => bases[1],
+                _ => return Err("percentages are only valid for `translate` x/y".into()),
+            };
+            out.push(value / 100.0 * basis);
+        } else {
+            out.push(value);
+        }
+    }
+    scanner.skip_sep();
+    if scanner.pos != scanner.bytes.len() {
+        return Err(format!("invalid number list `{s}`"));
+    }
+    Ok(out)
+}
+
 fn parse_number_list(s: &str) -> Result<Vec<f32>, String> {
     let mut scanner = Scanner::new(s);
     let mut out = Vec::new();
     while scanner.has_number() {
-        out.push(scanner.number()?);
+        let value = scanner.number()?;
+        // Swallow an absolute-unit suffix (`px`, `pt`, ...): CSS transforms
+        // carry units where SVG attributes are unitless; both mean user units.
+        while scanner.pos < scanner.bytes.len() && scanner.bytes[scanner.pos].is_ascii_alphabetic()
+        {
+            scanner.pos += 1;
+        }
+        out.push(value);
     }
     scanner.skip_sep();
     if scanner.pos != scanner.bytes.len() {

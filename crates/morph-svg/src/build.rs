@@ -10,14 +10,14 @@ use std::collections::HashMap;
 
 use crate::paint::{parse_paint_value, parse_stop_color, PaintValue};
 use crate::path::{
-    ellipse_path, parse_path_data, parse_points, parse_transform, path_bbox, rect_path,
-    rounded_rect_path,
+    ellipse_path, parse_path_data, parse_points, parse_transform, parse_transform_pct, path_bbox,
+    rect_path, rounded_rect_path,
 };
 use crate::scene::{
     FillRule, LengthAdjust, LineCap, LineJoin, Matrix, ParsedSvg, PathCmd, PreserveAlign,
-    PreserveAspectRatio, SvgClipShape, SvgDiagnostic, SvgElement, SvgGradient, SvgGradientKind,
-    SvgGradientStop, SvgImage, SvgMask, SvgPaint, SvgPattern, SvgScene, SvgShape, SvgSpread,
-    SvgText, TextAnchor,
+    PreserveAspectRatio, SvgChainEntry, SvgClipShape, SvgDiagnostic, SvgElement, SvgElementAnim,
+    SvgGradient, SvgGradientKind, SvgGradientStop, SvgImage, SvgMask, SvgPaint, SvgPattern,
+    SvgScene, SvgShape, SvgSpread, SvgStateStyle, SvgText, SvgTransformBox, TextAnchor,
 };
 
 /// Attributes understood as SVG presentation properties on any element.
@@ -35,6 +35,9 @@ const STYLE_ATTRS: &[&str] = &[
     "stroke-dashoffset",
     "opacity",
     "transform",
+    "transform-box",
+    "transform-origin",
+    "color",
     "clip-path",
     "mask",
     "font-size",
@@ -137,6 +140,11 @@ struct Ctx {
     clips: Vec<ClipRef>,
     masks: Vec<MaskRef>,
     viewport: [f32; 2],
+    /// Nearest SVG viewport's view-box rect `[x, y, w, h]` in the current
+    /// user space (the `transform-box: view-box` reference box).
+    view_rect: [f32; 4],
+    /// Element chain (root → current element) for animation recomposition.
+    chain: Vec<SvgChainEntry>,
     font_size: f32,
     font_weight_bold: bool,
     font_family: String,
@@ -162,6 +170,8 @@ impl Default for Ctx {
             clips: Vec::new(),
             masks: Vec::new(),
             viewport: [300.0, 150.0],
+            view_rect: [0.0, 0.0, 300.0, 150.0],
+            chain: Vec::new(),
             font_size: 16.0,
             font_weight_bold: false,
             font_family: String::new(),
@@ -172,6 +182,9 @@ impl Default for Ctx {
 
 struct State<'a> {
     ids: HashMap<String, &'a SvgElement>,
+    /// Pre-order element index by identity (`*const SvgElement as usize`).
+    index_map: HashMap<usize, u32>,
+    elements: Vec<SvgElementAnim>,
     viewport: [f32; 2],
     gradients: Vec<SvgGradient>,
     clips: Vec<Vec<SvgClipShape>>,
@@ -218,8 +231,17 @@ impl<'a> State<'a> {
 pub fn build_scene(root: &SvgElement) -> ParsedSvg {
     let mut ids = HashMap::new();
     collect_ids(root, &mut ids);
+    // Pre-order element enumeration (root first) + Phase-2 animation table.
+    let mut order: Vec<&SvgElement> = Vec::new();
+    collect_order(root, &mut order);
+    let mut index_map: HashMap<usize, u32> = HashMap::new();
+    for (i, el) in order.iter().enumerate() {
+        index_map.entry(*el as *const SvgElement as usize).or_insert(i as u32);
+    }
     let mut state = State {
         ids,
+        index_map,
+        elements: Vec::new(),
         viewport: [300.0, 150.0],
         gradients: Vec::new(),
         clips: Vec::new(),
@@ -243,13 +265,25 @@ pub fn build_scene(root: &SvgElement) -> ParsedSvg {
         pattern_stack: Vec::new(),
     };
 
+    state.elements = order
+        .iter()
+        .map(|el| SvgElementAnim {
+            tag: el.tag.clone(),
+            line: el.line,
+            animations: el.animations.clone(),
+            transition_duration: el.transition_duration,
+            transition_easing: el.transition_easing.clone(),
+            hover: state_style_from_decls(&mut state, el, &el.hover_css),
+            active: state_style_from_decls(&mut state, el, &el.active_css),
+        })
+        .collect();
+
     if root.tag != "svg" {
         state.error(root, "SVG root must be `<svg>`");
     } else {
         let attrs = norm_attrs(root);
         validate_attrs(&mut state, root, &attrs, &["viewBox", "preserveAspectRatio"], true);
         let mut ctx = Ctx::default();
-        apply_style(&mut state, root, &attrs, &mut ctx);
         let view_box = match attr_map(&attrs).get("viewBox") {
             Some(v) => match parse_view_box(v) {
                 Ok(vb) => Some(vb),
@@ -272,6 +306,8 @@ pub fn build_scene(root: &SvgElement) -> ParsedSvg {
         };
         state.viewport = root_viewport(&attrs, view_box);
         ctx.viewport = state.viewport;
+        ctx.view_rect = view_box.unwrap_or([0.0, 0.0, state.viewport[0], state.viewport[1]]);
+        apply_style(&mut state, root, &attrs, &mut ctx, true);
         for child in &root.children {
             walk(child, &ctx, &mut state);
         }
@@ -306,6 +342,9 @@ pub fn build_scene(root: &SvgElement) -> ParsedSvg {
         if state.used_nested {
             features.push("nested".into());
         }
+        if scene_uses_css_animation(&order) {
+            features.push("animate_css".into());
+        }
         let scene = SvgScene {
             view_box,
             preserve_aspect_ratio: preserve,
@@ -315,6 +354,7 @@ pub fn build_scene(root: &SvgElement) -> ParsedSvg {
             masks: std::mem::take(&mut state.masks),
             patterns: std::mem::take(&mut state.patterns),
             images: std::mem::take(&mut state.images),
+            elements: std::mem::take(&mut state.elements),
             features,
         };
         return ParsedSvg { scene, diagnostics: state.diags };
@@ -330,10 +370,94 @@ pub fn build_scene(root: &SvgElement) -> ParsedSvg {
             masks: Vec::new(),
             patterns: Vec::new(),
             images: Vec::new(),
+            elements: std::mem::take(&mut state.elements),
             features: vec!["path".into()],
         },
         diagnostics: state.diags,
     }
+}
+
+/// True when any element carries CSS animation/transition state or static
+/// `transform-box`/`transform-origin` declarations (Phase 2 capability).
+fn scene_uses_css_animation(order: &[&SvgElement]) -> bool {
+    order.iter().any(|el| {
+        !el.animations.is_empty()
+            || el.transition_duration > 0.0
+            || !el.hover_css.is_empty()
+            || !el.active_css.is_empty()
+            || el.css.iter().any(|(k, _)| k == "transform-box" || k == "transform-origin")
+    })
+}
+
+fn collect_order<'a>(el: &'a SvgElement, out: &mut Vec<&'a SvgElement>) {
+    out.push(el);
+    for child in &el.children {
+        collect_order(child, out);
+    }
+}
+
+/// Resolve a `:hover`/`:active` declaration list into typed Phase-2 state
+/// values. Paint-server (`url()`) targets are hard diagnostics: hover paint
+/// animation cannot resolve per-shape gradient matrices in this subset.
+fn state_style_from_decls(
+    state: &mut State<'_>,
+    el: &SvgElement,
+    decls: &[(String, String)],
+) -> SvgStateStyle {
+    let mut map: HashMap<&str, &str> = HashMap::new();
+    for (k, v) in decls {
+        map.insert(k.as_str(), v.as_str());
+    }
+    let mut out = SvgStateStyle::default();
+    let paint = |state: &mut State<'_>, prop: &str, raw: &str| -> Option<SvgPaint> {
+        match parse_paint_value(raw) {
+            Ok(PaintValue::Paint(p)) => Some(p),
+            Ok(PaintValue::Url { .. }) => {
+                state.error(
+                    el,
+                    format!("`{prop}` paint-server references in `:hover`/`:active` styles are not supported in the SVG Phase 2 subset"),
+                );
+                None
+            }
+            Err(e) => {
+                state.error(el, format!("invalid `{prop}` in state style: {e}"));
+                None
+            }
+        }
+    };
+    if let Some(v) = map.get("fill") {
+        out.fill = paint(state, "fill", v);
+    }
+    if let Some(v) = map.get("stroke") {
+        out.stroke = paint(state, "stroke", v);
+    }
+    if let Some(v) = map.get("fill-opacity") {
+        match parse_opacity(v) {
+            Ok(o) => out.fill_opacity = Some(o),
+            Err(e) => state.error(el, format!("invalid `fill-opacity` in state style: {e}")),
+        }
+    }
+    if let Some(v) = map.get("stroke-opacity") {
+        match parse_opacity(v) {
+            Ok(o) => out.stroke_opacity = Some(o),
+            Err(e) => state.error(el, format!("invalid `stroke-opacity` in state style: {e}")),
+        }
+    }
+    if let Some(v) = map.get("opacity") {
+        match parse_opacity(v) {
+            Ok(o) => out.opacity = Some(o),
+            Err(e) => state.error(el, format!("invalid `opacity` in state style: {e}")),
+        }
+    }
+    if let Some(v) = map.get("transform") {
+        // Validate (percentages against a unit basis; resolution happens at
+        // sample time against the reference box).
+        match parse_transform_pct(v, [100.0, 100.0]) {
+            Ok(_) => out.transform_css = Some((*v).to_string()),
+            Err(e) => state.error(el, format!("invalid `transform` in state style: {e}")),
+        }
+    }
+    out
 }
 
 fn root_viewport(attrs: &[(String, String)], view_box: Option<[f32; 4]>) -> [f32; 2] {
@@ -438,6 +562,8 @@ fn validate_attrs(
     for (key, _) in attrs {
         let k = key.as_str();
         if k == "id"
+            || k == "class"
+            || k == "style"
             || STYLE_ATTRS.contains(&k)
             || allowed.contains(&k)
             || (is_root && ROOT_IGNORED.contains(&k))
@@ -456,22 +582,347 @@ fn validate_exact(
 ) {
     for (key, _) in attrs {
         let k = key.as_str();
-        if k == "id" || allowed.contains(&k) {
+        if k == "id" || k == "class" || k == "style" || allowed.contains(&k) {
             continue;
         }
         state.error(el, format!("unsupported attribute `{k}` on `<{}>`", el.tag));
     }
 }
 
-fn apply_style(state: &mut State<'_>, el: &SvgElement, attrs: &[(String, String)], ctx: &mut Ctx) {
-    let map = attr_map(attrs);
-    // Transform first so clip-path/geometry-gradients see the element matrix.
-    if let Some(v) = map.get("transform") {
-        match parse_transform(v) {
-            Ok(m) => ctx.matrix = ctx.matrix.mul(&m),
-            Err(e) => state.error(el, format!("invalid `transform`: {e}")),
+/// Merge an element's cascade layers into one ordered declaration list:
+/// presentation attributes first, then builder-injected CSS declarations
+/// (weakest → strongest), then the inline `style` attribute. For the root
+/// `<svg>`, CSS-layer `transform`/`opacity` are dropped — the root node's
+/// own MorphNode pipeline owns them.
+fn merged_decls(
+    el: &SvgElement,
+    attrs: &[(String, String)],
+    is_root: bool,
+) -> Vec<(String, String)> {
+    let root_skip = |k: &str| is_root && (k == "transform" || k == "opacity");
+    let mut out: Vec<(String, String)> = attrs.to_vec();
+    for (k, v) in &el.css {
+        let ck = canonical_key(k);
+        if !root_skip(&ck) {
+            out.push((ck, v.clone()));
         }
     }
+    if let Some(style) = attrs.iter().find(|(k, _)| k == "style").map(|(_, v)| v.clone()) {
+        for (k, v) in parse_style_attr(&style) {
+            let ck = canonical_key(&k);
+            if !root_skip(&ck) {
+                out.push((ck, v));
+            }
+        }
+    }
+    out
+}
+
+fn merged_map(
+    el: &SvgElement,
+    attrs: &[(String, String)],
+    is_root: bool,
+) -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for (k, v) in merged_decls(el, attrs, is_root) {
+        map.insert(k, v);
+    }
+    map
+}
+
+fn parse_style_attr(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for decl in raw.split(';') {
+        if let Some((k, v)) = decl.split_once(':') {
+            let k = k.trim().to_string();
+            let v = v.trim().to_string();
+            if !k.is_empty() {
+                out.push((k, v));
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy)]
+enum OriginComp {
+    Pct(f32),
+    Len(f32),
+}
+
+impl OriginComp {
+    fn resolve(self, basis: f32) -> f32 {
+        match self {
+            OriginComp::Pct(f) => f * basis,
+            OriginComp::Len(v) => v,
+        }
+    }
+}
+
+fn parse_origin_token(tok: &str) -> Result<OriginComp, String> {
+    let lower = tok.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "left" | "top" => return Ok(OriginComp::Pct(0.0)),
+        "center" => return Ok(OriginComp::Pct(0.5)),
+        "right" | "bottom" => return Ok(OriginComp::Pct(1.0)),
+        _ => {}
+    }
+    if let Some(num) = lower.strip_suffix('%') {
+        let v: f32 =
+            num.trim().parse().map_err(|_| format!("invalid `transform-origin` `{tok}`"))?;
+        return Ok(OriginComp::Pct(v / 100.0));
+    }
+    parse_length_basis(tok, 0.0)
+        .map(OriginComp::Len)
+        .map_err(|e| format!("invalid `transform-origin` `{tok}`: {e}"))
+}
+
+/// Resolve the SVG2 `transform-box` reference rect and `transform-origin`
+/// point for an element, in the element's local (parent) user space.
+/// Defaults: box = view-box; origin = `0 0` (reference-box corner), except
+/// the root `<svg>` whose default origin is the reference-box center.
+fn resolve_origin(
+    state: &mut State<'_>,
+    el: &SvgElement,
+    map: &HashMap<String, String>,
+    attrs: &[(String, String)],
+    ctx: &Ctx,
+    is_root: bool,
+) -> ([f32; 2], [f32; 4]) {
+    let box_kind = match map.get("transform-box") {
+        Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "view-box" => SvgTransformBox::ViewBox,
+            "fill-box" | "border-box" | "content-box" | "padding-box" => SvgTransformBox::FillBox,
+            other => {
+                state.error(
+                    el,
+                    format!("invalid `transform-box` `{other}` (expected view-box or fill-box)"),
+                );
+                SvgTransformBox::ViewBox
+            }
+        },
+        None => SvgTransformBox::ViewBox,
+    };
+    let ref_rect = match box_kind {
+        SvgTransformBox::ViewBox => ctx.view_rect,
+        SvgTransformBox::FillBox => {
+            element_bbox(state, el, attrs, ctx.viewport).unwrap_or(ctx.view_rect)
+        }
+    };
+    let default_comp = if is_root { OriginComp::Pct(0.5) } else { OriginComp::Len(0.0) };
+    let (cx, cy) = match map.get("transform-origin") {
+        Some(v) => {
+            let toks: Vec<&str> = v.split_whitespace().collect();
+            let parsed = (|| -> Result<(OriginComp, OriginComp), String> {
+                match toks.as_slice() {
+                    [one] => Ok((parse_origin_token(one)?, OriginComp::Pct(0.5))),
+                    [x, y] => Ok((parse_origin_token(x)?, parse_origin_token(y)?)),
+                    _ => Err(format!("invalid `transform-origin` `{v}` (expected 1 or 2 values)")),
+                }
+            })();
+            match parsed {
+                Ok(pair) => pair,
+                Err(e) => {
+                    state.error(el, e);
+                    (default_comp, default_comp)
+                }
+            }
+        }
+        None => (default_comp, default_comp),
+    };
+    ([ref_rect[0] + cx.resolve(ref_rect[2]), ref_rect[1] + cy.resolve(ref_rect[3])], ref_rect)
+}
+
+/// The element's own static `transform` (no origin wrap) from its merged
+/// declarations; identity when absent/invalid/`none`.
+fn plain_transform(el: &SvgElement, attrs: &[(String, String)], bases: [f32; 2]) -> Matrix {
+    let map = merged_map(el, attrs, false);
+    match map.get("transform") {
+        Some(v) if !v.trim().eq_ignore_ascii_case("none") => {
+            parse_transform_pct(v, bases).unwrap_or(Matrix::IDENTITY)
+        }
+        _ => Matrix::IDENTITY,
+    }
+}
+
+fn transform_bbox(bbox: [f32; 4], m: &Matrix) -> [f32; 4] {
+    let [x, y, w, h] = bbox;
+    let corners = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (cx, cy) in corners {
+        let (tx, ty) = m.apply(cx, cy);
+        min_x = min_x.min(tx);
+        min_y = min_y.min(ty);
+        max_x = max_x.max(tx);
+        max_y = max_y.max(ty);
+    }
+    [min_x, min_y, max_x - min_x, max_y - min_y]
+}
+
+fn union_bbox(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
+    match a {
+        None => Some(b),
+        Some([ax, ay, aw, ah]) => {
+            let min_x = ax.min(b[0]);
+            let min_y = ay.min(b[1]);
+            let max_x = (ax + aw).max(b[0] + b[2]);
+            let max_y = (ay + ah).max(b[1] + b[3]);
+            Some([min_x, min_y, max_x - min_x, max_y - min_y])
+        }
+    }
+}
+
+/// Geometry bounding box of an element's subtree in the element's local
+/// (pre-own-transform) user space — the `fill-box` reference rect. Invalid
+/// geometry yields `None` (the real walk reports the diagnostic).
+fn element_bbox(
+    state: &mut State<'_>,
+    el: &SvgElement,
+    attrs: &[(String, String)],
+    viewport: [f32; 2],
+) -> Option<[f32; 4]> {
+    element_bbox_inner(state, el, attrs, viewport, 0)
+}
+
+fn element_bbox_inner(
+    state: &mut State<'_>,
+    el: &SvgElement,
+    attrs: &[(String, String)],
+    viewport: [f32; 2],
+    depth: usize,
+) -> Option<[f32; 4]> {
+    if depth > 32 {
+        return None; // cyclic `<use>` reference; the walk reports it
+    }
+    let map = merged_map(el, attrs, false);
+    let map_ref: HashMap<&str, &str> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    match el.tag.as_str() {
+        "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
+            let (path, _) = build_shape_path(state, el, &el.tag, &map_ref, viewport).ok()?;
+            path_bbox(&path)
+        }
+        "text" => {
+            let len = |name: &str, basis: f32| -> f32 {
+                map.get(name).and_then(|v| parse_length_basis(v, basis).ok()).unwrap_or(0.0)
+            };
+            let fs = map
+                .get("font-size")
+                .and_then(|v| parse_font_size(v, 16.0).ok())
+                .filter(|v| *v > 0.0)
+                .unwrap_or(16.0);
+            let x = len("x", viewport[0]) + len("dx", viewport[0]);
+            let y = len("y", viewport[1]) + len("dy", viewport[1]);
+            let w = (normalize_svg_text(&el.text).chars().count() as f32) * fs * 0.55;
+            Some([x, y - fs, w, fs])
+        }
+        "image" => {
+            let len = |name: &str, basis: f32| -> f32 {
+                map.get(name).and_then(|v| parse_length_basis(v, basis).ok()).unwrap_or(0.0)
+            };
+            Some([
+                len("x", viewport[0]),
+                len("y", viewport[1]),
+                len("width", viewport[0]),
+                len("height", viewport[1]),
+            ])
+        }
+        "use" => {
+            let href = map.get("href").or_else(|| map.get("xlink:href"))?;
+            let id = href.trim().strip_prefix('#')?;
+            let target = state.ids.get(id).copied()?;
+            let tb = element_bbox_inner(state, target, &norm_attrs(target), viewport, depth + 1)?;
+            let x =
+                map.get("x").and_then(|v| parse_length_basis(v, viewport[0]).ok()).unwrap_or(0.0);
+            let y =
+                map.get("y").and_then(|v| parse_length_basis(v, viewport[1]).ok()).unwrap_or(0.0);
+            Some(transform_bbox(tb, &Matrix::translate(x, y)))
+        }
+        "g" | "symbol" | "defs" | "svg" => {
+            let mut acc: Option<[f32; 4]> = None;
+            for child in &el.children {
+                if child.tag == "title" || child.tag == "desc" {
+                    continue;
+                }
+                let Some(cb) =
+                    element_bbox_inner(state, child, &norm_attrs(child), viewport, depth + 1)
+                else {
+                    continue;
+                };
+                let cm = plain_transform(child, &norm_attrs(child), viewport);
+                acc = union_bbox(acc, transform_bbox(cb, &cm));
+            }
+            if el.tag == "svg" {
+                // Nested viewport: contents live behind translate(x,y)*fit.
+                if let Some(inner) = acc {
+                    let x = map
+                        .get("x")
+                        .and_then(|v| parse_length_basis(v, viewport[0]).ok())
+                        .unwrap_or(0.0);
+                    let y = map
+                        .get("y")
+                        .and_then(|v| parse_length_basis(v, viewport[1]).ok())
+                        .unwrap_or(0.0);
+                    let fit = match map.get("viewBox").and_then(|v| parse_view_box(v).ok()) {
+                        Some(vb) => {
+                            let w = map
+                                .get("width")
+                                .and_then(|v| parse_length_basis(v, viewport[0]).ok())
+                                .unwrap_or(viewport[0]);
+                            let h = map
+                                .get("height")
+                                .and_then(|v| parse_length_basis(v, viewport[1]).ok())
+                                .unwrap_or(viewport[1]);
+                            let par = map
+                                .get("preserveAspectRatio")
+                                .and_then(|v| parse_preserve_aspect_ratio(v).ok())
+                                .unwrap_or_default();
+                            view_box_matrix(vb, w, h, par)
+                        }
+                        None => Matrix::IDENTITY,
+                    };
+                    let m = Matrix::translate(x, y).mul(&fit);
+                    return Some(transform_bbox(inner, &m));
+                }
+            }
+            acc
+        }
+        _ => None,
+    }
+}
+
+fn apply_style(
+    state: &mut State<'_>,
+    el: &SvgElement,
+    attrs: &[(String, String)],
+    ctx: &mut Ctx,
+    is_root: bool,
+) {
+    let map = merged_map(el, attrs, is_root);
+    // Transform first so clip-path/geometry-gradients see the element matrix.
+    // SVG2 origin semantics: the parsed transform is wrapped by
+    // T(origin) × M × T(−origin) with the origin resolved against the
+    // transform-box reference rect in local user space.
+    let (origin, ref_rect) = resolve_origin(state, el, &map, attrs, ctx, is_root);
+    let transform_css = map.get("transform").cloned().unwrap_or_default();
+    let plain = if transform_css.is_empty() || transform_css.trim().eq_ignore_ascii_case("none") {
+        Matrix::IDENTITY
+    } else {
+        match parse_transform_pct(&transform_css, [ref_rect[2], ref_rect[3]]) {
+            Ok(m) => m,
+            Err(e) => {
+                state.error(el, format!("invalid `transform`: {e}"));
+                Matrix::IDENTITY
+            }
+        }
+    };
+    let own = Matrix::translate(origin[0], origin[1])
+        .mul(&plain)
+        .mul(&Matrix::translate(-origin[0], -origin[1]));
+    ctx.matrix = ctx.matrix.mul(&own);
+    let mut opacity_factor = 1.0f32;
     if let Some(v) = map.get("fill") {
         match parse_paint_value(v) {
             Ok(PaintValue::Paint(p)) => ctx.fill = PaintSpec::Paint(p),
@@ -587,7 +1038,10 @@ fn apply_style(state: &mut State<'_>, el: &SvgElement, attrs: &[(String, String)
     }
     if let Some(v) = map.get("opacity") {
         match parse_opacity(v) {
-            Ok(o) => ctx.opacity *= o,
+            Ok(o) => {
+                opacity_factor = o;
+                ctx.opacity *= o;
+            }
             Err(e) => state.error(el, format!("invalid `opacity`: {e}")),
         }
     }
@@ -614,6 +1068,24 @@ fn apply_style(state: &mut State<'_>, el: &SvgElement, attrs: &[(String, String)
             }
         }
     }
+    // Record this element's chain instance for Phase-2 recomposition.
+    let element_index =
+        state.index_map.get(&(el as *const SvgElement as usize)).copied().unwrap_or(0);
+    ctx.chain.push(SvgChainEntry {
+        element: element_index,
+        own_matrix: [own.a, own.b, own.c, own.d, own.e, own.f],
+        plain_matrix: [plain.a, plain.b, plain.c, plain.d, plain.e, plain.f],
+        transform_css: if plain == Matrix::IDENTITY { String::new() } else { transform_css },
+        entry_matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        origin,
+        ref_size: [ref_rect[2], ref_rect[3]],
+        static_opacity: opacity_factor,
+        has_fill: map.contains_key("fill"),
+        has_stroke: map.contains_key("stroke"),
+        has_fill_opacity: map.contains_key("fill-opacity"),
+        has_stroke_opacity: map.contains_key("stroke-opacity"),
+        is_root,
+    });
 }
 
 fn parse_url_id(raw: &str) -> Result<String, String> {
@@ -663,7 +1135,7 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
             let attrs = norm_attrs(el);
             validate_attrs(state, el, &attrs, &[], false);
             let mut ctx = clone_ctx(parent);
-            apply_style(state, el, &attrs, &mut ctx);
+            apply_style(state, el, &attrs, &mut ctx, false);
             for child in &el.children {
                 walk(child, &ctx, state);
             }
@@ -728,7 +1200,7 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
             };
             validate_attrs(state, el, &attrs, geometry, false);
             let mut ctx = clone_ctx(parent);
-            apply_style(state, el, &attrs, &mut ctx);
+            apply_style(state, el, &attrs, &mut ctx, false);
             let map = attr_map(&attrs);
             match build_shape_path(state, el, tag, &map, ctx.viewport) {
                 Ok((path, used_arc)) => {
@@ -771,6 +1243,7 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
                         clips,
                         masks,
                         text: None,
+                        chain: ctx.chain.clone(),
                     });
                 }
                 Err(e) => state.error(el, e),
@@ -791,7 +1264,7 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
                 }
             }
             let mut ctx = clone_ctx(parent);
-            apply_style(state, el, &attrs, &mut ctx);
+            apply_style(state, el, &attrs, &mut ctx, false);
             let map = attr_map(&attrs);
             let x = parse_optional_len(state, el, &map, "x", ctx.viewport[0]);
             let y = parse_optional_len(state, el, &map, "y", ctx.viewport[1]);
@@ -868,13 +1341,14 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
                     text_length,
                     length_adjust,
                 }),
+                chain: ctx.chain.clone(),
             });
         }
         "image" => {
             let attrs = norm_attrs(el);
             validate_attrs(state, el, &attrs, IMAGE_ATTRS, false);
             let mut ctx = clone_ctx(parent);
-            apply_style(state, el, &attrs, &mut ctx);
+            apply_style(state, el, &attrs, &mut ctx, false);
             let map = attr_map(&attrs);
             let Some(href) = map
                 .get("href")
@@ -964,6 +1438,7 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
                 clips,
                 masks,
                 text: None,
+                chain: ctx.chain.clone(),
             });
         }
         "use" => {
@@ -976,11 +1451,17 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
                 false,
             );
             let mut ctx = clone_ctx(parent);
-            apply_style(state, el, &attrs, &mut ctx);
+            apply_style(state, el, &attrs, &mut ctx, false);
             let map = attr_map(&attrs);
             let x = parse_optional_len(state, el, &map, "x", ctx.viewport[0]);
             let y = parse_optional_len(state, el, &map, "y", ctx.viewport[1]);
             ctx.matrix = ctx.matrix.mul(&Matrix::translate(x, y));
+            if let Some(last) = ctx.chain.last_mut() {
+                last.entry_matrix = {
+                    let t = Matrix::translate(x, y);
+                    [t.a, t.b, t.c, t.d, t.e, t.f]
+                };
+            }
             let Some(href) = map.get("href").or_else(|| map.get("xlink:href")) else {
                 state.error(el, "`<use>` requires an `href=\"#id\"` reference");
                 return;
@@ -1015,7 +1496,7 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
                 false,
             );
             let mut ctx = clone_ctx(parent);
-            apply_style(state, el, &attrs, &mut ctx);
+            apply_style(state, el, &attrs, &mut ctx, false);
             let map = attr_map(&attrs);
             let x = parse_optional_len(state, el, &map, "x", ctx.viewport[0]);
             let y = parse_optional_len(state, el, &map, "y", ctx.viewport[1]);
@@ -1078,6 +1559,13 @@ fn walk(el: &SvgElement, parent: &Ctx, state: &mut State<'_>) {
                 None => Matrix::IDENTITY,
             };
             ctx.matrix = base_matrix.mul(&Matrix::translate(x, y)).mul(&fit);
+            {
+                let entry = Matrix::translate(x, y).mul(&fit);
+                if let Some(last) = ctx.chain.last_mut() {
+                    last.entry_matrix = [entry.a, entry.b, entry.c, entry.d, entry.e, entry.f];
+                }
+            }
+            ctx.view_rect = view_box.unwrap_or([0.0, 0.0, width, height]);
             ctx.viewport = match view_box {
                 Some(vb) if vb[2] > 0.0 && vb[3] > 0.0 => [vb[2], vb[3]],
                 _ => [width, height],
@@ -1108,7 +1596,7 @@ fn render_reference(
         let attrs = norm_attrs(target);
         let mut ctx = clone_ctx(use_ctx);
         // The symbol's own presentation attributes act as inherited defaults.
-        apply_style(state, target, &attrs, &mut ctx);
+        apply_style(state, target, &attrs, &mut ctx, false);
         let map = attr_map(&attrs);
         // Establish the symbol viewport from `<use>` width/height (or the
         // symbol's own size / viewBox dimensions).
@@ -1134,6 +1622,9 @@ fn render_reference(
             };
             let fit = view_box_matrix(vb, w, h, par);
             ctx.matrix = ctx.matrix.mul(&fit);
+            if let Some(last) = ctx.chain.last_mut() {
+                last.entry_matrix = [fit.a, fit.b, fit.c, fit.d, fit.e, fit.f];
+            }
         }
         for child in &target.children {
             walk(child, &ctx, state);
@@ -1163,6 +1654,8 @@ fn clone_ctx(c: &Ctx) -> Ctx {
         clips: c.clips.clone(),
         masks: c.masks.clone(),
         viewport: c.viewport,
+        view_rect: c.view_rect,
+        chain: c.chain.clone(),
         font_size: c.font_size,
         font_weight_bold: c.font_weight_bold,
         font_family: c.font_family.clone(),
@@ -1375,7 +1868,7 @@ fn resolve_pattern(
     ctx.viewport = view_box.map_or(viewport, |vb| [vb[2], vb[3]]);
     ctx.matrix = content_matrix;
     let merged: Vec<(String, String)> = attrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    apply_style(state, target, &merged, &mut ctx);
+    apply_style(state, target, &merged, &mut ctx, false);
     ctx.clips.clear();
     ctx.masks.clear();
 
@@ -1544,7 +2037,9 @@ fn resolve_gradient(
             }
             let stop_attrs = norm_attrs(child);
             validate_exact(state, child, &stop_attrs, STOP_ATTRS);
-            let map = attr_map(&stop_attrs);
+            let merged = merged_map(child, &stop_attrs, false);
+            let map: HashMap<&str, &str> =
+                merged.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let offset = match map.get("offset") {
                 Some(v) => parse_stop_offset(v)?,
                 None => 0.0,
@@ -1823,7 +2318,7 @@ fn resolve_mask(
     let mut ctx = Ctx::default();
     ctx.viewport = viewport;
     ctx.matrix = content_matrix;
-    apply_style(state, target, &target_attrs, &mut ctx);
+    apply_style(state, target, &target_attrs, &mut ctx, false);
     ctx.clips.clear();
     ctx.masks.clear();
 

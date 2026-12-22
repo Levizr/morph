@@ -169,6 +169,62 @@ struct SvgClipShape {
     bool evenOdd = false;
 };
 
+// ── Phase 2: CSS animation metadata ─────────────────────────────
+// Plain data mirrors of the Rust scene types; the sampler in `ui/svg.h`
+// turns SvgAnimConfig into the shared CssAnimation timing model only when
+// MORPH_FEATURE_ANIMATION + MORPH_FEATURE_SVG_ANIMATE_CSS are compiled in.
+
+struct SvgAnimConfig {
+    std::string name;
+    float duration = 0.0f;
+    float delay = 0.0f;
+    float iterations = 1.0f;  // < 0 = infinite
+    uint8_t easing = 3;       // Easing index (Linear/EaseIn/EaseOut/EaseInOut)
+    uint8_t direction = 0;    // AnimDirection index
+    uint8_t fillMode = 0;     // AnimFillMode index
+    bool running = true;
+};
+
+struct SvgStateStyle {
+    bool hasFill = false;
+    SvgPaint fill;
+    bool hasStroke = false;
+    SvgPaint stroke;
+    bool hasFillOpacity = false;
+    float fillOpacity = 1.0f;
+    bool hasStrokeOpacity = false;
+    float strokeOpacity = 1.0f;
+    bool hasOpacity = false;
+    float opacity = 1.0f;  // the element's own opacity factor
+    bool hasTransform = false;
+    std::string transformCss;
+};
+
+struct SvgElementAnim {
+    std::string tag;
+    std::vector<SvgAnimConfig> animations;
+    float transitionDuration = 0.0f;
+    uint8_t transitionEasing = 3;  // Easing index
+    SvgStateStyle hover;
+    SvgStateStyle active;
+};
+
+struct SvgChainEntry {
+    uint32_t element = 0;
+    float ownMatrix[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    float plainMatrix[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    std::string transformCss;
+    float entryMatrix[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    float origin[2] = {0.0f, 0.0f};
+    float refSize[2] = {0.0f, 0.0f};
+    float staticOpacity = 1.0f;
+    bool hasFill = false;
+    bool hasStroke = false;
+    bool hasFillOpacity = false;
+    bool hasStrokeOpacity = false;
+    bool isRoot = false;
+};
+
 struct SvgShape {
     std::vector<SvgCmd> path;
     SvgPaint fill;
@@ -187,6 +243,9 @@ struct SvgShape {
     std::vector<uint32_t> masks;
     bool hasText = false;
     SvgText text;
+    // Element chain (root → leaf) for the Phase-2 sampler; empty for
+    // pattern/mask sub-shapes and statically lowered scenes.
+    std::vector<SvgChainEntry> chain;
 };
 
 struct SvgMask {

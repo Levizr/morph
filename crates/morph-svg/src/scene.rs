@@ -342,6 +342,174 @@ impl PreserveAlign {
     }
 }
 
+/// `transform-box` reference box (SVG2). `border-box`/`content-box`/
+/// `padding-box` on SVG elements without a CSS layout box fall back to
+/// `fill-box`, so only these two values survive lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SvgTransformBox {
+    #[default]
+    ViewBox,
+    FillBox,
+}
+
+/// One CSS `animation` configuration attached to an SVG element (Phase 2).
+/// Timing fields mirror the shared animation engine (`CssAnimation` in the
+/// runtime); the referenced `@keyframes` live in the window registry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgAnimConfig {
+    pub name: String,
+    pub duration: f32,
+    pub delay: f32,
+    /// `< 0` means infinite.
+    pub iterations: f32,
+    /// `linear` | `ease-in` | `ease-out` | `ease-in-out`.
+    pub easing: String,
+    /// `normal` | `reverse` | `alternate` | `alternate-reverse`.
+    pub direction: String,
+    /// `none` | `forwards` | `backwards` | `both`.
+    pub fill_mode: String,
+    pub running: bool,
+}
+
+impl Default for SvgAnimConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            duration: 0.0,
+            delay: 0.0,
+            iterations: 1.0,
+            easing: "linear".into(),
+            direction: "normal".into(),
+            fill_mode: "none".into(),
+            running: true,
+        }
+    }
+}
+
+/// Resolved `:hover`/`:active` presentation overrides for one SVG element.
+/// Only the Phase-2 animatable properties are kept; transition blending at
+/// runtime lerps from the element's static computed values to these targets.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SvgStateStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<SvgPaint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<SvgPaint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_opacity: Option<f32>,
+    /// The element's own `opacity` factor (not cumulative).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    /// Raw CSS `transform` value; percentages resolve against the chain
+    /// entry's reference-box size at sample time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform_css: Option<String>,
+}
+
+impl SvgStateStyle {
+    pub fn is_empty(&self) -> bool {
+        self.fill.is_none()
+            && self.stroke.is_none()
+            && self.fill_opacity.is_none()
+            && self.stroke_opacity.is_none()
+            && self.opacity.is_none()
+            && self.transform_css.is_none()
+    }
+}
+
+/// Per-element CSS animation/transition metadata (Phase 2), indexed by the
+/// pre-order element enumeration in [`SvgScene::elements`]. Static scenes
+/// carry one entry per element with empty animation lists.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SvgElementAnim {
+    pub tag: String,
+    pub line: usize,
+    #[serde(default)]
+    pub animations: Vec<SvgAnimConfig>,
+    #[serde(default)]
+    pub transition_duration: f32,
+    #[serde(default)]
+    pub transition_easing: String,
+    #[serde(default)]
+    pub hover: SvgStateStyle,
+    #[serde(default)]
+    pub active: SvgStateStyle,
+}
+
+/// One ancestor instance on a shape's element chain (root → leaf). The
+/// runtime recomposes the animated cumulative matrix from these entries:
+/// `cum = cum × own_matrix × entry_matrix` per entry, with `own_matrix`
+/// replaced by the sampled (origin-wrapped) transform while an animation or
+/// transition applies. `entry_matrix` carries the extra establishing matrix
+/// of `<use>` (x/y translate), nested `<svg>` (translate × viewBox fit), and
+/// `<symbol>` instantiation (viewBox fit).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SvgChainEntry {
+    /// Index into [`SvgScene::elements`].
+    pub element: u32,
+    /// Static own `transform` with the `transform-origin` wrap folded in.
+    pub own_matrix: [f32; 6],
+    /// Static own `transform` without the origin wrap (transition start).
+    #[serde(default)]
+    pub plain_matrix: [f32; 6],
+    /// The raw static `transform` CSS (empty = none); transition start value
+    /// for op-list interpolation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub transform_css: String,
+    #[serde(default)]
+    pub entry_matrix: [f32; 6],
+    /// Resolved `transform-origin` point in this element's local (parent)
+    /// user space.
+    pub origin: [f32; 2],
+    /// Reference-box size for `%` lengths inside animated transforms.
+    pub ref_size: [f32; 2],
+    /// The element's own `opacity` presentation factor (default 1).
+    pub static_opacity: f32,
+    /// Whether this element carries its own `fill` declaration (attribute,
+    /// CSS, or inline style) — blocks inherited paint animations below it.
+    #[serde(default)]
+    pub has_fill: bool,
+    #[serde(default)]
+    pub has_stroke: bool,
+    #[serde(default)]
+    pub has_fill_opacity: bool,
+    #[serde(default)]
+    pub has_stroke_opacity: bool,
+    /// True for the root `<svg>` entry: its `transform`/`opacity` animations
+    /// ride the normal `MorphNode` pipeline, never the scene sampler.
+    #[serde(default)]
+    pub is_root: bool,
+}
+
+impl SvgChainEntry {
+    fn identity_matrix() -> [f32; 6] {
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    }
+}
+
+impl Default for SvgChainEntry {
+    fn default() -> Self {
+        Self {
+            element: 0,
+            own_matrix: Self::identity_matrix(),
+            plain_matrix: Self::identity_matrix(),
+            transform_css: String::new(),
+            entry_matrix: Self::identity_matrix(),
+            origin: [0.0, 0.0],
+            ref_size: [0.0, 0.0],
+            static_opacity: 1.0,
+            has_fill: false,
+            has_stroke: false,
+            has_fill_opacity: false,
+            has_stroke_opacity: false,
+            is_root: false,
+        }
+    }
+}
+
 /// One painted leaf: a normalized path plus resolved presentation state.
 /// Groups, `<use>`, transforms, and style inheritance are already expanded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -374,6 +542,12 @@ pub struct SvgShape {
     /// expanded into `path` at runtime before rasterization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<SvgText>,
+    /// Element chain (root `<svg>` → leaf element) that produced this shape,
+    /// used by the Phase-2 CSS animation sampler to recompose animated
+    /// transforms/paints. Empty for unanimated pattern/mask/clip sub-shapes
+    /// and scenes lowered without CSS context tracking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<SvgChainEntry>,
 }
 
 impl SvgShape {
@@ -396,6 +570,7 @@ impl SvgShape {
             clips: Vec::new(),
             masks: Vec::new(),
             text: None,
+            chain: Vec::new(),
         }
     }
 }
@@ -443,6 +618,10 @@ pub struct SvgScene {
     /// Resolved raster image assets referenced by shapes.
     #[serde(default)]
     pub images: Vec<SvgImage>,
+    /// Per-element CSS animation metadata in pre-order document order
+    /// (root first). Empty when the scene was lowered without CSS context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<SvgElementAnim>,
     /// Capability names used by this scene (`path`, `arc`, `stroke`, `use`,
     /// `gradient`, `clip`, `mask`, `pattern`, `text`, `image`, `nested`).
     /// Codegen maps each to a `MORPH_FEATURE_SVG_*` define.
@@ -465,6 +644,20 @@ pub struct SvgElement {
     pub line: usize,
     /// Raw character data directly inside this element (used by `<text>`).
     pub text: String,
+    /// Cascade-resolved CSS declarations for this element (weakest first),
+    /// injected by the JSX builder from matching stylesheet rules, Tailwind,
+    /// and inline `style` (in that priority order). Merged over the
+    /// presentation attributes by the scene builder.
+    pub css: Vec<(String, String)>,
+    /// Winning `:hover` declarations (relevant presentation props only).
+    pub hover_css: Vec<(String, String)>,
+    /// Winning `:active` declarations (relevant presentation props only).
+    pub active_css: Vec<(String, String)>,
+    /// Parsed `animation` configurations from the merged declarations.
+    pub animations: Vec<SvgAnimConfig>,
+    /// Parsed `transition` duration/easing (0 = none).
+    pub transition_duration: f32,
+    pub transition_easing: String,
 }
 
 impl SvgElement {

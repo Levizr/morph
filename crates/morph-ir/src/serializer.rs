@@ -923,6 +923,7 @@ mod tests {
                     slice: false,
                 },
             }],
+            elements: vec![],
             features: vec!["path".to_string(), "gradient".to_string()],
         };
         window.nodes[0].node_type = "svg".to_string();

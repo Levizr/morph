@@ -227,7 +227,8 @@ impl FeatureSet {
             "min-width" | "max-width" | "min-height" | "max-height" => vec!["min_max"],
             "box-sizing" => vec!["border_box"],
             "margin" => vec!["margin_collapse"],
-            "transform" => vec!["transform"],
+            "transform" | "transform-box" => vec!["transform"],
+            "fill" | "stroke" | "fill-opacity" | "stroke-opacity" => vec!["svg_animate_css"],
             "animation" | "animation-name" | "animation-duration" => vec!["animation"],
             _ => vec![],
         }
@@ -664,6 +665,11 @@ impl FeatureSet {
         if self.features.contains("animation") {
             self.features.insert("transform".into());
         }
+        // SVG CSS animation samples through the shared keyframe engine.
+        if self.features.contains("svg_animate_css") {
+            self.features.insert("animation".into());
+            self.features.insert("svg".into());
+        }
     }
 
     /// Route-level ownership: any non-default parent/modal/role in a
@@ -887,6 +893,9 @@ impl FeatureSet {
             }
             if self.features.contains("svg_nested") {
                 d.push("MORPH_FEATURE_SVG_NESTED".into());
+            }
+            if self.features.contains("svg_animate_css") {
+                d.push("MORPH_FEATURE_SVG_ANIMATE_CSS".into());
             }
         }
         if self.features.contains("microtasks") {
@@ -1264,6 +1273,7 @@ mod tests {
             masks: Vec::new(),
             patterns: Vec::new(),
             images: Vec::new(),
+            elements: Vec::new(),
             features: vec!["path".into()],
         };
         node.svg_scene = Some(Box::new(scene.clone()));

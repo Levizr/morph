@@ -39,6 +39,7 @@ FT_LIBS="$(pkg-config --libs freetype2 harfbuzz 2>/dev/null || echo '-lfreetype 
     -DMORPH_FEATURE_SVG_TEXT \
     -DMORPH_FEATURE_SVG_IMAGE \
     -DMORPH_FEATURE_SVG_NESTED \
+    -DMORPH_FEATURE_SVG_ANIMATE_CSS \
     -DMORPH_FEATURE_HARFBUZZ \
     "$R/core/tests/svg_test.cpp" \
     "$R/vendor/stb_image.c" \

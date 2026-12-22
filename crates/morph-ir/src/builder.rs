@@ -4178,7 +4178,40 @@ impl IRBuilder {
                     return Ok(node);
                 }
                 if tag == "svg" {
-                    let scene = build_inline_svg_scene(tag, props, children, *line, &frame.module)?;
+                    // Root presentation CSS (fill/stroke/etc.) inherits into
+                    // the scene; root `transform`/`opacity` stay with the
+                    // MorphNode pipeline above. Hover paint state rides the
+                    // scene sampler's transition path.
+                    let mut root_css: Vec<(String, String)> = base_props
+                        .iter()
+                        .filter(|(p, _)| {
+                            SVG_CSS_PROPS.contains(&p.as_str())
+                                && !matches!(p.as_str(), "transform" | "opacity")
+                        })
+                        .map(|(p, v)| (p.clone(), v.clone()))
+                        .collect();
+                    root_css.sort();
+                    let mut root_hover_css: Vec<(String, String)> = hover_props
+                        .iter()
+                        .filter(|(p, _)| SVG_STATE_PROPS.contains(&p.as_str()))
+                        .map(|(p, v)| (p.clone(), v.clone()))
+                        .collect();
+                    root_hover_css.sort();
+                    let scene = build_inline_svg_scene(
+                        tag,
+                        props,
+                        children,
+                        *line,
+                        &frame.module,
+                        css_rules,
+                        keyframes,
+                        ancestors,
+                        &self.tailwind,
+                        &root_css,
+                        &root_hover_css,
+                        &node.animations.clone(),
+                        (node.transition_duration, node.transition_easing.clone()),
+                    )?;
                     node.node_type = "svg".into();
                     apply_svg_default_size(&mut node, &scene);
                     node.svg_scene = Some(Box::new(scene));
@@ -4425,6 +4458,16 @@ impl IRBuilder {
                         || prop == "row-gap"
                         || prop == "column-gap"
                     {
+                        raw.insert(prop.clone(), val.clone());
+                        continue;
+                    }
+                    // SVG paint/opacity ride raw CSS like transforms: the SVG
+                    // sampler parses and interpolates them (colors stay
+                    // unparsed here so `none`/`currentColor` survive).
+                    if matches!(
+                        prop.as_str(),
+                        "fill" | "stroke" | "fill-opacity" | "stroke-opacity"
+                    ) {
                         raw.insert(prop.clone(), val.clone());
                         continue;
                     }
@@ -6648,6 +6691,12 @@ fn is_animatable(prop: &str) -> bool {
             | "left"
             | "top"
             | "transform"
+            // SVG presentation attributes (Phase 2): sampled by the SVG
+            // element sampler, ignored by the MorphNode style sampler.
+            | "fill"
+            | "stroke"
+            | "fill-opacity"
+            | "stroke-opacity"
             // Grid tracks/placement/alignment are discretely animatable
             // (flip at the midpoint, like browsers): keyframes carry them
             // as raw CSS, the runtime snaps them.
@@ -6961,12 +7010,21 @@ fn apply_ua_defaults(style: &mut IRStyle, tag: &str) {
 /// stay with the normal node/style pipeline; everything else is lowered by
 /// `morph-svg` into normalized shapes, with hard diagnostics naming the
 /// offending element and source line.
+#[allow(clippy::too_many_arguments)]
 fn build_inline_svg_scene(
     tag: &str,
     props: &HashMap<String, morph_parser::JsxPropValue>,
     children: &[morph_parser::JsxNode],
     line: usize,
     module: &Path,
+    css_rules: &[(String, morph_parser::CssRule)],
+    keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    ancestors: &[AncestorHint],
+    tailwind: &TailwindResolver,
+    root_css: &[(String, String)],
+    root_hover_css: &[(String, String)],
+    root_animations: &[crate::node::IRAnimation],
+    root_transition: (f32, String),
 ) -> anyhow::Result<morph_svg::SvgScene> {
     let mut diagnostics: Vec<String> = Vec::new();
     let mut attrs = Vec::new();
@@ -7000,9 +7058,22 @@ fn build_inline_svg_scene(
     }
     attrs.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let (root_classes, root_id) = element_classes_id(props);
+    let mut child_ancestors =
+        vec![AncestorHint { tag: tag.to_string(), classes: root_classes, id: root_id }];
+    child_ancestors.extend(ancestors.iter().cloned());
     let mut child_elements = Vec::new();
     for child in children {
-        if let Some(el) = jsx_svg_element(child, tag, line, &mut diagnostics) {
+        if let Some(el) = jsx_svg_element_with_css(
+            child,
+            tag,
+            line,
+            &mut diagnostics,
+            &child_ancestors,
+            css_rules,
+            keyframes,
+            tailwind,
+        ) {
             child_elements.push(el);
         }
     }
@@ -7012,6 +7083,12 @@ fn build_inline_svg_scene(
         children: child_elements,
         line,
         text: String::new(),
+        css: root_css.to_vec(),
+        hover_css: root_hover_css.to_vec(),
+        active_css: Vec::new(),
+        animations: svg_root_anim_configs(root_animations, keyframes, tag, line, &mut diagnostics),
+        transition_duration: root_transition.0,
+        transition_easing: root_transition.1,
     };
     let parsed = morph_svg::build_scene(&root);
     for d in &parsed.diagnostics {
@@ -7106,6 +7183,7 @@ fn scan_jsx_svg_usage(node: &morph_parser::JsxNode, out: &mut InlineSvgUsage) {
                     children: child_elements,
                     line: *line,
                     text: String::new(),
+                    ..Default::default()
                 };
                 let parsed = morph_svg::build_scene(&root);
                 if parsed.diagnostics.is_empty() {
@@ -7173,6 +7251,7 @@ fn capability_default_label(feature: &str) -> String {
         "text" => "text".to_string(),
         "image" => "image".to_string(),
         "nested" => "svg".to_string(),
+        "animate_css" => "animation".to_string(),
         _ => "path".to_string(),
     }
 }
@@ -7301,9 +7380,20 @@ fn jsx_svg_element(
                     morph_parser::JsxPropValue::Bool => {
                         attrs.push((k.clone(), "true".to_string()))
                     }
-                    morph_parser::JsxPropValue::Style(_) => diagnostics.push(format!(
-                        "line {line}: <{tag}>: inline `style` on SVG children is not supported in the Phase 0 subset; use presentation attributes"
-                    )),
+                    morph_parser::JsxPropValue::Style(map) => {
+                        // Usage scanning has no CSS context: fold static
+                        // inline styles into a `style` attribute so the
+                        // scene builder still sees stroke/fill usage.
+                        let mut parts = Vec::new();
+                        for (k, v) in map {
+                            if let morph_parser::StyleValue::Static(s) = v {
+                                parts.push(format!("{}: {}", svg_style_key(k), s));
+                            }
+                        }
+                        if !parts.is_empty() {
+                            attrs.push(("style".to_string(), parts.join("; ")));
+                        }
+                    }
                     morph_parser::JsxPropValue::Expr(_)
                     | morph_parser::JsxPropValue::Ref(_)
                     | morph_parser::JsxPropValue::Template(_)
@@ -7332,6 +7422,7 @@ fn jsx_svg_element(
                 children: child_elements,
                 line: *line,
                 text,
+                ..Default::default()
             })
         }
         morph_parser::JsxNode::Fragment { line, .. }
@@ -7345,6 +7436,337 @@ fn jsx_svg_element(
         morph_parser::JsxNode::Expression(_) => {
             diagnostics.push(format!(
                 "line {parent_line}: <{parent_tag}>: dynamic SVG children are not supported in the Phase 0 subset"
+            ));
+            None
+        }
+    }
+}
+
+/// CSS properties the SVG scene builder consumes from an element's cascade
+/// (presentation attributes plus Phase-2 animation/transition plumbing).
+const SVG_CSS_PROPS: &[&str] = &[
+    "fill",
+    "fill-rule",
+    "fill-opacity",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "opacity",
+    "transform",
+    "transform-box",
+    "transform-origin",
+    "color",
+    "clip-path",
+    "mask",
+    "font-size",
+    "font-family",
+    "font-weight",
+    "text-anchor",
+    "stop-color",
+    "stop-opacity",
+];
+
+/// Properties carried into `:hover`/`:active` state styles (Phase 2).
+const SVG_STATE_PROPS: &[&str] =
+    &["fill", "stroke", "fill-opacity", "stroke-opacity", "opacity", "transform"];
+
+/// Canonicalize a JSX style-object key to a CSS property name
+/// (`fillOpacity` → `fill-opacity`; kebab keys pass through).
+fn svg_style_key(key: &str) -> String {
+    if key.contains('-') || key.chars().all(|c| !c.is_ascii_uppercase()) {
+        return key.to_string();
+    }
+    let mut out = String::with_capacity(key.len() + 4);
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn svg_anim_config(anim: &crate::node::IRAnimation) -> morph_svg::SvgAnimConfig {
+    morph_svg::SvgAnimConfig {
+        name: anim.name.clone(),
+        duration: anim.duration,
+        delay: anim.delay,
+        iterations: anim.iterations,
+        easing: anim.easing.clone(),
+        direction: anim.direction.clone(),
+        fill_mode: anim.fill_mode.clone(),
+        running: anim.play_state != "paused",
+    }
+}
+
+/// Keyframe properties an SVG element animation references that the Phase 2
+/// sampler cannot honor. `d` morphing is explicitly out of scope and paint
+/// server references cannot resolve per-shape at sample time; both are hard
+/// diagnostics rather than silent misrenders. Other listed properties are
+/// discrete/computed geometry the sampler does not carry.
+const SVG_UNSUPPORTED_ANIM_PROPS: &[&str] = &[
+    "stroke-width",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "fill-rule",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "transform-box",
+    "transform-origin",
+];
+
+fn svg_anim_configs_for(
+    merged: &HashMap<String, String>,
+    keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    tag: &str,
+    line: usize,
+    diagnostics: &mut Vec<String>,
+) -> Vec<morph_svg::SvgAnimConfig> {
+    let mut out = Vec::new();
+    let mut reported: HashSet<(String, String)> = HashSet::new();
+    for anim in parse_animations(merged).into_iter().filter(|a| keyframes.contains_key(&a.name)) {
+        if let Some(kfs) = keyframes.get(&anim.name) {
+            for kf in kfs {
+                for (prop, val) in &kf.properties {
+                    let problem = if prop == "d" {
+                        Some("animating `d` (path morphing) is not supported; keep `d` static and animate paint/transform/opacity instead".to_string())
+                    } else if matches!(prop.as_str(), "fill" | "stroke")
+                        && val.trim().to_ascii_lowercase().starts_with("url(")
+                    {
+                        Some(format!("animating `{prop}` to a paint-server reference is not supported; animate solid paints instead"))
+                    } else if SVG_UNSUPPORTED_ANIM_PROPS.contains(&prop.as_str()) {
+                        Some(format!("animating `{prop}` is not supported on SVG elements in the Phase 2 subset"))
+                    } else {
+                        None
+                    };
+                    if let Some(msg) = problem {
+                        if reported.insert((anim.name.clone(), prop.clone())) {
+                            diagnostics.push(format!(
+                                "line {line}: <{tag}>: animation `{}` {msg}",
+                                anim.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out.push(svg_anim_config(&anim));
+    }
+    out
+}
+
+/// Root `<svg>` animations whose keyframes touch SVG paint properties ride
+/// the scene sampler (the MorphNode sampler still owns transform/opacity).
+fn svg_root_anim_configs(
+    anims: &[crate::node::IRAnimation],
+    keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    tag: &str,
+    line: usize,
+    diagnostics: &mut Vec<String>,
+) -> Vec<morph_svg::SvgAnimConfig> {
+    let mut out = Vec::new();
+    for anim in anims {
+        let Some(kfs) = keyframes.get(&anim.name) else { continue };
+        let touches_paint = kfs.iter().any(|kf| {
+            kf.properties.keys().any(|p| {
+                matches!(p.as_str(), "fill" | "stroke" | "fill-opacity" | "stroke-opacity")
+            })
+        });
+        if !touches_paint {
+            continue;
+        }
+        let mut reported = false;
+        for kf in kfs {
+            for (prop, val) in &kf.properties {
+                if matches!(prop.as_str(), "fill" | "stroke")
+                    && val.trim().to_ascii_lowercase().starts_with("url(")
+                    && !reported
+                {
+                    reported = true;
+                    diagnostics.push(format!(
+                        "line {line}: <{tag}>: animation `{}` animating `{prop}` to a paint-server reference is not supported; animate solid paints instead",
+                        anim.name
+                    ));
+                }
+            }
+        }
+        out.push(svg_anim_config(anim));
+    }
+    out
+}
+
+/// Convert one JSX SVG child into the engine tree, resolving its CSS
+/// cascade (stylesheet rules + Tailwind + inline style) with the shared
+/// selector matcher. Mirrors [`jsx_svg_element`] for structure/text rules.
+#[allow(clippy::too_many_arguments)]
+fn jsx_svg_element_with_css(
+    node: &morph_parser::JsxNode,
+    parent_tag: &str,
+    parent_line: usize,
+    diagnostics: &mut Vec<String>,
+    ancestors: &[AncestorHint],
+    css_rules: &[(String, morph_parser::CssRule)],
+    keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    tailwind: &TailwindResolver,
+) -> Option<morph_svg::SvgElement> {
+    match node {
+        morph_parser::JsxNode::Text(text) => {
+            if matches!(parent_tag, "title" | "desc" | "text") || text.trim().is_empty() {
+                return None;
+            }
+            if svg_known_tag(parent_tag) {
+                diagnostics.push(format!(
+                    "line {parent_line}: <{parent_tag}>: stray text content inside SVG (only `<text>`, `<title>`, and `<desc>` may contain text)"
+                ));
+            }
+            None
+        }
+        morph_parser::JsxNode::Element { tag, props, children, line, .. } => {
+            let (classes, id) = element_classes_id(props);
+            let mut attrs = Vec::new();
+            let mut inline_decls: Vec<(String, String)> = Vec::new();
+            for (k, v) in props {
+                match v {
+                    morph_parser::JsxPropValue::String(s) => attrs.push((k.clone(), s.clone())),
+                    morph_parser::JsxPropValue::Bool => {
+                        attrs.push((k.clone(), "true".to_string()))
+                    }
+                    morph_parser::JsxPropValue::Style(map) => {
+                        for (prop, val) in map {
+                            match val {
+                                morph_parser::StyleValue::Static(s) => {
+                                    inline_decls.push((svg_style_key(prop), s.clone()));
+                                }
+                                morph_parser::StyleValue::Expr(_) => diagnostics.push(format!(
+                                    "line {line}: <{tag}>: dynamic inline `style` values on SVG children are not supported; use static values, presentation attributes, or CSS classes"
+                                )),
+                            }
+                        }
+                    }
+                    morph_parser::JsxPropValue::Expr(_)
+                    | morph_parser::JsxPropValue::Ref(_)
+                    | morph_parser::JsxPropValue::Template(_)
+                    | morph_parser::JsxPropValue::Fn(_) => diagnostics.push(format!(
+                        "line {line}: <{tag}>: `{k}` must be a static literal; dynamic SVG attributes are not supported"
+                    )),
+                }
+            }
+            attrs.sort_by(|a, b| a.0.cmp(&b.0));
+
+            // Cascade: matched declarations weakest-first (specificity, then
+            // source order), then Tailwind, then inline style.
+            let mut matched: Vec<(Specificity, usize, String, String, PseudoKind)> = Vec::new();
+            for (order, (selector, rule)) in css_rules.iter().enumerate() {
+                if let Some((pseudo, specificity)) =
+                    match_selector_detailed(tag, &classes, id.as_deref(), ancestors, selector)
+                {
+                    for (prop, val) in &rule.properties {
+                        matched.push((specificity, order, prop.clone(), val.clone(), pseudo));
+                    }
+                }
+            }
+            matched.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            let mut base_map: HashMap<String, String> = HashMap::new();
+            let mut css: Vec<(String, String)> = Vec::new();
+            let mut hover_css: Vec<(String, String)> = Vec::new();
+            let mut active_css: Vec<(String, String)> = Vec::new();
+            for (_, _, prop, val, pseudo) in &matched {
+                match pseudo {
+                    PseudoKind::Base => {
+                        base_map.insert(prop.clone(), val.clone());
+                        if SVG_CSS_PROPS.contains(&prop.as_str()) {
+                            css.push((prop.clone(), val.clone()));
+                        }
+                    }
+                    PseudoKind::Hover => {
+                        if SVG_STATE_PROPS.contains(&prop.as_str()) {
+                            hover_css.push((prop.clone(), val.clone()));
+                        }
+                    }
+                    PseudoKind::Active => {
+                        if SVG_STATE_PROPS.contains(&prop.as_str()) {
+                            active_css.push((prop.clone(), val.clone()));
+                        }
+                    }
+                }
+            }
+            if let Some(morph_parser::JsxPropValue::String(cls)) =
+                props.get("className").or_else(|| props.get("class"))
+            {
+                for (prop, val) in tailwind.resolve_many(cls) {
+                    base_map.insert(prop.clone(), val.clone());
+                    if SVG_CSS_PROPS.contains(&prop.as_str()) {
+                        css.push((prop, val));
+                    }
+                }
+            }
+            for (prop, val) in &inline_decls {
+                base_map.insert(prop.clone(), val.clone());
+                if SVG_CSS_PROPS.contains(&prop.as_str()) {
+                    css.push((prop.clone(), val.clone()));
+                }
+            }
+            let animations = svg_anim_configs_for(&base_map, keyframes, tag, *line, diagnostics);
+            let (transition_duration, transition_easing) = parse_transition(&base_map);
+
+            let mut child_ancestors =
+                vec![AncestorHint { tag: tag.clone(), classes: classes.clone(), id: id.clone() }];
+            child_ancestors.extend(ancestors.iter().cloned());
+            let mut child_elements = Vec::new();
+            let mut text = String::new();
+            for child in children {
+                if let morph_parser::JsxNode::Text(t) = child {
+                    if matches!(tag.as_str(), "text" | "title" | "desc") {
+                        text.push_str(t);
+                        continue;
+                    }
+                }
+                if let Some(el) = jsx_svg_element_with_css(
+                    child,
+                    tag,
+                    *line,
+                    diagnostics,
+                    &child_ancestors,
+                    css_rules,
+                    keyframes,
+                    tailwind,
+                ) {
+                    child_elements.push(el);
+                }
+            }
+            Some(morph_svg::SvgElement {
+                tag: tag.clone(),
+                attrs,
+                children: child_elements,
+                line: *line,
+                text,
+                css,
+                hover_css,
+                active_css,
+                animations,
+                transition_duration,
+                transition_easing,
+            })
+        }
+        morph_parser::JsxNode::Fragment { line, .. }
+        | morph_parser::JsxNode::Conditional { line, .. }
+        | morph_parser::JsxNode::List { line, .. } => {
+            diagnostics.push(format!(
+                "line {line}: <{parent_tag}>: dynamic SVG children are not supported"
+            ));
+            None
+        }
+        morph_parser::JsxNode::Expression(_) => {
+            diagnostics.push(format!(
+                "line {parent_line}: <{parent_tag}>: dynamic SVG children are not supported"
             ));
             None
         }
@@ -12596,6 +13018,99 @@ export default function App() {
         assert!(msg.contains("image"), "{msg}");
         assert!(msg.contains("line 5"), "{msg}");
         assert!(msg.contains("network image references"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_css_animation_lowers_scene_metadata() {
+        let root = scratch("inline_svg_css_anim");
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+export default function App() {
+  return (
+    <body>
+      <svg viewBox="0 0 100 100">
+        <g class="spin"><rect x="10" y="10" width="20" height="10" /></g>
+        <path id="fade" d="M0 50 L10 50 L10 60 L0 60 Z" />
+      </svg>
+    </body>
+  )
+}
+"#,
+        );
+        let css = morph_parser::parse_css(
+            "@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(180deg); } } \
+             @keyframes fade { from { opacity: 0; fill: #f00; } to { opacity: 1; fill: #00f; } } \
+             .spin { animation: spin 2s linear infinite; transform-box: fill-box; transform-origin: 50% 50%; } \
+             #fade { animation: fade 1s; fill: #00f; }",
+        )
+        .unwrap();
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let win = &IRBuilder::new()
+            .build_with_graph(&graph, &css.rules, &css.keyframes)
+            .expect("build with svg css animation")[0];
+        let svg = win
+            .nodes
+            .iter()
+            .flat_map(|n| std::iter::once(n).chain(n.children.iter()))
+            .find(|n| n.node_type == "svg")
+            .expect("svg node");
+        let scene = svg.svg_scene.as_ref().expect("scene");
+        assert!(scene.has_feature("animate_css"), "{:?}", scene.features);
+        // Elements are pre-order: svg(0), g.spin(1), rect(2), path#fade(3).
+        assert_eq!(scene.elements.len(), 4);
+        assert_eq!(scene.elements[1].tag, "g");
+        assert_eq!(scene.elements[1].animations.len(), 1);
+        assert_eq!(scene.elements[1].animations[0].name, "spin");
+        assert!(scene.elements[1].animations[0].iterations < 0.0);
+        assert_eq!(scene.elements[3].animations[0].name, "fade");
+        // CSS fill on #fade overrides the inherited default black.
+        let fade_shape = scene
+            .shapes
+            .iter()
+            .find(|s| s.chain.last().is_some_and(|e| e.element == 3))
+            .expect("fade shape");
+        assert_eq!(fade_shape.fill, morph_svg::SvgPaint::color([0.0, 0.0, 1.0, 1.0]));
+        // The group shape carries the full chain with origin-box metadata.
+        let rect_shape = scene
+            .shapes
+            .iter()
+            .find(|s| s.chain.last().is_some_and(|e| e.element == 2))
+            .expect("rect shape");
+        assert_eq!(rect_shape.chain.len(), 3);
+        assert!(rect_shape.chain[0].is_root);
+        // Keyframes converted with SVG paint props in raw form.
+        let spin = win.keyframes.get("spin").expect("spin keyframes");
+        assert!(spin[0].raw.contains_key("transform"), "{:?}", spin[0].raw);
+        let fade = win.keyframes.get("fade").expect("fade keyframes");
+        assert!(fade[0].declared.iter().any(|f| f == "opacity"));
+        assert_eq!(fade[0].raw.get("fill").map(String::as_str), Some("red")); // lightningcss canonicalizes #f00
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_svg_animated_d_is_hard_diagnostic() {
+        let root = scratch("inline_svg_anim_d");
+        write_file(
+            &root,
+            "App.mx",
+            "export default function App() {\n  return (\n    <body>\n      <svg viewBox=\"0 0 10 10\">\n        <rect class=\"morph\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />\n      </svg>\n    </body>\n  )\n}\n",
+        );
+        let css = morph_parser::parse_css(
+            "@keyframes morph { from { d: path('M0 0 L1 1'); } to { d: path('M0 0 L2 2'); } } \
+             .morph { animation: morph 1s; }",
+        )
+        .unwrap();
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &css.rules, &css.keyframes)
+            .expect_err("animated d must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("animating `d`"), "{msg}");
+        assert!(msg.contains("<rect>"), "{msg}");
+        assert!(msg.contains("line 5"), "{msg}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
