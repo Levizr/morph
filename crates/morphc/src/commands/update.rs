@@ -199,9 +199,12 @@ fn run_runtime_update() -> Result<()> {
         format!("v{latest}").green().bold()
     ));
 
-    // Update morph.lock
+    // Update morph.lock (keep previously installed package pins).
     let sha = "updated".to_string();
-    morph_cache::write_lock_file(&cwd, &runtime_type, &latest, &sha)?;
+    let existing_packages = morph_config::MorphLock::from_file(&cwd.join("morph.lock"))
+        .map(|lock| lock.packages)
+        .unwrap_or_default();
+    morph_cache::write_lock_file(&cwd, &runtime_type, &latest, &sha, &existing_packages)?;
 
     // Link to project
     crate::logger::log_step("Linking runtime");

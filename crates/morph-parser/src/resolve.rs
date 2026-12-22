@@ -239,9 +239,57 @@ pub fn resolve_import_path(from_dir: &Path, cwd: &Path, import_path: &str) -> Op
     None
 }
 
-/// Dependency path overrides from `morph.config.json`
-/// (`"dependencies": { "morph-icons": "../morph-icons" }`), resolved
-/// against the project root. Missing/malformed config yields no overrides.
+/// Locate the installed root of a registry package under
+/// `.morph/packages/<name>@<version>/`. The lockfile pins the version;
+/// without one, the highest installed semver wins.
+fn installed_package_root(cwd: &Path, name: &str) -> Option<PathBuf> {
+    let packages_dir = cwd.join(".morph").join("packages");
+    if !packages_dir.is_dir() {
+        return None;
+    }
+    let from_lock = std::fs::read_to_string(cwd.join("morph.lock"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|lock| {
+            lock.get("packages")?.as_array()?.iter().find_map(|pkg| {
+                (pkg.get("name")?.as_str()? == name)
+                    .then(|| pkg.get("version")?.as_str().map(str::to_string))
+                    .flatten()
+            })
+        });
+    if let Some(version) = from_lock {
+        let dir = packages_dir.join(format!("{name}@{version}"));
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    let prefix = format!("{name}@");
+    let mut best: Option<(semver::Version, PathBuf)> = None;
+    for entry in std::fs::read_dir(&packages_dir).ok()?.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        let Some(raw_version) = file_name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Ok(version) = semver::Version::parse(raw_version) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(current, _)| version > *current) {
+            best = Some((version, entry.path()));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// Dependency roots from `morph.config.json`:
+/// - local paths (`../morph-icons`, `file:vendor/icons`, `vendor/icons`)
+///   resolve directly against the project root;
+/// - semver ranges (`^0.1.0`) resolve to `.morph/packages/<name>@<version>/`
+///   installed by `morph install`.
+/// Missing/malformed config yields no overrides.
 fn package_roots(cwd: &Path) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
     let Ok(text) = std::fs::read_to_string(cwd.join("morph.config.json")) else {
@@ -255,6 +303,13 @@ fn package_roots(cwd: &Path) -> HashMap<String, PathBuf> {
     };
     for (name, target) in deps {
         let Some(target) = target.as_str() else { continue };
+        if morph_config::is_registry_dependency_spec(target) {
+            if let Some(dir) = installed_package_root(cwd, name) {
+                out.insert(name.clone(), dir);
+            }
+            continue;
+        }
+        let Some(target) = morph_config::local_dependency_path(target) else { continue };
         let path = PathBuf::from(target);
         out.insert(name.clone(), if path.is_absolute() { path } else { cwd.join(path) });
     }
@@ -876,6 +931,100 @@ export default function Base() {
         let graph = resolve_graph(&root.join("src/App.mx"), &root).unwrap();
         assert_eq!(graph.len(), 2, "{:?}", graph.all_paths().collect::<Vec<_>>());
         assert!(graph.all_paths().any(|p| p.ends_with("vendor/morph-icons/src/search.mx")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bare_package_resolves_from_installed_registry_package() {
+        let root = scratch("installed_pkg");
+        write(
+            &root,
+            "src/App.mx",
+            "import { SearchIcon } from 'morph-icons'\n\
+             export default function App() { return (<body><SearchIcon /></body>) }\n",
+        );
+        write(
+            &root,
+            "morph.config.json",
+            "{\"name\": \"app\", \"dependencies\": {\"morph-icons\": \"^0.1.0\"}}",
+        );
+        write(
+            &root,
+            ".morph/packages/morph-icons@0.1.0/morph.pkg.json",
+            "{\"name\": \"morph-icons\", \"version\": \"0.1.0\", \"js_entry\": \"src/index.mx\"}",
+        );
+        write(
+            &root,
+            ".morph/packages/morph-icons@0.1.0/src/index.mx",
+            "export { SearchIcon } from './icons/search.mx'\n",
+        );
+        write(
+            &root,
+            ".morph/packages/morph-icons@0.1.0/src/icons/search.mx",
+            "export function SearchIcon() { return (<span/>) }\n",
+        );
+        let graph = resolve_graph(&root.join("src/App.mx"), &root).unwrap();
+        assert_eq!(graph.len(), 3, "{:?}", graph.all_paths().collect::<Vec<_>>());
+        assert!(graph
+            .all_paths()
+            .any(|p| p.ends_with(".morph/packages/morph-icons@0.1.0/src/index.mx")));
+        // Package modules take namespaces from the package prefix.
+        let entry = graph.entry_module().unwrap();
+        let target = &entry.module_imports[0].1;
+        assert_eq!(graph.ns_path(target).unwrap(), "morph_icons::index");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bare_package_resolves_from_lock_pinned_version_and_file_dep() {
+        let root = scratch("lock_pinned_pkg");
+        write(
+            &root,
+            "src/App.mx",
+            "import { SearchIcon } from 'morph-icons'\n\
+             import { LocalIcon } from 'local-icons'\n\
+             export default function App() { return (<body><SearchIcon /><LocalIcon /></body>) }\n",
+        );
+        write(
+            &root,
+            "morph.config.json",
+            "{\"name\": \"app\", \"dependencies\": {\"morph-icons\": \"^0.1.0\", \"local-icons\": \"file:vendor/local-icons\"}}",
+        );
+        write(
+            &root,
+            "morph.lock",
+            "{\"runtime\":{\"type\":\"cpp\",\"version\":\"0.5.0\",\"sha256\":\"x\",\"downloaded_at\":\"0\"},\"packages\":[{\"name\":\"morph-icons\",\"version\":\"0.1.0\",\"sha256\":\"y\"}]}",
+        );
+        for version in ["0.1.0", "0.2.0"] {
+            write(
+                &root,
+                &format!(".morph/packages/morph-icons@{version}/morph.pkg.json"),
+                &format!(
+                    "{{\"name\": \"morph-icons\", \"version\": \"{version}\", \"js_entry\": \"src/index.mx\"}}"
+                ),
+            );
+            write(
+                &root,
+                &format!(".morph/packages/morph-icons@{version}/src/index.mx"),
+                "export function SearchIcon() { return (<span/>) }\n",
+            );
+        }
+        write(
+            &root,
+            "vendor/local-icons/morph.pkg.json",
+            "{\"name\": \"local-icons\", \"js_entry\": \"index.mx\"}",
+        );
+        write(
+            &root,
+            "vendor/local-icons/index.mx",
+            "export function LocalIcon() { return (<span/>) }\n",
+        );
+        let graph = resolve_graph(&root.join("src/App.mx"), &root).unwrap();
+        let paths: Vec<String> =
+            graph.all_paths().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(paths.iter().any(|p| p.ends_with("morph-icons@0.1.0/src/index.mx")), "{paths:?}");
+        assert!(!paths.iter().any(|p| p.ends_with("morph-icons@0.2.0/src/index.mx")), "{paths:?}");
+        assert!(paths.iter().any(|p| p.ends_with("vendor/local-icons/index.mx")), "{paths:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

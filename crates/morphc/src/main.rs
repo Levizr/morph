@@ -17,7 +17,7 @@ use std::path::PathBuf;
     name = "morphc",
     disable_version_flag = true,
     about = "Build native OpenGL Applications from TypeScript, TSX, and Morph sources",
-    long_about = "Morph — Build native OpenGL Applications\n\nCompile strict TypeScript (.ts/.tsx) and Morph (.mx) projects to native OpenGL\nbinaries. No browser. No Electron. No WebView.\n\nMorph only supports strict .ts / .tsx / .mx source. .js and .jsx are rejected.\n\nDirect file morphing (.ts only):\n  morph app.ts              → morph to C++ (default)\n  morph app.ts --to cpp     → morph to C++\n  morph app.ts --to rust    → morph to Rust\n\nProject commands:\n  morph new                 → scaffold a new .mx or .tsx project\n  morph dev                 → start dev mode with hot reload\n  morph build               → compile to production binary\n  morph run                 → build and run\n  morph install             → download runtime sources\n  morph update              → update runtime or morphc\n  morph check               → lint source files\n  morph doctor              → verify system dependencies\n  morph cache               → manage cache"
+    long_about = "Morph — Build native OpenGL Applications\n\nCompile strict TypeScript (.ts/.tsx) and Morph (.mx) projects to native OpenGL\nbinaries. No browser. No Electron. No WebView.\n\nMorph only supports strict .ts / .tsx / .mx source. .js and .jsx are rejected.\n\nDirect file morphing (.ts only):\n  morph app.ts              → morph to C++ (default)\n  morph app.ts --to cpp     → morph to C++\n  morph app.ts --to rust    → morph to Rust\n\nProject commands:\n  morph new                 → scaffold a new .mx or .tsx project\n  morph dev                 → start dev mode with hot reload\n  morph build               → compile to production binary\n  morph run                 → build and run\n  morph install             → install runtime + package dependencies\n  morph update              → update runtime or morphc\n  morph check               → lint source files\n  morph doctor              → verify system dependencies\n  morph cache               → manage cache"
 )]
 struct Cli {
     /// Show version
@@ -60,7 +60,7 @@ enum Commands {
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Download runtime sources
+    /// Install the runtime and package dependencies
     Install,
     /// Update runtime or morphc
     Update {

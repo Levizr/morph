@@ -405,6 +405,8 @@ impl VersionFile {
 pub struct MorphLock {
     pub runtime: LockRuntime,
     #[serde(default)]
+    pub packages: Vec<LockPackage>,
+    #[serde(default)]
     pub generated_by: String,
     #[serde(default)]
     pub generated_at: String,
@@ -417,6 +419,41 @@ pub struct LockRuntime {
     pub version: String,
     pub sha256: String,
     pub downloaded_at: String,
+}
+
+/// A registry package pinned by `morph install`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LockPackage {
+    pub name: String,
+    pub version: String,
+    pub sha256: String,
+    /// Archive URL the version was downloaded from (informational).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tarball_url: String,
+}
+
+/// Whether a `dependencies` value is a semver range resolved through the
+/// registry (`^0.1.0`, `1.2.3`, `*`, `latest`) rather than a local path
+/// (`../morph-icons`, `file:vendor/icons`, `vendor/icons`).
+pub fn is_registry_dependency_spec(spec: &str) -> bool {
+    let spec = spec.trim();
+    if spec.eq_ignore_ascii_case("latest") {
+        return true;
+    }
+    if spec.starts_with("file:") {
+        return false;
+    }
+    semver::VersionReq::parse(spec).is_ok()
+}
+
+/// Local filesystem target of a dependency spec, if it is a local path.
+pub fn local_dependency_path(spec: &str) -> Option<&str> {
+    let spec = spec.trim();
+    if spec.is_empty() || is_registry_dependency_spec(spec) {
+        return None;
+    }
+    let path = spec.strip_prefix("file:").unwrap_or(spec);
+    (!path.is_empty()).then_some(path)
 }
 
 impl MorphLock {

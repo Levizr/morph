@@ -78,6 +78,18 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
         project_runtime.display().to_string().dimmed()
     ));
 
+    // Install registry packages declared in morph.config.json.
+    crate::logger::log_step("Installing packages");
+    let packages = morph_cache::install_package_dependencies(project_dir, &config.dependencies)
+        .context("failed to install package dependencies")?;
+    if packages.is_empty() {
+        crate::logger::log_muted("No registry packages to install");
+    } else {
+        for pkg in &packages {
+            crate::logger::log_success(&format!("{}@{}", pkg.name.cyan(), pkg.version.green()));
+        }
+    }
+
     // Write lock file
     crate::logger::log_step("Writing lock file");
     let sha = if cached_dir.join("manifest.json").exists() {
@@ -88,7 +100,7 @@ pub(crate) fn run_with_dir(project_dir: &Path) -> Result<()> {
         "unknown".to_string()
     };
 
-    morph_cache::write_lock_file(project_dir, runtime_type, version, &sha)?;
+    morph_cache::write_lock_file(project_dir, runtime_type, version, &sha, &packages)?;
     crate::logger::log_success(&format!("Wrote {}", "morph.lock".cyan()));
 
     // Editor support is generated locally and stays in sync with this morphc

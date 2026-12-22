@@ -66,7 +66,7 @@ All project settings live in `morph.config.json` at the project root.
 | `types` | string | `"infer"` | Type mode for translated logic, same as `morph --types`: `"infer"` (default, analyze code) or `"strict"` (respect annotations). CLI `--types` overrides it. |
 | `env` | object | `{}` | Build-time constants exposed as `import.meta.env.KEY`. Values must be strings; unknown keys evaluate to `undefined`. |
 | `runtime` | object | (see below) | Runtime type and version to download/use. |
-| `dependencies` | object | `{}` | Package dependencies (reserved for future package manager). |
+| `dependencies` | object | `{}` | Package dependencies. Semver ranges (`^0.1.0`) resolve through the Morph Registry via `morph install`; local paths (`../pkg`, `file:vendor/pkg`) resolve in place. |
 | `cpp_sources` | array | `[]` | C++ source files to include in the build. |
 | `native` | object | (see below) | Build options for imported C++ files. |
 | `node_bridge` | bool | `false` | Enables the Node bridge integration for native/JS bridge workflows. |
@@ -99,6 +99,31 @@ export const windowConfig = {
   maxWidth: 340,
   maxHeight: 500,
 }
+```
+
+## `dependencies`
+
+Packages are imported by bare specifier. A dependency value is either a
+semver range resolved by `morph install` through the Morph Registry
+(`https://morph.levizr.com/registry`) or a local path resolved in place:
+
+```json
+{
+  "dependencies": {
+    "morph-icons": "^0.1.0",
+    "my-local-kit": "../my-local-kit",
+    "vendored-kit": "file:vendor/kit"
+  }
+}
+```
+
+Registry packages are downloaded as release archives, verified against the
+registry's SHA-256, and extracted under `.morph/packages/<name>@<version>/`.
+Their manifest (`morph.pkg.json`) supplies `js_entry`, `name`, and `version`.
+`morph install` pins resolved versions in `morph.lock`.
+
+```tsx
+import { SearchIcon } from 'morph-icons'
 ```
 
 ## `env`

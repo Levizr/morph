@@ -160,9 +160,16 @@ morph dev
 
 `morph install` reads `runtime.version` from `morph.config.json`, downloads the
 matching runtime into the global cache, links it at `.morph/runtime/`, and
-writes `morph.lock`. Commit `morph.lock` so builds stay reproducible. `morph
-dev` and `morph build` require the runtime to be cached and will point you at
-`morph install` if it is missing.
+installs any registry packages listed in `dependencies` under
+`.morph/packages/`. It writes `morph.lock` with the runtime and package pins.
+Commit `morph.lock` so builds stay reproducible. `morph dev` and `morph build`
+require the runtime to be cached and will point you at `morph install` if it is
+missing.
+
+Packages are published from public GitHub repositories with a `morph.pkg.json`
+manifest at a release tag; browse or register one at
+[morph.levizr.com/registry](https://morph.levizr.com/registry). Sign-in uses
+Levizr Accounts and requires a linked, verified GitHub identity.
 
 ## Updating Morph
 

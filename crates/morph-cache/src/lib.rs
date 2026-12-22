@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
-use morph_config::{MorphLock, VersionFile};
+use morph_config::{LockPackage, MorphLock, VersionFile};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
 /// Global cache root: ~/.morph/
@@ -398,6 +400,344 @@ fn extract_tar_gz(bytes: &[u8], dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Default Morph package registry (`morph.levizr.com/registry`).
+pub const DEFAULT_REGISTRY_URL: &str = "https://morph.levizr.com/registry";
+
+const PACKAGE_ARCHIVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const PACKAGE_EXTRACTED_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const PACKAGE_MAX_ENTRIES: usize = 10_000;
+
+#[derive(Debug, serde::Deserialize)]
+struct RegistryVersion {
+    version: String,
+    sha256: String,
+    #[serde(rename = "tarballUrl")]
+    tarball_url: String,
+    #[serde(rename = "sizeBytes", default)]
+    size_bytes: u64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RegistryPackageResponse {
+    #[serde(default)]
+    versions: Vec<RegistryVersion>,
+}
+
+fn registry_base_url() -> String {
+    std::env::var("MORPH_REGISTRY_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string())
+        .trim()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn valid_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_' || b == b'-'
+        })
+}
+
+fn http_client() -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(120))
+        .user_agent(format!("morphc/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("failed to build HTTP client")
+}
+
+fn read_response_limited(
+    mut resp: reqwest::blocking::Response,
+    max_bytes: u64,
+    url: &str,
+) -> Result<Vec<u8>> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            anyhow::bail!("response from {url} is too large ({len} bytes; limit {max_bytes})");
+        }
+    }
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = resp.read(&mut buf).with_context(|| format!("failed to read {url}"))?;
+        if n == 0 {
+            break;
+        }
+        if out.len() as u64 + n as u64 > max_bytes {
+            anyhow::bail!("response from {url} exceeds {max_bytes} bytes");
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
+}
+
+fn fetch_registry_package(
+    client: &reqwest::blocking::Client,
+    registry_url: &str,
+    name: &str,
+) -> Result<RegistryPackageResponse> {
+    let url = format!("{registry_url}/api/packages/{name}");
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .with_context(|| format!("failed to contact package registry at {url}"))?;
+    if !resp.status().is_success() {
+        anyhow::bail!("package registry returned HTTP {} for {name}", resp.status());
+    }
+    let bytes = read_response_limited(resp, 4 * 1024 * 1024, &url)?;
+    serde_json::from_slice(&bytes).with_context(|| format!("invalid registry response for {name}"))
+}
+
+fn package_manifest(root: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(root.join("morph.pkg.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn package_manifest_entry_exists(root: &Path, manifest: &serde_json::Value) -> bool {
+    for key in ["js_entry", "entry", "main"] {
+        if let Some(entry) = manifest.get(key).and_then(|v| v.as_str()) {
+            let rel = Path::new(entry);
+            if rel.is_absolute()
+                || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+                || !root.join(rel).is_file()
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn installed_package_matches(root: &Path, name: &str, version: &str) -> bool {
+    let Some(manifest) = package_manifest(root) else {
+        return false;
+    };
+    manifest.get("name").and_then(|v| v.as_str()) == Some(name)
+        && manifest.get("version").and_then(|v| v.as_str()) == Some(version)
+        && package_manifest_entry_exists(root, &manifest)
+}
+
+/// Extract a GitHub-style tarball, stripping its single top-level directory,
+/// rejecting unsafe paths and links, with size limits.
+fn extract_package_tar_gz(bytes: &[u8], dest: &Path) -> Result<()> {
+    let gz = flate2::read::GzDecoder::new(bytes);
+    let mut archive = tar::Archive::new(gz);
+    let mut entries = 0usize;
+    let mut total_bytes = 0u64;
+    for entry in archive.entries().context("invalid package archive")? {
+        let mut entry = entry.context("invalid package archive entry")?;
+        let entry_type = entry.header().entry_type();
+        // GitHub archive tarballs start with a PAX global header
+        // (`pax_global_header` carrying the commit SHA). It has no payload
+        // file to extract; the tar crate surfaces it as an entry.
+        if entry_type.is_pax_global_extensions() {
+            continue;
+        }
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            anyhow::bail!("package archive contains a link; links are not allowed");
+        }
+        if !entry_type.is_file() && !entry_type.is_dir() {
+            anyhow::bail!("package archive contains an unsupported entry type");
+        }
+        entries += 1;
+        if entries > PACKAGE_MAX_ENTRIES {
+            anyhow::bail!("package archive contains too many entries");
+        }
+        let size = entry.header().size().context("invalid package archive entry size")?;
+        total_bytes = total_bytes.saturating_add(size);
+        if total_bytes > PACKAGE_EXTRACTED_MAX_BYTES {
+            anyhow::bail!("package archive expands beyond the allowed size");
+        }
+        let path = entry.path().context("invalid package archive path")?.into_owned();
+        if path.to_string_lossy().contains('\\') {
+            anyhow::bail!("package archive contains an unsafe path");
+        }
+        if path.components().any(|c| !matches!(c, Component::Normal(_))) {
+            anyhow::bail!("package archive contains an unsafe path: {}", path.display());
+        }
+        let mut comps = path.components();
+        let Some(Component::Normal(_top)) = comps.next() else {
+            continue;
+        };
+        let rel: PathBuf = comps.as_path().to_path_buf();
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let out = dest.join(&rel);
+        if entry_type.is_dir() {
+            std::fs::create_dir_all(&out)?;
+        } else {
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            entry.unpack(&out).with_context(|| format!("failed to extract {}", rel.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_package_tree(root: &Path, name: &str, version: &str) -> Result<()> {
+    let manifest = package_manifest(root).with_context(|| {
+        format!("downloaded package {name}@{version} has no valid morph.pkg.json at its root")
+    })?;
+    let manifest_name = manifest.get("name").and_then(|v| v.as_str());
+    let manifest_version = manifest.get("version").and_then(|v| v.as_str());
+    if manifest_name != Some(name) {
+        anyhow::bail!(
+            "package manifest name {:?} does not match requested package {name:?}",
+            manifest_name.unwrap_or("")
+        );
+    }
+    if manifest_version != Some(version) {
+        anyhow::bail!(
+            "package {name} manifest version {:?} does not match requested version {version:?}",
+            manifest_version.unwrap_or("")
+        );
+    }
+    if !package_manifest_entry_exists(root, &manifest) {
+        anyhow::bail!("package {name}@{version} manifest points at a missing entry file");
+    }
+    Ok(())
+}
+
+fn install_one_package(
+    client: &reqwest::blocking::Client,
+    registry_url: &str,
+    project_dir: &Path,
+    name: &str,
+    spec: &str,
+) -> Result<LockPackage> {
+    if !valid_package_name(name) {
+        anyhow::bail!("invalid registry package name {name:?}");
+    }
+    let raw_req = spec.trim();
+    let req = if raw_req.eq_ignore_ascii_case("latest") {
+        semver::VersionReq::STAR
+    } else {
+        semver::VersionReq::parse(raw_req)
+            .with_context(|| format!("invalid version requirement {raw_req:?} for {name}"))?
+    };
+    let pkg = fetch_registry_package(client, registry_url, name)
+        .with_context(|| format!("failed to resolve {name}@{raw_req}"))?;
+    let mut candidates: Vec<(semver::Version, RegistryVersion)> = pkg
+        .versions
+        .into_iter()
+        .filter_map(|v| semver::Version::parse(&v.version).ok().map(|ver| (ver, v)))
+        .collect();
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    let Some((version, meta)) = candidates.into_iter().find(|(v, _)| req.matches(v)) else {
+        anyhow::bail!("no version of {name} matches {raw_req:?} in the registry");
+    };
+    let version_str = version.to_string();
+    let expected_sha = meta.sha256.trim().to_ascii_lowercase();
+    if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        anyhow::bail!("registry returned an invalid sha256 for {name}@{version_str}");
+    }
+    let dest = project_dir.join(".morph").join("packages").join(format!("{name}@{version_str}"));
+    if installed_package_matches(&dest, name, &version_str) {
+        return Ok(LockPackage {
+            name: name.to_string(),
+            version: version_str,
+            sha256: expected_sha,
+            tarball_url: meta.tarball_url,
+        });
+    }
+    if meta.tarball_url.trim().is_empty() {
+        anyhow::bail!("registry returned no tarball URL for {name}@{version_str}");
+    }
+    let resp = client
+        .get(meta.tarball_url.trim())
+        .send()
+        .with_context(|| format!("failed to download {name}@{version_str}"))?;
+    if !resp.status().is_success() {
+        anyhow::bail!("failed to download {name}@{version_str}: HTTP {}", resp.status());
+    }
+    let max_bytes = if meta.size_bytes == 0 {
+        PACKAGE_ARCHIVE_MAX_BYTES
+    } else {
+        PACKAGE_ARCHIVE_MAX_BYTES.min(meta.size_bytes.saturating_add(1024 * 1024))
+    };
+    let bytes = read_response_limited(resp, max_bytes, meta.tarball_url.trim())?;
+    let actual_sha = sha256_bytes(&bytes);
+    if actual_sha != expected_sha {
+        anyhow::bail!(
+            "checksum mismatch for {name}@{version_str}: expected {expected_sha}, got {actual_sha}"
+        );
+    }
+
+    let packages_dir = project_dir.join(".morph").join("packages");
+    std::fs::create_dir_all(&packages_dir)?;
+    let staging =
+        packages_dir.join(format!(".staging-{name}-{version_str}-{}", std::process::id()));
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    std::fs::create_dir_all(&staging)?;
+    let staged = (|| -> Result<()> {
+        extract_package_tar_gz(&bytes, &staging)?;
+        verify_package_tree(&staging, name, &version_str)
+    })();
+    if let Err(err) = staged {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)
+            .with_context(|| format!("failed to replace {}", dest.display()))?;
+    }
+    std::fs::rename(&staging, &dest).with_context(|| {
+        let _ = std::fs::remove_dir_all(&staging);
+        format!("failed to move package into {}", dest.display())
+    })?;
+    Ok(LockPackage {
+        name: name.to_string(),
+        version: version_str,
+        sha256: expected_sha,
+        tarball_url: meta.tarball_url,
+    })
+}
+
+/// Install every registry dependency from `morph.config.json` into
+/// `.morph/packages/<name>@<version>/`. Local path dependencies are left
+/// alone (the resolver reads them in place). Returns lockfile records in
+/// deterministic package-name order.
+pub fn install_package_dependencies(
+    project_dir: &Path,
+    dependencies: &HashMap<String, String>,
+) -> Result<Vec<LockPackage>> {
+    let registry_url = registry_base_url();
+    install_package_dependencies_with_registry(project_dir, dependencies, &registry_url)
+}
+
+fn install_package_dependencies_with_registry(
+    project_dir: &Path,
+    dependencies: &HashMap<String, String>,
+    registry_url: &str,
+) -> Result<Vec<LockPackage>> {
+    let mut names: Vec<&String> = dependencies.keys().collect();
+    names.sort();
+    let mut client: Option<reqwest::blocking::Client> = None;
+    let mut installed = Vec::new();
+    for name in names {
+        let spec = &dependencies[name];
+        if !morph_config::is_registry_dependency_spec(spec) {
+            continue;
+        }
+        if client.is_none() {
+            client = Some(http_client()?);
+        }
+        let client_ref = client.as_ref().expect("client initialized");
+        installed.push(install_one_package(client_ref, registry_url, project_dir, name, spec)?);
+    }
+    Ok(installed)
+}
+
 /// Link or copy global cache to project .morph/runtime
 pub fn link_runtime_to_project(
     runtime_type: &str,
@@ -622,6 +962,7 @@ pub fn write_lock_file(
     runtime_type: &str,
     version: &str,
     sha256: &str,
+    packages: &[LockPackage],
 ) -> Result<()> {
     let lock = MorphLock {
         runtime: morph_config::LockRuntime {
@@ -630,6 +971,7 @@ pub fn write_lock_file(
             sha256: sha256.to_string(),
             downloaded_at: chrono_string(),
         },
+        packages: packages.to_vec(),
         generated_by: format!("morphc {}", env!("CARGO_PKG_VERSION")),
         generated_at: chrono_string(),
     };
@@ -790,5 +1132,295 @@ not-a-hash  morph-broken.tar.gz
     /// shared `~/.morph` cache, which tests must not touch).
     fn is_runtime_cached_for_dir(dir: &Path, runtime_type: &str, version: &str) -> bool {
         cache_dir_matches(dir, runtime_type, version)
+    }
+
+    fn build_tar_gz(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut gz);
+            for (path, content) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(content.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, path, content.as_bytes()).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        gz.finish().unwrap()
+    }
+
+    struct TestResponse {
+        status: u16,
+        content_type: &'static str,
+        body: Vec<u8>,
+    }
+
+    struct TestServer {
+        base: String,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Serve fixed paths on a local HTTP port; every response closes the
+    /// connection so reqwest opens one per request.
+    fn spawn_test_server(
+        build_routes: impl FnOnce(&str) -> HashMap<String, TestResponse>,
+    ) -> TestServer {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let routes = build_routes(&base);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, content_type, body) = match routes.get(path) {
+                    Some(resp) => (resp.status, resp.content_type, resp.body.clone()),
+                    None => (404, "text/plain", b"not found".to_vec()),
+                };
+                let reason = if status == 200 { "OK" } else { "Not Found" };
+                let header = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        TestServer { base, stop, handle: Some(handle) }
+    }
+
+    #[test]
+    fn extract_package_skips_pax_global_header() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut gz);
+            let pax = "52 comment=0123456789abcdef0123456789abcdef01234567\n";
+            let mut pax_header = tar::Header::new_gnu();
+            pax_header.set_entry_type(tar::EntryType::XGlobalHeader);
+            pax_header.set_size(pax.len() as u64);
+            pax_header.set_mode(0o644);
+            pax_header.set_cksum();
+            builder.append_data(&mut pax_header, "pax_global_header", pax.as_bytes()).unwrap();
+            let files = [
+                ("demo-1.0.0/morph.pkg.json", r#"{"name":"demo","version":"1.0.0"}"#),
+                ("demo-1.0.0/src/index.mx", "export function A() { return (<span/>) }\n"),
+            ];
+            for (path, content) in files {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(content.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, path, content.as_bytes()).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let bytes = gz.finish().unwrap();
+        let dest = scratch_dir("pax-extract");
+        extract_package_tar_gz(&bytes, &dest).unwrap();
+        assert!(dest.join("morph.pkg.json").is_file());
+        assert!(dest.join("src/index.mx").is_file());
+        assert!(!dest.join("pax_global_header").exists());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn installs_registry_package_strips_top_level_and_verifies_sha() {
+        let cwd = scratch_dir("pkg-install");
+        let tarball = build_tar_gz(&[
+            (
+                "demo-1.0.0/morph.pkg.json",
+                r#"{"name":"demo","version":"1.0.0","js_entry":"src/index.mx"}"#,
+            ),
+            ("demo-1.0.0/src/index.mx", "export { Thing } from './thing.mx'\n"),
+            ("demo-1.0.0/src/thing.mx", "export function Thing() { return (<span/>) }\n"),
+        ]);
+        let sha = sha256_bytes(&tarball);
+        let expected_sha = sha.clone();
+        let tarball_len = tarball.len();
+        let server = spawn_test_server(move |base| {
+            let mut routes = HashMap::new();
+            let metadata = format!(
+                r#"{{"versions":[{{"version":"1.0.0","sha256":"{sha}","tarballUrl":"{base}/demo-1.0.0.tar.gz","sizeBytes":{tarball_len}}}]}}"#
+            );
+            routes.insert(
+                "/api/packages/demo".to_string(),
+                TestResponse {
+                    status: 200,
+                    content_type: "application/json",
+                    body: metadata.into_bytes(),
+                },
+            );
+            routes.insert(
+                "/demo-1.0.0.tar.gz".to_string(),
+                TestResponse { status: 200, content_type: "application/gzip", body: tarball },
+            );
+            routes
+        });
+
+        let deps = HashMap::from([("demo".to_string(), "^1.0.0".to_string())]);
+        let installed =
+            install_package_dependencies_with_registry(&cwd, &deps, &server.base).unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].name, "demo");
+        assert_eq!(installed[0].version, "1.0.0");
+        assert_eq!(installed[0].sha256, expected_sha);
+        let root = cwd.join(".morph/packages/demo@1.0.0");
+        assert!(root.join("morph.pkg.json").is_file());
+        assert!(root.join("src/index.mx").is_file());
+        assert!(root.join("src/thing.mx").is_file());
+        // Top-level GitHub archive directory was stripped.
+        assert!(!cwd.join(".morph/packages/demo@1.0.0/demo-1.0.0").exists());
+        // No staging dirs left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(cwd.join(".morph/packages"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".staging"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        write_lock_file(&cwd, "cpp", "0.5.0", "abc", &installed).unwrap();
+        let lock = MorphLock::from_file(&cwd.join("morph.lock")).unwrap();
+        assert_eq!(lock.packages, installed);
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn install_resolves_best_matching_semver_and_skips_local_deps() {
+        let cwd = scratch_dir("pkg-version-select");
+        let make_tarball = |version: &str| {
+            build_tar_gz(&[
+                (
+                    &format!("demo-{version}/morph.pkg.json"),
+                    &format!(
+                        r#"{{"name":"demo","version":"{version}","js_entry":"src/index.mx"}}"#
+                    ),
+                ),
+                (
+                    &format!("demo-{version}/src/index.mx"),
+                    "export function Thing() { return (<span/>) }\n",
+                ),
+            ])
+        };
+        let v010 = make_tarball("0.1.0");
+        let v015 = make_tarball("0.1.5");
+        let v020 = make_tarball("0.2.0");
+        let entries = [
+            ("0.1.0", sha256_bytes(&v010), v010.len()),
+            ("0.1.5", sha256_bytes(&v015), v015.len()),
+            ("0.2.0", sha256_bytes(&v020), v020.len()),
+        ];
+        let tarballs = [
+            ("/demo-0.1.0.tar.gz", v010),
+            ("/demo-0.1.5.tar.gz", v015),
+            ("/demo-0.2.0.tar.gz", v020),
+        ];
+        let server = spawn_test_server(move |base| {
+            let mut routes = HashMap::new();
+            let versions: Vec<String> = entries
+                .iter()
+                .map(|(version, sha, len)| {
+                    format!(
+                        r#"{{"version":"{version}","sha256":"{sha}","tarballUrl":"{base}/demo-{version}.tar.gz","sizeBytes":{len}}}"#
+                    )
+                })
+                .collect();
+            routes.insert(
+                "/api/packages/demo".to_string(),
+                TestResponse {
+                    status: 200,
+                    content_type: "application/json",
+                    body: format!(r#"{{"versions":[{}]}}"#, versions.join(",")).into_bytes(),
+                },
+            );
+            for (path, body) in tarballs {
+                routes.insert(
+                    path.to_string(),
+                    TestResponse { status: 200, content_type: "application/gzip", body },
+                );
+            }
+            routes
+        });
+
+        let deps = HashMap::from([
+            ("demo".to_string(), "^0.1.0".to_string()),
+            ("local-thing".to_string(), "../local-thing".to_string()),
+        ]);
+        let installed =
+            install_package_dependencies_with_registry(&cwd, &deps, &server.base).unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].version, "0.1.5");
+        assert!(cwd.join(".morph/packages/demo@0.1.5/src/index.mx").is_file());
+        assert!(!cwd.join(".morph/packages/demo@0.1.0").exists());
+        assert!(!cwd.join(".morph/packages/demo@0.2.0").exists());
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn install_rejects_checksum_mismatch_without_extracting() {
+        let cwd = scratch_dir("pkg-bad-sha");
+        let tarball = build_tar_gz(&[
+            (
+                "demo-1.0.0/morph.pkg.json",
+                r#"{"name":"demo","version":"1.0.0","js_entry":"src/index.mx"}"#,
+            ),
+            ("demo-1.0.0/src/index.mx", "export function Thing() { return (<span/>) }\n"),
+        ]);
+        let tarball_len = tarball.len();
+        let server = spawn_test_server(move |base| {
+            let mut routes = HashMap::new();
+            let metadata = format!(
+                r#"{{"versions":[{{"version":"1.0.0","sha256":"{}","tarballUrl":"{base}/demo-1.0.0.tar.gz","sizeBytes":{tarball_len}}}]}}"#,
+                "0".repeat(64)
+            );
+            routes.insert(
+                "/api/packages/demo".to_string(),
+                TestResponse {
+                    status: 200,
+                    content_type: "application/json",
+                    body: metadata.into_bytes(),
+                },
+            );
+            routes.insert(
+                "/demo-1.0.0.tar.gz".to_string(),
+                TestResponse { status: 200, content_type: "application/gzip", body: tarball },
+            );
+            routes
+        });
+        let deps = HashMap::from([("demo".to_string(), "1.0.0".to_string())]);
+        let err =
+            install_package_dependencies_with_registry(&cwd, &deps, &server.base).unwrap_err();
+        assert!(format!("{err:#}").contains("checksum mismatch"), "{err:#}");
+        assert!(!cwd.join(".morph/packages/demo@1.0.0").exists());
+        let _ = std::fs::remove_dir_all(&cwd);
     }
 }

@@ -1462,6 +1462,7 @@ version = "0.5.1"
 dependencies = [
  "anyhow",
  "lightningcss",
+ "morph-config",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -1470,6 +1471,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_syntax",
+ "semver",
  "serde",
  "serde_json",
  "strsim",
