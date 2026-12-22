@@ -117,10 +117,21 @@ fn is_source_module(path: &str) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "mx" | "ts" | "tsx"))
 }
 
-/// Component imports resolve to `'morph'` or another source module. CSS and
+/// Bare package specifiers (`morph-icons`, `@scope/pkg/sub`) resolve
+/// against config dependencies / `node_modules` — supported import type.
+fn is_bare_package_path(path: &str) -> bool {
+    path != "morph"
+        && !path.starts_with('.')
+        && !path.starts_with('/')
+        && !path.starts_with('\\')
+        && !path.contains("://")
+}
+
+/// Component imports resolve to `'morph'`, a bare package, or another
+/// source module. CSS and
 /// native modules are represented by their own `MxImportKind` variants.
 fn is_supported_component_import(path: &str) -> bool {
-    path == "morph" || is_source_module(path)
+    path == "morph" || is_source_module(path) || is_bare_package_path(path)
 }
 
 /// AST positions that are never value references: JSX tag names
@@ -12597,7 +12608,7 @@ fn lint_imports(source: &MxSource, file_path: &str, out: &mut Vec<LintError>) {
                 severity: if bound { "error" } else { "warning" }.into(),
                 code: "mx-import-type".into(),
                 message: format!(
-                    "Unsupported import `{path}` — only .css, .cpp, 'morph', and source modules can be imported"
+                    "Unsupported import `{path}` — only .css, .cpp, 'morph', source modules, and bare packages can be imported"
                 ),
                 suggestion: Some("Move the data into a .ts module or fetch it at runtime".into()),
                 file_path: file_path.into(),
@@ -12624,12 +12635,12 @@ fn lint_imports(source: &MxSource, file_path: &str, out: &mut Vec<LintError>) {
             }
             continue;
         }
-        if !is_source_module(&re.path) {
+        if !is_source_module(&re.path) && !is_bare_package_path(&re.path) {
             out.push(LintError {
                 severity: "error".into(),
                 code: "mx-import-type".into(),
                 message: format!(
-                    "Unsupported import `{}` — only .css, .cpp, 'morph', and source modules can be imported",
+                    "Unsupported import `{}` — only .css, .cpp, 'morph', source modules, and bare packages can be imported",
                     re.path
                 ),
                 suggestion: Some("Move the data into a .ts module or fetch it at runtime".into()),
@@ -12672,7 +12683,10 @@ pub fn lint(source: &MxSource, content: &str, file_path: &str) -> Vec<LintError>
         || !source.function_declarations.is_empty()
         || !source.global_vars.is_empty();
     let is_logic_module = source.filename.ends_with(".ts") && !source.filename.ends_with(".tsx");
-    let skip_component_check = is_logic_module || has_bindings;
+    // Barrel modules (package entries, `export { X } from …` indexes) carry
+    // no components of their own; the re-exported files are checked directly.
+    let is_barrel_module = source.components.is_empty() && !source.re_exports.is_empty();
+    let skip_component_check = is_logic_module || has_bindings || is_barrel_module;
     if !skip_component_check {
         if source.components.is_empty() {
             out.push(LintError {
@@ -16657,7 +16671,7 @@ pub fn lint_graph(graph: &crate::resolve::ModuleGraph) -> Vec<LintError> {
         let mut seen: HashMap<String, String> = HashMap::new();
         for mod_path in graph.all_paths() {
             let file = mod_path.display().to_string();
-            match crate::resolve::module_ns_path_from_base(graph.ns_base(), mod_path) {
+            match graph.ns_path(mod_path) {
                 Err(msg) => out.push(LintError {
                     severity: "error".into(),
                     code: "mx-naming".into(),
@@ -17155,6 +17169,28 @@ export default function App() {
             "import 'https://cdn.example.com/app.css'\nexport default function App() { return (<div/>) }",
             "App.mx",
         );
+        assert!(!codes(&errs).contains(&"mx-import-type"), "{errs:?}");
+    }
+
+    #[test]
+    fn bare_package_imports_and_barrel_reexports_are_supported() {
+        let errs = check(
+            "import { SearchIcon } from 'morph-icons'\nexport default function App() { return (<body><SearchIcon /></body>) }",
+            "App.mx",
+        );
+        assert!(!codes(&errs).contains(&"mx-import-type"), "{errs:?}");
+
+        let errs = check(
+            "import { SearchIcon } from 'morph-icons/icons/search'\nexport default function App() { return (<body><SearchIcon /></body>) }",
+            "App.mx",
+        );
+        assert!(!codes(&errs).contains(&"mx-import-type"), "{errs:?}");
+
+        let errs = check(
+            "export { SearchIcon } from './icons/search.mx'\nexport { CloseIcon } from './icons/close.mx'\n",
+            "index.mx",
+        );
+        assert!(!codes(&errs).contains(&"mx-export"), "{errs:?}");
         assert!(!codes(&errs).contains(&"mx-import-type"), "{errs:?}");
     }
 

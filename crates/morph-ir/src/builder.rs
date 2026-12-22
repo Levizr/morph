@@ -3480,6 +3480,7 @@ impl IRBuilder {
             ns_base: PathBuf::new(),
             modules: HashMap::new(),
             order: Vec::new(),
+            package_bases: Vec::new(),
         };
         let mut ctx = BuilderCtx::new(&empty_graph);
         let mut frame = InstanceFrame::root(PathBuf::new());
@@ -3559,7 +3560,26 @@ impl IRBuilder {
                 };
                 let mut hover_style = IRStyle::new();
                 let mut active_style = IRStyle::new();
-                let (classes, id) = element_classes_id(props);
+                // A `className={props.className}` expression resolves to a
+                // static literal once the prop is bound at the call site, so
+                // feed it into build-time class matching (icon components
+                // rely on this for `.spin-slow`-style utility/animation CSS).
+                let resolved_static_class: Option<String> =
+                    match props.get("className").or_else(|| props.get("class")) {
+                        Some(morph_parser::JsxPropValue::String(c)) => Some(c.clone()),
+                        Some(
+                            morph_parser::JsxPropValue::Expr(src)
+                            | morph_parser::JsxPropValue::Template(src)
+                            | morph_parser::JsxPropValue::Ref(src),
+                        ) => resolve_static_class_source(src, frame),
+                        _ => None,
+                    };
+                let (mut classes, id) = element_classes_id(props);
+                if classes.is_empty() {
+                    if let Some(cls) = &resolved_static_class {
+                        classes = cls.split_whitespace().map(str::to_string).collect();
+                    }
+                }
                 // Cascade: collect every matching declaration with its
                 // specificity and source order, then apply weakest-first so
                 // the winner writes last. Stable sort keeps source order
@@ -3599,9 +3619,7 @@ impl IRBuilder {
                     .filter(|(_, _, prop, _, _, _)| css_registry::is_known_property(prop))
                     .map(|(_, _, prop, _, _, _)| prop.clone())
                     .collect();
-                if let Some(morph_parser::JsxPropValue::String(cls)) =
-                    props.get("className").or_else(|| props.get("class"))
-                {
+                if let Some(cls) = &resolved_static_class {
                     author_props.extend(self.tailwind.resolve_many(cls).into_keys());
                 }
                 if let Some(morph_parser::JsxPropValue::Style(map)) = props.get("style") {
@@ -3672,9 +3690,7 @@ impl IRBuilder {
                         }
                         apply_css_prop(&mut st, prop, val);
                     }
-                    if let Some(morph_parser::JsxPropValue::String(cls)) =
-                        props.get("className").or_else(|| props.get("class"))
-                    {
+                    if let Some(cls) = &resolved_static_class {
                         for (prop, val) in self.tailwind.resolve_many(cls) {
                             apply_css_prop(&mut st, &prop, &val);
                         }
@@ -3755,9 +3771,7 @@ impl IRBuilder {
 
                 // Presentational hints / Tailwind / inline style also feed
                 // animation parsing, independent of the resolved style above.
-                if let Some(morph_parser::JsxPropValue::String(cls)) =
-                    props.get("className").or_else(|| props.get("class"))
-                {
+                if let Some(cls) = &resolved_static_class {
                     for (prop, val) in self.tailwind.resolve_many(cls) {
                         base_props.insert(prop, val);
                     }
@@ -5760,8 +5774,7 @@ fn is_ident_char_at(src: &str, byte_idx: usize) -> bool {
 /// the mapping 1:1 (see `validate_namespaces`). Route graphs are rebased
 /// to `src/` so shared components stay in-tree.
 fn ns_of(graph: &morph_parser::ModuleGraph, module: &Path) -> anyhow::Result<String> {
-    morph_parser::module_ns_path_from_base(graph.ns_base(), module)
-        .map_err(|msg| anyhow::anyhow!("{msg}"))
+    graph.ns_path(module).map_err(|msg| anyhow::anyhow!("{msg}"))
 }
 
 /// Reject normalized namespace collisions across the graph before
@@ -8264,6 +8277,112 @@ fn event_trigger(prop: &str) -> Option<&'static str> {
 }
 
 /// Class list and id of an element, shared by matching and ancestry.
+/// Strip balanced outer parentheses from a trimmed expression literal.
+fn strip_outer_parens(mut t: &str) -> &str {
+    t = t.trim().trim_end_matches(';').trim();
+    loop {
+        let b = t.as_bytes();
+        if b.len() < 2 || b[0] != b'(' || b[b.len() - 1] != b')' {
+            break;
+        }
+        // Only strip when the opening paren closes at the very end.
+        let mut depth = 0i32;
+        let mut in_q: Option<u8> = None;
+        let mut closes_early = false;
+        let mut i = 0usize;
+        while i < b.len() {
+            let c = b[i];
+            if let Some(q) = in_q {
+                if c == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == q {
+                    in_q = None;
+                }
+            } else if c == b'"' || c == b'\'' || c == b'`' {
+                in_q = Some(c);
+            } else if c == b'(' {
+                depth += 1;
+            } else if c == b')' {
+                depth -= 1;
+                if depth == 0 && i + 1 != b.len() {
+                    closes_early = true;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if closes_early || depth != 0 {
+            break;
+        }
+        t = t[1..t.len() - 1].trim();
+    }
+    t
+}
+
+/// Resolve a class expression to a static literal when possible: prop refs
+/// become bare identifiers that resolve through `frame.vars` (which hold
+/// the call-site prop expressions), so `className={props.className}` with
+/// `className="spin-slow"` at the use-site is static for CSS matching.
+fn resolve_static_class_source(src: &str, frame: &InstanceFrame) -> Option<String> {
+    let sub = subst_props_refs(src, frame);
+    let renamed = rename_symbols(&sub, &frame.renames, frame);
+    let mut candidate = strip_outer_parens(&renamed).to_string();
+    for _ in 0..4 {
+        if let Some(lit) = static_class_literal(&candidate) {
+            return Some(lit);
+        }
+        let t = strip_outer_parens(&candidate);
+        let is_ident = t.chars().next().is_some_and(is_ident_start)
+            && t.char_indices().all(|(i, _)| is_ident_char_at(t, i));
+        if !is_ident {
+            return None;
+        }
+        let bound = frame.vars.get(t)?;
+        let trimmed = strip_outer_parens(bound).to_string();
+        if trimmed == candidate || trimmed == t {
+            return None;
+        }
+        candidate = trimmed;
+    }
+    static_class_literal(&candidate)
+}
+
+/// Extract the text of a static class expression after prop substitution:
+/// `("spin-slow")`, `'a b'`, or a backtick template with no interpolation.
+/// Returns `None` for dynamic expressions (state, ternaries, concatenation).
+fn static_class_literal(src: &str) -> Option<String> {
+    let t = strip_outer_parens(src);
+    let b = t.as_bytes();
+    let quote = *b.first()?;
+    if !matches!(quote, b'"' | b'\'' | b'`') || b.len() < 2 || b[b.len() - 1] != quote {
+        return None;
+    }
+    let inner = &t[1..t.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                other => out.push(other),
+            }
+        } else if c as u32 == quote as u32 {
+            // An unescaped quote in the middle means concatenation or
+            // multiple expressions, not a single static literal.
+            return None;
+        } else if quote == b'`' && c == '$' && chars.clone().next() == Some('{') {
+            return None;
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
 fn element_classes_id(
     props: &HashMap<String, morph_parser::JsxPropValue>,
 ) -> (Vec<String>, Option<String>) {
@@ -13138,5 +13257,15 @@ export default function App() {
         let msg = err.to_string();
         assert!(msg.contains("static literal"), "{msg}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn static_class_literals_resolve_after_prop_binding() {
+        assert_eq!(static_class_literal(r#"("spin-slow")"#).as_deref(), Some("spin-slow"));
+        assert_eq!(static_class_literal(r#"(('a b'))"#).as_deref(), Some("a b"));
+        assert_eq!(static_class_literal(r#"(`a b`)"#).as_deref(), Some("a b"));
+        assert_eq!(static_class_literal(r#"(theme == "dark" ? "a" : "b")"#), None);
+        assert_eq!(static_class_literal(r#"("a" + "b")"#), None);
+        assert_eq!(static_class_literal(r#"(`a ${name}`)"#), None);
     }
 }

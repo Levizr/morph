@@ -135,10 +135,24 @@ impl MxImportKind {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx")))
     }
 
+    /// True for bare package specifiers (`morph-icons`, `@scope/pkg`,
+    /// `morph-icons/search`): no leading `.`/`/`, not the `morph` runtime.
+    /// These resolve against `morph.config.json` dependency paths or
+    /// `node_modules/<name>` (see `resolve.rs`).
+    pub fn is_bare_package(&self) -> bool {
+        matches!(self, Self::Component { path, .. }
+            if path != "morph"
+                && !path.starts_with('.')
+                && !path.starts_with('/')
+                && !path.starts_with('\\')
+                && !path.contains("://"))
+    }
+
     /// True for morph module imports that carry user bindings: `.mx`, `.ts`,
-    /// or `.tsx` component modules (everything except the `morph` runtime).
+    /// or `.tsx` component modules, plus bare package specifiers
+    /// (everything except the `morph` runtime).
     pub fn is_module_source(&self) -> bool {
-        self.is_mx() || self.is_ts() || self.is_tsx()
+        self.is_mx() || self.is_ts() || self.is_tsx() || self.is_bare_package()
     }
 }
 

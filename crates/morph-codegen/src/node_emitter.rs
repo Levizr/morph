@@ -4182,7 +4182,9 @@ fn emit_reactive_effects(
                 "float" => {
                     lines.push(open_effect(id, &cpp));
                     lines.push(format!("{indent}    {id}->interruptStateTransitions();"));
-                    lines.push(format!("{indent}    {id}->style.{field_name} = (float)({cpp});"));
+                    lines.push(format!(
+                        "{indent}    {id}->style.{field_name} = (float)morph::to_number({cpp});"
+                    ));
                     lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
                     lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
                     lines.push(close_effect.to_string());
@@ -4191,7 +4193,7 @@ fn emit_reactive_effects(
                     lines.push(open_effect(id, &cpp));
                     lines.push(format!("{indent}    {id}->interruptStateTransitions();"));
                     lines.push(format!(
-                        "{indent}    {id}->style.{field_name}.value = (float)({cpp});"
+                        "{indent}    {id}->style.{field_name}.value = (float)morph::to_number({cpp});"
                     ));
                     lines.push(format!(
                         "{indent}    {id}->style.{field_name}.unit = LengthUnit::Px;"
@@ -4277,7 +4279,7 @@ fn emit_reactive_effects(
             ));
             lines.push(format!("{indent}    {}->interruptStateTransitions();", child.node_id));
             lines.push(format!(
-                "{indent}    {}->style.fontSize.value = (float)({cpp});",
+                "{indent}    {}->style.fontSize.value = (float)morph::to_number({cpp});",
                 child.node_id
             ));
             lines.push(format!(

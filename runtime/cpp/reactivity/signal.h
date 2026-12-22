@@ -326,6 +326,17 @@ inline std::string str(unsigned long long v) { return std::to_string(v); }
 inline std::string str(float v) { return fmt_double((double)v); }
 inline std::string str(double v) { return fmt_double(v); }
 inline std::string str(JsValue v) { return v.toString().to_std_string(); }
+// Numeric coercion for generated reactive-style casts: accepts typed
+// signals (double/int) and untyped JsValue expressions alike.
+inline double to_number(double v) { return v; }
+inline double to_number(float v) { return (double)v; }
+inline double to_number(int v) { return (double)v; }
+inline double to_number(int64_t v) { return (double)v; }
+inline double to_number(unsigned v) { return (double)v; }
+inline double to_number(unsigned long long v) { return (double)v; }
+inline double to_number(bool v) { return v ? 1.0 : 0.0; }
+inline double to_number(const JsValue& v) { return v.as_double(); }
+inline double to_number(const JsNumber& v) { return v.as_double(); }
 inline std::string str(JsString v) { return v.value; }
 inline std::string str(JsNumber v) { return v.as_string(); }
 inline std::string str(JsBoolean v) { return v.value ? "true" : "false"; }
