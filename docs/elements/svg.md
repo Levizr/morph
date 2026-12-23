@@ -31,9 +31,10 @@ export default function App() {
 
 Attributes on inline SVG elements must be **static literals** — the scene
 is built at compile time, so `d={expr}`, `fill={color}` and other dynamic
-attributes are hard build errors. Layout props on the root (`width`,
-`height`, `className`, `style`, event handlers, `ref`) work like on any
-other element.
+attributes are hard build errors **for now**. Dynamic SVG attributes are
+planned and will come soon. Layout props on the root (`width`, `height`,
+`className`, `style`, event handlers, `ref`) work like on any other
+element.
 
 ### Supported elements
 
