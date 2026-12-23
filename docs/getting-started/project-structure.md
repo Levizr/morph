@@ -104,6 +104,29 @@ Generated C++ lives here. `entry.cpp` is a small event-loop skeleton (GLFW boots
 
 ## Adding Files
 
+### Routes and Layouts
+
+A folder under `src/` becomes a route when it contains a file named **`route.mx`**. The route id is the folder path relative to `src/`; the entry file (`src/App.mx` by default) is always `/`:
+
+```text
+src/
+├── App.mx                    → / (entry page)
+├── layout.mx                 → wraps every route in its subtree
+├── about/route.mx            → /about
+├── (public)/
+│   ├── layout.mx             → wraps routes under (public)
+│   └── dashboard/route.mx    → /dashboard
+└── (security)/
+    └── auth/login/route.mx   → /auth/login
+```
+
+- **`route.mx` is a page and a window.** It is a normal component file whose default export renders when navigated to or opened with `new Window`, with optional `windowConfig` and route props.
+- **`layout.mx` wraps its folder's route subtree.** The page arrives as the layout's compile-time `children` slot, and layouts compose outermost-first. Shared layout segments stay mounted across navigation, so their state, effects, and DOM survive; see [Layouts & Route Groups](../guides/layouts.md).
+- **Parenthesized folders are route groups.** `(public)` and `(security)` are omitted from URLs — `src/(public)/dashboard/route.mx` is `/dashboard` — while staying real folders for layouts, imports, CSS, and namespaces. See [Route groups](../guides/layouts.md#route-groups) and [mx-naming](../errors/mx-naming.md).
+- **CSS follows the subtree.** Stylesheets imported by a layout style its subtree; a page stylesheet only reaches its own route. See [Styles and namespaces](../guides/layouts.md#styles-and-namespaces).
+
+See [Windows & Routes](../guides/windows-and-routing.md) for `windowConfig`, props, navigation, page cache, and window ownership.
+
 ### Components
 
 Reusable components are `.mx` files exported from your source tree. Put them under `src/components/` (or any folder under `src/`) and import them from `App.mx` or from other components:
@@ -158,8 +181,8 @@ export default function App() {
 - **Named export → named import:** `export function Counter(...)` is imported as `import { Counter } from './components/Counter.mx'`.
 - **Only the entry file's default export renders as a window.** Imported components render only where their tags appear.
 - **Each component instance has its own `morphState`.** For shared data, export `morphShared` stores and `morphEvent` channels from a module such as `Store.mx`.
-- **Components do not accept children in v1.** Pass content through typed props.
-- **Only `route.mx` files become routes.** Files under `src/components/` are regular components, not pages.
+- **Components can wrap children with a compile-time slot.** Declare `children: MorphChildren` and render `{children}` (or `{props.children}`). The slot is never a runtime value; content that is data still passes through typed props. See [Reusable Components](../elements/components.md#children) and [mx-component-children](../errors/mx-component-children.md).
+- **Only `route.mx` files become routes.** Files under `src/components/` are regular components, not pages; `layout.mx` files are the route-wrapper convention from [Routes and Layouts](#routes-and-layouts).
 - `morph check` validates imports and props before you build.
 
 See [How to Create and Use Components](../guides/components.md) for the step-by-step guide and [Reusable Components](../elements/components.md) for the full reference.

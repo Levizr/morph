@@ -179,7 +179,7 @@ export function AuthLayout({ children }: { children: MorphChildren }) {
 // ❌ <Badge><text>Details</text></Badge> — Badge declares no slot (mx-component-children)
 ```
 
-`{props.children}` works for the identifier form. The slot is never a runtime value — no `.length`, truthiness tests, or `children=` attributes — and wrappers can forward it (`<Inner>{props.children}</Inner>`). Content that is data still travels through typed props (`<Card title="Title" body="Details" />`). Empty and comment-only children (`<Card title="x"></Card>`) are always allowed. The full contract lives in [Reusable Components](../elements/components.md#children).
+`{props.children}` works for the identifier form. The slot is never a runtime value — no `.length`, truthiness tests, or `children=` attributes — and wrappers can forward it (`<Inner>{props.children}</Inner>`). Content that is data still travels through typed props (`<Card title="Title" body="Details" />`). Empty and comment-only children (`<Card title="x"></Card>`) are always allowed. The full contract lives in [Reusable Components](../elements/components.md#children). For route-level shells built from the same slot — with persistent state, route groups, and stricter layout rules — see [Layouts & Route Groups](layouts.md).
 
 ## 4. Manage state across components
 
@@ -318,5 +318,6 @@ morph build   # produce the native binary
 
 - [Reusable Components](../elements/components.md) — complete reference for exports, props, spreads, and lint codes
 - [Project Structure](../getting-started/project-structure.md) — where component files live in a Morph project
+- [Layouts & Route Groups](layouts.md) — persistent `layout.mx` shells, route groups, and the layout children contract
 - [Windows & Routes](windows-and-routing.md) — how `route.mx` files become pages and windows
 - [C++ / JSX Interop](native-cpp.md) — importing native C++, `mid` addresses, and generated headers

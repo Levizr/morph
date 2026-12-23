@@ -261,6 +261,8 @@ Controls page caching for route-based navigation.
 }
 ```
 
+Shared [`layout.mx`](../guides/layouts.md#persistent-state) segments are outside this cache: segments still on the route chain stay mounted with their state, and segments that leave the chain are torn down even when the page they showed is cached.
+
 ## `lint`
 
 `.mx` / `.tsx` / `.ts` files are checked against the framework's supported surface (elements, props, CSS properties, JS API). Errors block `morph build` and dev-mode reloads (Next.js-style — dev keeps watching and hot-reloads once fixed); warnings are reported only. Run `morph check` for a lint-only pass.

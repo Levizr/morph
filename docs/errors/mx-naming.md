@@ -38,6 +38,8 @@ characters allowed, and only as one balanced pair around a clean inner
 name — `(foo-bar)`, `()`, and `((foo))` are errors. Two files resolving
 to the same group-free route id, or to the same namespace (a group and a
 plain folder of the same name), are duplicate errors naming both files.
+See [Route groups](../guides/layouts.md#route-groups) for URL and collision
+examples.
 
 ## Example that triggers it
 
@@ -104,6 +106,7 @@ names cannot produce valid C++.
 
 ## See also
 
+- [Layouts & Route Groups](../guides/layouts.md) — `layout.mx`, route groups, CSS scoping, and persistent state
 - [mx-import-type](mx-import-type.md) — unsupported import kinds
 - [How a Morph Project Is Structured](../getting-started/project-structure.md)
 

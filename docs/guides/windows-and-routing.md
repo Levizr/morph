@@ -71,7 +71,7 @@ New props always mount fresh: cached state was built with old props, and silentl
 
 ## Layouts and route groups
 
-A folder may contain a **`layout.mx`** — a component that wraps every route in its subtree. The page arrives as its compile-time `children` slot, exactly like a wrapping component:
+A folder may contain a **`layout.mx`** — a component that wraps every route in its subtree. The page arrives as its compile-time `children` slot, exactly like a wrapping component. The dedicated [Layouts & Route Groups guide](layouts.md) covers persistent state, styling, namespaces, and slot rules.
 
 ```tsx
 // src/layout.mx
@@ -105,25 +105,25 @@ src/
 
 Rules:
 
-- **Nesting.** Layouts compose outermost-first: the root layout wraps the group layout wraps the page. Every physical ancestor folder from `src/` down to the route contributes its `layout.mx` when present. No root layout? Group and folder layouts act as their subtree's root — several independent shells can coexist.
-- **Only `children`.** A layout receives the page as `children` and nothing else: route props stay on the page, and a layout must not export `windowConfig` (chrome belongs to the route). A layout that never renders `{children}` is a build error — it would silently delete the page.
+- **Nesting.** Layouts compose outermost-first: the root layout wraps the group layout wraps the page. Every physical ancestor folder from `src/` down to the route contributes its `layout.mx` when present (private `_`-prefixed folders are skipped). No root layout? Group and folder layouts act as their subtree's root — several independent shells can coexist.
+- **Only `children`.** A layout receives the page as `children` and nothing else: route props stay on the page, and a layout must not export `windowConfig` (chrome belongs to the route). A layout that never renders `{children}` is a build error — it would silently delete the page — and a persistent layout must render the slot exactly once, outside `.map()`.
 - **Gating lives in layouts.** Auth shells render `{signedIn ? children : <Login />}`; see [component children](../elements/components.md#children).
-- **State persists across navigation.** Like Next.js, layouts stay mounted while you move between the routes they wrap: state (`morphState`), effects, and DOM survive navigation. Only the suffix that diverges from the shared layout chain unmounts; the page itself remounts (or restores from the [page cache](#page-cache) as usual). A layout segment is identified by its file, so navigating between two routes with the same layout file keeps that instance alive; each window keeps its own independent layout stack.
+- **State persists across navigation.** Like Next.js, layouts stay mounted while you move between the routes they wrap: state (`morphState`), effects, and DOM survive navigation. Only the suffix that diverges from the shared layout chain unmounts; the page itself remounts (or restores from the [page cache](#page-cache) as usual). A layout segment is identified by its file, so navigating between two routes with the same layout file keeps that instance alive; each window keeps its own independent layout stack. In `morph dev`, hot reload rebuilds the whole tree, so layout state resets on code reload even though navigation preserves it.
 - **Entry included.** The initial window (`/`) mounts through the same layout stack as later navigations, so first paint and subsequent pages agree.
 
 ### Route groups
 
 Folders wrapped in parentheses — `(public)`, `(security)`, `(dashboard)` — are **route groups**: omitted from the route id at any depth, while remaining real folders for layouts, imports, and CSS. Use them to give sibling subtrees different shells without changing URLs, or to colocate several root-level pages behind one group layout.
 
-Two files resolving to the same group-free id (`(a)/route.mx` and `(b)/route.mx` are both `/`) are a hard duplicate-route error. Group names are lowercase `[a-z0-9_]` inside one pair of parentheses — parentheses are the only special characters allowed (`(foo-bar)` and `()` are `mx-naming` errors).
+Two files resolving to the same group-free id (`(a)/route.mx` and `(b)/route.mx` are both `/`) are a hard duplicate-route error. Group names are lowercase `[a-z0-9_]` inside one pair of parentheses — parentheses are the only special characters allowed (`(foo-bar)` and `()` are `mx-naming` errors). Group folders remain physical namespaces too; see [Route groups](layouts.md#route-groups) for collision and URL examples.
 
 ### Styles follow the subtree
 
-CSS is scoped by subtree at build time, outermost first: root layout → group layout → page → components the page imports. Normal specificity still wins; equal specificity resolves to the later (inner) layer. A layout stylesheet styles every descendant; a page stylesheet only ever reaches its own route — sibling routes never see it, exactly like the layout chain itself.
+CSS is scoped by subtree at build time, outermost first: root layout → group layout → page → components the page imports. Normal specificity still wins; equal specificity resolves to the later (inner) layer. A layout stylesheet styles every descendant; a page stylesheet only ever reaches its own route — sibling routes never see it, exactly like the layout chain itself. See [Styles and namespaces](layouts.md#styles-and-namespaces).
 
 ### C++ namespaces
 
-Module namespaces follow the physical path with group parentheses stripped (`src/(public)/(dashboard)/dashboard/route.mx` → `app::_public::dashboard::dashboard::route` — `_public` because `public` is a C++ keyword and non-identifier segments take the `_` prefix). Route ids and `app::routes::*` constants stay group-free (`/dashboard`, `kDashboard`). See [mx-naming](../errors/mx-naming.md).
+Module namespaces follow the physical path with group parentheses stripped (`src/(public)/(dashboard)/dashboard/route.mx` → `app::_public::dashboard::dashboard::route` — `_public` because `public` is a C++ keyword and identifier-invalid segments take the `_` prefix). Route ids and `app::routes::*` constants stay group-free (`/dashboard`, `kDashboard`). See [mx-naming](../errors/mx-naming.md).
 
 ## Independence: same route, two windows
 
@@ -175,7 +175,7 @@ Nothing pre-initializes. Opening the app mounts exactly one route:
 
 `win.navigate("/settings", { userId: 7 })` swaps the page inside a living window. The window itself (size, position, id, GL context) is untouched — only content changes:
 
-1. **Diff the layout chain** — [layout](#layouts-and-route-groups) segments shared by the outgoing and incoming route stay exactly as they are; layouts below the shared prefix unmount (effects destroyed, subscriptions removed, trees deleted). New layout segments mount outer-to-inner and attach at the parent's `children` slot.
+1. **Diff the layout chain** — [layout](layouts.md#persistent-state) segments shared by the outgoing and incoming route stay exactly as they are; layouts below the shared prefix unmount (effects destroyed, subscriptions removed, trees deleted). New layout segments mount outer-to-inner and attach at the parent's `children` slot.
 2. **Unmount the old page** — its effects are destroyed, its event/channel subscriptions are removed, then its tree is deleted (or detached into the [page cache](#page-cache)).
 3. **Mount the new page** — fresh state seeded from `props`, effects created, tree built and attached at the innermost layout's slot.
 

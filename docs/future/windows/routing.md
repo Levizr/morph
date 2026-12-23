@@ -6,13 +6,13 @@
 
 > **Decisions update (2026-09-20):** route ids intern to integers (**RID**, `app::routes::` consts — no runtime string lookup), duplicate-route lookup returns the **most-recently-focused** window, `navigate` is a **direct swap** (no history), and markup navigation uses **`<a href>`** (the `morph-*` actions never existed). C++ controls windows via `app::windows::*`. Mounting design (per-instance state) lives in [Route Mounts & Per-Instance State](route-mounts.md). See [Decisions — old vs new](#decisions--old-vs-new). The reasoning behind these calls is answered in detail in [Q: Windows?](../../faq/q-windows.md).
 
-> **Shipped → main docs.** The route convention, route files, `new Window`, `useWindow`, `navigate`, RID interning, the memory model, and the `windowConfig` fallback are implemented and documented for users in [Windows & Routes](../../guides/windows-and-routing.md) and [`Window` / `useWindow`](../../api/windows.md). This page keeps the design history, open questions, and what remains below.
+> **Shipped → main docs.** The route convention, route files, `new Window`, `useWindow`, `navigate`, RID interning, the memory model, the `windowConfig` fallback, `navigation.cache` page caching, component `children` slots, and `layout.mx` shells with route groups and persistent layout state are implemented and documented for users in [Windows & Routes](../../guides/windows-and-routing.md), [Layouts & Route Groups](../../guides/layouts.md), and [`Window` / `useWindow`](../../api/windows.md). This page keeps the design history, open questions, and what remains below.
 
 A route file is **both a page and a window** — navigated to in place (`win.navigate("/auth/login")`) or opened separately (`new Window("/auth/login", …)`). Full user docs: [Windows & Routes](../../guides/windows-and-routing.md).
 
 ## Shipped design (history)
 
-The sections below shipped and moved to main docs — kept here as condensed design history. The manifest scans `route.mx` files (folder path = route id, `_`-private folders skipped), JSX strings lower to `app::routes::` RID consts, window ids lower to WID ints, and the fallback chain is call-site → file `windowConfig` → `[window]` app defaults. Nothing pre-initializes (binary size, not heap); navigation destroys state by default (page cache is future — see below).
+The sections below shipped and moved to main docs — kept here as condensed design history. The manifest scans `route.mx` files (folder path = route id, `_`-private folders skipped), JSX strings lower to `app::routes::` RID consts, window ids lower to WID ints, and the fallback chain is call-site → file `windowConfig` → `[window]` app defaults. Nothing pre-initializes (binary size, not heap); navigation keeps shared layout segments mounted, destroys page state by default, and can detach pages under `navigation.cache` (shipped — see below).
 
 ## How it works (shipped)
 
@@ -82,9 +82,9 @@ Route segments adopt the **Next.js App Router folder conventions** — Morph's `
 |---|---|---|---|
 | Segments are **lowercase** (URL-safe; kebab-case recommended) | same | `/auth/login` ✓ — `/Auth/Login` ✗ | `mx-route-case` |
 | **Private folders** — `_`-prefixed are not routed | same | `src/blog/_components/` is not a route; referencing it is an error | `mx-route-private` |
-| **Route groups** — `(name)` omitted from URL | same (future) | `src/(marketing)/about/route.mx` → `/about` | — |
+| **Route groups** — `(name)` omitted from URL | same (shipped) | `src/(marketing)/about/route.mx` → `/about` | `mx-naming` (group folder + duplicate route/namespace checks) |
 | **Reserved names** — `page`, `layout`, `loading`, `error`, `not-found`, `template`, `default` | `route`, `layout`, `loading`, `error`, `not-found`, `template`, `default` | can't be a route segment (conflicts with special files) | `mx-route-reserved` |
-| URL-safe characters only | no spaces, dots, `\`, `#`, `?`, `&` — allowed: `a-z 0-9 - _ ( ) @` | `/auth/login` ✓ — `/auth login` ✗ | `mx-route-chars` |
+| URL-safe characters only | no spaces, dots, `\`, `#`, `?`, `&` — allowed: `a-z 0-9 - _ @`; parentheses only in `(group)` folders | `/auth/login` ✓ — `/auth login` ✗ | `mx-route-chars` |
 
 > **Dynamic segments (`[param]`, `[...param]`, `[[...param]]`) are NOT planned.** They exist to solve URL routing for web apps — blogs, news sites, docs. Morph renders native windows, not URLs; a route id is a compile-time page identifier, so a segment like `[slug]` has no meaning at runtime. **Not sure this is needed — if you'd build a news feed or article list with Morph, say so:** `suggestions.morph@levizr.com`
 
@@ -149,11 +149,14 @@ New diagnostics following the existing `mx-*` convention:
 | Node-tree swap (hot reload) — the navigate primitive | ✅ Shipped |
 | `morph check` diagnostics framework (`mx-*` codes) | ✅ Shipped — the lint rules plug into this |
 | `route.mx` scan + manifest generation | ✅ Shipped (`morph_parser::routes::scan_routes` — sorted RIDs, sanitized consts, `_`-private skip; proven by `route-test`) |
+| `layout.mx` layout chain + persistent segments | ✅ Shipped (root/group/nested layouts outermost-first, route groups physical for layout discovery, page passed as `children` slot, shared segments stay mounted across navigation while divergent suffixes unmount; page cache caches the page only; proven by `pass-layout-groups` conformance fixture and persistent-layout smoke run — see [Layouts & Route Groups](../../guides/layouts.md)) |
+| Route groups `(name)` | ✅ Shipped (omitted from route ids at any depth; lowercase `[a-z0-9_]` inside one balanced parenthesis pair; duplicate route ids and namespace collisions are build errors naming both files) |
+| Compile-time component `children` slots | ✅ Shipped (declare `children: MorphChildren`, render `{children}`/`{props.children}`, gate and forward; never a runtime value; layouts require exactly one slot outside `.map()`; proven by `pass-component-children` / `fail-component-children-value`) |
 | `navigation.cache` page-cache policy (`0` / N / `"all"`, LRU) | ✅ Shipped (per-window detach + restore in `__morph_navigate_window`; structural props match, new props remount, close flushes; proven in `route-test` + `cache:*` self-test checks) |
 | `[window]` app-default fallback for routes without `windowConfig` | ✅ Shipped for dynamic windows (opts → file `windowConfig` → `[window]` defaults in `__morph_create_window`) |
 | `new Window(routeId, config)` | ✅ Shipped (morpher placeholders → RID helpers; proven click-driven in `route-test`) |
 | `useWindow` hook | ✅ Shipped (handle = WID int; `useWindow()`/`useWindow(id-or-route)`, methods + `closed`/`title`; module-scope use is a hard error) |
-| `win.navigate(routeId, props)` | ✅ Shipped (unmount + clear + remount via helpers; proven click-driven; cache plugs in later) |
+| `win.navigate(routeId, props)` | ✅ Shipped (layout-chain diff keeps shared segments mounted, swaps page with unmount + remount or cache detach/restore via helpers; proven click-driven) |
 | `<a href>` navigation (internal / `_blank` / external) | ✅ Shipped (IR desugar to navigate / `new Window` placeholders; external → `WindowManager::openUrl`; dynamic href is a hard error; proven in `route-test`) |
 | RID/WID interning (`morph/routes.h`, `app::routes::`) | ✅ Shipped (RID consts + runtime WID minting, alias/route lookup, focus order; asserted via `route:*` self-test checks) |
 | C++ window API (`app::windows::*`) | ✅ Shipped (`open` / `navigate` / `close` / `show` / `hide` / `title` / `closed` / `on_close`) |

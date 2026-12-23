@@ -154,7 +154,10 @@ Rules:
   children render nothing and need no slot.
 
 `layout.mx` files are this pattern applied to routes: the page is passed
-as `children` (see [Windows & Routes](../guides/windows-and-routing.md#layouts-and-route-groups)).
+as `children` (see [Layouts & Route Groups](../guides/layouts.md)). Persistent
+layout slots are stricter than ordinary component slots: a layout accepts no
+props other than `children`, must not export `windowConfig`, and must render
+its slot exactly once outside `.map()`.
 
 Content that is *data* rather than markup still goes through typed props:
 

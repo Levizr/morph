@@ -69,8 +69,13 @@ export function AuthLayout({ children }: { children: MorphChildren }) {
 ```
 
 Wrappers can forward their own slot (`<Inner>{props.children}</Inner>`),
-and a wrapper may also render the slot more than once — each render
-builds a fresh copy of the caller's tree.
+and an ordinary wrapper component may also render the slot more than once —
+each render builds a fresh copy of the caller's tree.
+
+Persistent [`layout.mx`](../guides/layouts.md) files are stricter: a layout
+accepts no props beyond `children`, must not export `windowConfig`, and must
+render its page slot **exactly once**, outside `.map()`, because the page is
+mounted as the layout segment's single child.
 
 ## How to fix
 
@@ -105,5 +110,5 @@ bypassing the check only moves the failure to `morph build`.
 
 - [mx-component-prop](mx-component-prop.md) — unknown prop on a component
 - [mx-component-required](mx-component-required.md) — missing required prop
-- [Layouts and route groups](../guides/windows-and-routing.md#layouts-and-route-groups)
-- [Reusable Components](../elements/components.md#children)
+- [Layouts & Route Groups](../guides/layouts.md) — `layout.mx` contract, persistent state, and route groups
+- [Reusable Components](../elements/components.md#children) — component children slot reference

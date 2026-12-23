@@ -712,7 +712,7 @@ Morph should expose native equivalents (`useWindow`, clipboard, storage) instead
 | Part 6D — Native dialogs (`morphDialog`) | ✅ Shipped; synchronous native file/message dialogs, validated option objects, Linux `zenity` / macOS AppKit / Windows Win32 backends, headless fallback |
 | Part 6E — Global helpers | ✅ Shipped; coercing number checks, URI/base64 helpers, `structuredClone`, `queueMicrotask`, `crypto.randomUUID`, `console.debug`/`assert` |
 | Part 6F — JSX spread props | ✅ Shipped; statically known object/props/const spreads expand to explicit props, order-preserving overrides, unsupported shapes rejected |
-| Part 6G — Component children | ✅ Shipped as an explicit check-time rejection; typed props replace nested content, empty children allowed |
+| Part 6G — Component children | ✅ Shipped as a compile-time slot: components declaring `children: MorphChildren` render `{children}`/`{props.children}` with caller JSX substituted at build time (gating and forwarding included); nesting without a slot, or reading the slot as a value, fails `mx-component-children` |
 | Part 7 — docs and claims | 📋 Continuous |
 
 ## How to use this page
