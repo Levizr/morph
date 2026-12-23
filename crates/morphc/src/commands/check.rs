@@ -158,6 +158,41 @@ fn collect_local_css(graph: &morph_parser::ModuleGraph, cwd: &Path) -> LocalCss 
     (rules, keyframes)
 }
 
+/// Local CSS layers for a layout-wrapped build: outermost layout →
+/// innermost layout → page/entry subtree, in graph order.
+fn local_css_layers(
+    graphs: &[&morph_parser::ModuleGraph],
+    cwd: &Path,
+) -> Vec<crate::commands::build::CollectedCss> {
+    graphs
+        .iter()
+        .map(|g| {
+            let (rules, keyframes) = collect_local_css(g, cwd);
+            crate::commands::build::CollectedCss { rules, keyframes, remote: Vec::new() }
+        })
+        .collect()
+}
+
+/// Local CSS for a layout-wrapped build: layers arrive outermost
+/// layout → innermost layout → page/entry subtree, merged with the
+/// same dedup + ordering `morph build` applies.
+fn layered_local_css(graphs: &[&morph_parser::ModuleGraph], cwd: &Path) -> LocalCss {
+    let layers = local_css_layers(graphs, cwd);
+    let (rules, keyframes, _) = crate::commands::build::merge_css_layers(layers);
+    (rules, keyframes)
+}
+
+/// Resolve a layout file's graph rebased at the source root.
+fn layout_graph(
+    layout_file: &Path,
+    cwd: &Path,
+    canonical_src_root: &Path,
+) -> Result<morph_parser::ModuleGraph> {
+    let mut graph = morph_parser::resolve_graph(layout_file, cwd)?;
+    graph.set_ns_base(canonical_src_root.to_path_buf());
+    Ok(graph)
+}
+
 /// Build the same IR `morph build` would build, without generating or
 /// compiling C++. Everything check can catch here would otherwise fail
 /// after the user has already seen `All files passed`.
@@ -166,7 +201,6 @@ fn preflight(cwd: &Path, entry_path: &Path, graph: &morph_parser::ModuleGraph) -
     let config = morph_config::MorphConfig::from_file(&config_path)?;
     let type_mode: morpher::TypeMode =
         config.type_mode.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let (css_rules, css_keyframes) = collect_local_css(graph, cwd);
     let builder = morph_ir::IRBuilder::new()
         .with_type_mode(type_mode)
         .with_project_root(cwd.to_path_buf())
@@ -174,18 +208,71 @@ fn preflight(cwd: &Path, entry_path: &Path, graph: &morph_parser::ModuleGraph) -
         .with_app_id(morph_config::clean_app_name(&config.name))
         .with_app_renderer(config.renderer.clone())
         .with_app_window(config.window.title.clone(), config.window.width, config.window.height);
-    builder.build_with_graph(graph, &css_rules, &css_keyframes)?;
+    let src_root = morph_parser::routes::resolve_src_root(cwd, entry_path);
+    let canonical = src_root.canonicalize().unwrap_or_else(|_| src_root.clone());
+    // Entry window with its layout chain wrapped, exactly like build.
+    let entry_layouts = morph_parser::routes::layout_chain(&src_root, entry_path);
+    let mut entry_layout_graphs = Vec::new();
+    for layout_file in &entry_layouts {
+        entry_layout_graphs.push(layout_graph(layout_file, cwd, &canonical)?);
+    }
+    let mut entry_layers: Vec<&morph_parser::ModuleGraph> = entry_layout_graphs.iter().collect();
+    entry_layers.push(graph);
+    let (css_rules, css_keyframes) = layered_local_css(&entry_layers, cwd);
+    let mut merged_entry = graph.clone();
+    for layout_graph in entry_layout_graphs {
+        merged_entry.merge(layout_graph);
+    }
+    merged_entry.set_ns_base(canonical.clone());
+    builder.build_with_graph_and_layouts(
+        &merged_entry,
+        &entry_layouts,
+        &css_rules,
+        &css_keyframes,
+    )?;
     // Route files are separate graphs; they compile into the same binary and
-    // fail the build after lint, so validate them here too.
-    let src_root = entry_path.parent().unwrap_or(cwd);
-    let routes = morph_parser::routes::scan_routes(src_root);
-    if !routes.is_empty() {
-        let canonical = src_root.canonicalize().unwrap_or_else(|_| src_root.to_path_buf());
-        for route in &routes {
-            let mut route_graph = morph_parser::resolve_graph(&route.file, cwd)?;
-            route_graph.set_ns_base(canonical.clone());
+    // fail the build after lint, so validate them here too — wrapped in
+    // their own layout chains with subtree-scoped CSS.
+    let routes = morph_parser::routes::scan_routes(&src_root);
+    morph_parser::routes::validate_routes(&routes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    for route in &routes {
+        let mut route_graph = morph_parser::resolve_graph(&route.file, cwd)?;
+        route_graph.set_ns_base(canonical.clone());
+        let mut layout_graphs = Vec::new();
+        for layout_file in &route.layouts {
+            layout_graphs.push(layout_graph(layout_file, cwd, &canonical)?);
+        }
+        let mut layers: Vec<&morph_parser::ModuleGraph> = layout_graphs.iter().collect();
+        layers.push(&route_graph);
+        let collected_layers = local_css_layers(&layers, cwd);
+        let layer_rules = crate::commands::build::layered_css_rules(&collected_layers);
+        let (route_rules, route_keyframes, _) =
+            crate::commands::build::merge_css_layers(collected_layers);
+        let mut merged_route = route_graph;
+        for layout_graph in layout_graphs {
+            merged_route.merge(layout_graph);
+        }
+        // Segmented (persistent-layout) validation mirrors build:
+        // slot renders exactly once, outside lists, per segment.
+        if route.layouts.is_empty() {
             builder
-                .build_route(&route_graph, route, &css_rules, &css_keyframes)
+                .build_route_with_layouts(
+                    &merged_route,
+                    route,
+                    &route.layouts,
+                    &route_rules,
+                    &route_keyframes,
+                )
+                .map_err(|e| anyhow::anyhow!("route `{}`: {e}", route.id))?;
+        } else {
+            builder
+                .build_route_with_layout_segments(
+                    &merged_route,
+                    route,
+                    &route.layouts,
+                    &layer_rules,
+                    &route_keyframes,
+                )
                 .map_err(|e| anyhow::anyhow!("route `{}`: {e}", route.id))?;
         }
     }
@@ -318,7 +405,12 @@ pub(crate) fn run(path: Option<&PathBuf>, entry: Option<String>, _migrate: bool)
     let mut graph_error: Option<anyhow::Error> = None;
     if let Some(entry_path) = &check_entry {
         match morph_parser::resolve_graph(entry_path, &cwd) {
-            Ok(graph) => resolved_graph = Some(graph),
+            Ok(mut graph) => {
+                let src_root = morph_parser::routes::resolve_src_root(&cwd, entry_path);
+                let canonical = src_root.canonicalize().unwrap_or(src_root);
+                graph.set_ns_base(canonical);
+                resolved_graph = Some(graph);
+            }
             Err(e) => graph_error = Some(e),
         }
     }

@@ -37,6 +37,30 @@ pub(crate) fn project_errors(
         crate::lint_config::apply(&mut css_errors, config);
         errors.extend(css_errors);
     }
+    // Children-slot acceptance needs the target declaration, which a
+    // per-module pass only has for same-file components. The graph
+    // pass resolves imports; fold its children errors in (deduped
+    // against the per-module pass) so build/dev block exactly where
+    // `morph check` does.
+    for graph_error in morph_parser::linter::lint_graph(graph) {
+        if graph_error.code != "mx-component-children" {
+            continue;
+        }
+        let mut one = vec![graph_error];
+        crate::lint_config::apply(&mut one, config);
+        for error in one {
+            let duplicate = errors.iter().any(|e| {
+                e.code == error.code
+                    && e.file_path == error.file_path
+                    && e.line == error.line
+                    && e.col == error.col
+                    && e.message == error.message
+            });
+            if !duplicate {
+                errors.push(error);
+            }
+        }
+    }
     errors.retain(|error| error.severity == "error");
     Ok(errors)
 }

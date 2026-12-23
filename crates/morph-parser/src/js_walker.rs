@@ -374,6 +374,12 @@ struct SpreadScope {
     props: Vec<String>,
     objects: HashMap<String, HashMap<String, JsxPropValue>>,
     shadowed: HashSet<String>,
+    /// Source accessors naming this component's children slot
+    /// (`children`, `props.children`, a renamed destructure local).
+    /// JSX expressions in exactly these shapes parse to
+    /// [`JsxNode::Children`]; every other use stays a runtime
+    /// expression for the linter/IR builder to reject.
+    children_accessors: Vec<String>,
 }
 
 pub struct MxWalker<'src> {
@@ -602,6 +608,48 @@ impl<'src> MxWalker<'src> {
         out
     }
 
+    /// Children-slot accessors for one component signature: the bare
+    /// `children` and `<param>.children` forms when a `children` prop
+    /// is declared, `<param>.children` for an untyped props parameter,
+    /// and the local name of a destructured `children` binding
+    /// (including the renamed `({ children: kids })` form).
+    fn children_accessors_for(
+        params: &FormalParameters,
+        props_param: &str,
+        props: &[ComponentProp],
+    ) -> Vec<String> {
+        let mut accessors: Vec<String> = Vec::new();
+        let mut push = |a: String| {
+            if !accessors.contains(&a) {
+                accessors.push(a);
+            }
+        };
+        if props.iter().any(|p| p.name == "children") {
+            if !props_param.is_empty() {
+                push(format!("{props_param}.children"));
+            }
+            push("children".to_string());
+        } else if !props_param.is_empty() && props.is_empty() {
+            push(format!("{props_param}.children"));
+        }
+        let Some(first) = params.items.first() else { return accessors };
+        let BindingPattern::ObjectPattern(obj) = &first.pattern else { return accessors };
+        for prop in &obj.properties {
+            let key_name = match &prop.key {
+                PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+                PropertyKey::Identifier(id) => Some(id.name.as_str()),
+                PropertyKey::StringLiteral(sl) => Some(sl.value.as_str()),
+                _ => None,
+            };
+            if key_name == Some("children") {
+                if let BindingPattern::BindingIdentifier(id) = &prop.value {
+                    push(id.name.to_string());
+                }
+            }
+        }
+        accessors
+    }
+
     /// Spread context for one component: its props parameter plus any
     /// top-level `const` object literals in the body.
     fn spread_scope_for(
@@ -618,6 +666,7 @@ impl<'src> MxWalker<'src> {
             props: props.iter().map(|p| p.name.clone()).collect(),
             ..SpreadScope::default()
         };
+        scope.children_accessors = Self::children_accessors_for(params, props_param, props);
         // Every parameter other than the props object shadows module
         // bindings. Destructured props bind their own local names, so a
         // spread of one of those names must not fall back to a module
@@ -1003,7 +1052,29 @@ impl<'src> MxWalker<'src> {
         result
     }
 
+    /// True when `expr` is exactly this component's children-slot
+    /// accessor (`children`, `props.children`, or a renamed local).
+    fn is_children_ref(&self, expr: &Expression) -> bool {
+        let accessors = &self.spread_scope.borrow().children_accessors;
+        if accessors.is_empty() {
+            return false;
+        }
+        match expr {
+            Expression::Identifier(id) => accessors.iter().any(|a| a == id.name.as_str()),
+            Expression::StaticMemberExpression(m) => {
+                let Expression::Identifier(obj) = &m.object else { return false };
+                let accessor = format!("{}.{}", obj.name, m.property.name);
+                accessors.iter().any(|a| a == &accessor)
+            }
+            Expression::ParenthesizedExpression(pe) => self.is_children_ref(&pe.expression),
+            _ => false,
+        }
+    }
+
     fn try_jsx_from_expr(&self, expr: &Expression) -> Option<JsxNode> {
+        if self.is_children_ref(expr) {
+            return Some(JsxNode::Children);
+        }
         match expr {
             Expression::JSXElement(e) => Some(self.parse_jsx_element(e)),
             Expression::JSXFragment(f) => {

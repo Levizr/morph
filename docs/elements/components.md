@@ -113,22 +113,50 @@ satisfy.
 
 ### Children
 
-Native elements accept children; Morph components do not have an implicit
-`children` slot in v1. Nesting content inside a component fails
-`morph check` with `mx-component-children`:
+A component can wrap caller JSX by declaring a `children` slot. The slot is
+**compile-time**: the caller's JSX tree is substituted where the component
+renders `{children}`, built with the caller's state, props, and imports.
+Conditions and wrapper markup around the slot belong to the component:
 
 ```tsx
-export function Card() {
-  return <div>card</div>;
+import type { MorphChildren } from 'morph';
+
+export function Card({ children }: { children: MorphChildren }) {
+  return <div className="card">{children}</div>;
 }
 
 export default function App() {
-  // ❌ component children are not part of the v1 contract
   return <Card><text>nested</text></Card>;
 }
 ```
 
-Pass content through typed props instead, and render it inside the component:
+Both spellings work: destructured `{children}` and identifier
+`props.children` (declare `children: MorphChildren` either way). An
+untyped destructure — `function Card({ children })` — slots too.
+
+Rules:
+
+- **Gate freely.** `{signedIn && children}` and
+  `{signedIn ? children : <Login />}` are the standard wrapper shapes.
+  The branch nodes compile either way; the condition only decides what
+  mounts, so state inside a gated subtree is still allocated at mount.
+  Prefer gating a wrapper around the slot over mounting hidden subtrees.
+- **Forward freely.** A wrapper passes its own slot down:
+  `<Inner>{props.children}</Inner>`.
+- **Never a value.** `children` has no runtime form: no `.length`, no
+  truthiness test, no `children.map(…)`, no `children=` attribute, no
+  passing it to a function. All fail `morph check` with
+  `mx-component-children`. Data still travels through ordinary typed props.
+- **No slot, no nesting.** Nesting inside a component that does not
+  declare and render the slot fails with `mx-component-children` —
+  silently dropping the content would hide real UI.
+- **Empty is always fine.** `<Card title="x"></Card>` and comment-only
+  children render nothing and need no slot.
+
+`layout.mx` files are this pattern applied to routes: the page is passed
+as `children` (see [Windows & Routes](../guides/windows-and-routing.md#layouts-and-route-groups)).
+
+Content that is *data* rather than markup still goes through typed props:
 
 ```tsx
 export function Card(props: { title: string, body: string }) {
@@ -141,16 +169,12 @@ export function Card(props: { title: string, body: string }) {
 }
 
 export default function App() {
-  // ✅ content travels through the props contract
   return <Card title="Title" body="Details" />;
 }
 ```
 
-Empty and comment-only children render nothing and are allowed
-(`<Card title="x"></Card>`). The restriction applies only to component tags;
-native containers such as `<div>` and `<body>` keep their normal child tree.
-See [mx-component-children](../errors/mx-component-children.md) for the full
-rationale.
+See [mx-component-children](../errors/mx-component-children.md) for the
+full contract.
 
 ### Function props
 

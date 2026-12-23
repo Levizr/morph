@@ -90,12 +90,42 @@ fn compat_header(target: &str) -> String {
     )
 }
 
+/// One persistent layout segment's IR (see `RouteMountIR`).
+#[derive(Debug, Clone)]
+pub struct SegmentMountIR {
+    /// Segment identity: the layout module's namespace path.
+    pub id: String,
+    pub window: IRWindow,
+}
+
+/// One route's mount IR: the page window plus its persistent layout
+/// segments (outermost first, empty for layout-free routes, which
+/// keep the legacy single-mount shape).
+#[derive(Debug, Clone)]
+pub struct RouteMountIR {
+    pub route: RouteEntry,
+    pub page: IRWindow,
+    pub layouts: Vec<SegmentMountIR>,
+}
+
+impl RouteMountIR {
+    /// Page + layout segment windows, for scans that treat every
+    /// mountable tree alike.
+    pub fn all_windows(&self) -> impl Iterator<Item = &IRWindow> {
+        std::iter::once(&self.page).chain(self.layouts.iter().map(|s| &s.window))
+    }
+
+    pub fn is_segmented(&self) -> bool {
+        !self.layouts.is_empty()
+    }
+}
+
 pub struct CppEmitter<'a> {
     windows: &'a [IRWindow],
     routes: &'a [RouteEntry],
     /// Route IR, positionally paired with `routes` by rid (built per
     /// route graph in the build command; empty when routes aren't built).
-    routes_ir: &'a [(RouteEntry, IRWindow)],
+    routes_ir: &'a [RouteMountIR],
     /// App-wide window defaults for routes without `windowConfig`.
     app_window: Option<(String, u32, u32)>,
     /// Page-cache capacity from `navigation.cache` (`0` = destroy on
@@ -154,7 +184,7 @@ impl<'a> CppEmitter<'a> {
     }
 
     /// Attach built route IR for mount emission. Chained before `emit`.
-    pub fn with_routes_ir(mut self, routes_ir: &'a [(RouteEntry, IRWindow)]) -> Self {
+    pub fn with_routes_ir(mut self, routes_ir: &'a [RouteMountIR]) -> Self {
         self.routes_ir = routes_ir;
         self
     }
@@ -215,7 +245,7 @@ impl<'a> CppEmitter<'a> {
         fs.scan(self.windows);
         // Route trees can enable features the entry never touches
         // (input, scroll, …) — scan their nodes too.
-        fs.scan(self.routes_ir.iter().map(|(_, w)| w));
+        fs.scan(self.routes_ir.iter().flat_map(|r| r.all_windows()));
         let mut headers = fs.required_headers();
         if !self.routes_ir.is_empty() {
             // Route mount Contexts always declare EffectNode*/Channel*
@@ -273,7 +303,8 @@ impl<'a> CppEmitter<'a> {
         let mut event_decls: Vec<std::collections::HashMap<String, String>> = Vec::new();
         {
             let mut seen_keys = std::collections::HashSet::new();
-            for w in self.windows.iter().chain(self.routes_ir.iter().map(|(_, w)| w)) {
+            for w in self.windows.iter().chain(self.routes_ir.iter().flat_map(|r| r.all_windows()))
+            {
                 for ev in &w.event_decls {
                     let key = ev.get("key").cloned().unwrap_or_default();
                     if key.is_empty() || !seen_keys.insert(key.clone()) {
@@ -315,10 +346,15 @@ impl<'a> CppEmitter<'a> {
 
         // Window code via node_emitter (with state map for generic transpilation)
         let mut window_code_parts = Vec::new();
+        // A segmented `/` route mounts its layout stack at startup
+        // (see the route-mount section) — the entry window's static
+        // tree would duplicate it with throwaway layout state.
+        let segmented_entry = self.routes_ir.iter().find(|r| r.route.id == "/" && r.is_segmented());
         // WID assignment: declaration order. The route manifest owns this
         // table once route.mx lands; until then the codegen order is the
         // table (stable within a build, like MID numbering).
         for (wid, win) in self.windows.iter().enumerate() {
+            let suppress_static = segmented_entry.is_some() && wid == 0;
             let mut state_map = std::collections::HashMap::new();
             for sv in &win.state_vars {
                 if let (Some(getter), Some(_setter)) = (sv.get("getter"), sv.get("setter")) {
@@ -417,68 +453,83 @@ impl<'a> CppEmitter<'a> {
             // Body-level flow (`if` / `for` / ... outside functions) runs
             // before node construction so JSX reads seeded values on the
             // first frame; the effect re-runs on whatever state it reads.
-            for eff in &win.body_effects {
-                code.extend(["morph::create_effect(", eff, ");\n"]);
-            }
-            for node in &win.nodes {
-                let c = node_emitter::emit_node_with_state(
-                    node,
-                    Some(&var),
-                    &fs.features,
-                    &state_map,
-                    &state_types,
-                    None,
-                );
-                if !c.is_empty() {
-                    code.push_str(&c);
-                    code.push('\n');
+            if !suppress_static {
+                for eff in &win.body_effects {
+                    code.extend(["morph::create_effect(", eff, ");\n"]);
                 }
             }
-            for log in &win.startup_logs {
-                code.push_str(&format!(
-                    "    fprintf(stderr, \"{}\\n\");\n",
-                    log.replace('\\', "\\\\").replace('"', "\\\"")
-                ));
-            }
-            // morphEffect declarations: empty deps run once, explicit deps
-            // subscribe only to the listed signals, and omitted deps
-            // auto-subscribe to whatever the body reads.
-            for ed in &win.effect_decls {
-                let lambda = ed.get("lambda").map_or("", String::as_str);
-                if lambda.is_empty() {
-                    continue;
+            if !suppress_static {
+                for node in &win.nodes {
+                    let c = node_emitter::emit_node_with_state(
+                        node,
+                        Some(&var),
+                        &fs.features,
+                        &state_map,
+                        &state_types,
+                        None,
+                    );
+                    if !c.is_empty() {
+                        code.push_str(&c);
+                        code.push('\n');
+                    }
                 }
-                let deps = ed.get("deps").map_or("", |d| d.trim());
-                if deps == "[]" {
-                    code.push_str("    { // morphEffect (run once)\n");
-                    code.push_str(&format!("        auto __ef_fn = {lambda};\n"));
-                    code.push_str("        __ef_fn();\n");
-                    code.push_str("    }\n");
-                } else if let Some(deps_lambda) = effect_deps_lambda(deps, &state_map) {
+            }
+            if !suppress_static {
+                for log in &win.startup_logs {
                     code.push_str(&format!(
-                        "    morph::create_effect_deps({deps_lambda}, {lambda});\n"
+                        "    fprintf(stderr, \"{}\\n\");\n",
+                        log.replace('\\', "\\\\").replace('"', "\\\"")
                     ));
-                } else {
-                    code.push_str(&format!("    morph::create_effect({lambda});\n"));
+                }
+                // morphEffect declarations: empty deps run once, explicit deps
+                // subscribe only to the listed signals, and omitted deps
+                // auto-subscribe to whatever the body reads.
+                for ed in &win.effect_decls {
+                    let lambda = ed.get("lambda").map_or("", String::as_str);
+                    if lambda.is_empty() {
+                        continue;
+                    }
+                    let deps = ed.get("deps").map_or("", |d| d.trim());
+                    if deps == "[]" {
+                        code.push_str("    { // morphEffect (run once)\n");
+                        code.push_str(&format!("        auto __ef_fn = {lambda};\n"));
+                        code.push_str("        __ef_fn();\n");
+                        code.push_str("    }\n");
+                    } else if let Some(deps_lambda) = effect_deps_lambda(deps, &state_map) {
+                        code.push_str(&format!(
+                            "    morph::create_effect_deps({deps_lambda}, {lambda});\n"
+                        ));
+                    } else {
+                        code.push_str(&format!("    morph::create_effect({lambda});\n"));
+                    }
+                }
+                for sub in &win.channel_subs {
+                    let channel = sub.get("channel").map_or("", String::as_str);
+                    let body = sub.get("body").map_or("", String::as_str);
+                    if channel.is_empty() || body.is_empty() {
+                        continue;
+                    }
+                    // Prefer the static namespace accessor; hand-built IR
+                    // without event decls falls back to the string registry.
+                    let target = channel_lower
+                        .iter()
+                        .find(|(raw, _, _)| raw == channel)
+                        .map(|(_, _, expr)| expr.clone())
+                        .unwrap_or_else(|| {
+                            let escaped = channel.replace('\\', "\\\\").replace('"', "\\\"");
+                            format!("morph::channel(\"{escaped}\")")
+                        });
+                    code.push_str(&format!("    {target}.on({body});\n"));
                 }
             }
-            for sub in &win.channel_subs {
-                let channel = sub.get("channel").map_or("", String::as_str);
-                let body = sub.get("body").map_or("", String::as_str);
-                if channel.is_empty() || body.is_empty() {
-                    continue;
+            if suppress_static {
+                if let Some(entry_route) = segmented_entry {
+                    code.push_str(&format!(
+                        "app::routes::{}::mount_{}({var}.get(), {wid}, JsObject{{}});\n",
+                        route_ns_name(&entry_route.route.id),
+                        entry_route.route.const_name
+                    ));
                 }
-                // Prefer the static namespace accessor; hand-built IR
-                // without event decls falls back to the string registry.
-                let target = channel_lower
-                    .iter()
-                    .find(|(raw, _, _)| raw == channel)
-                    .map(|(_, _, expr)| expr.clone())
-                    .unwrap_or_else(|| {
-                        let escaped = channel.replace('\\', "\\\\").replace('"', "\\\"");
-                        format!("morph::channel(\"{escaped}\")")
-                    });
-                code.push_str(&format!("    {target}.on({body});\n"));
             }
             // `useWindow()` with no argument resolves to this window's WID
             // (arg-free marker — plain substitution is exact and safe).
@@ -557,13 +608,15 @@ impl<'a> CppEmitter<'a> {
         // scans below: an imported class may define a method with the same
         // name as a route-local helper.
         let mut class_names = std::collections::HashSet::new();
-        for w in self.windows.iter().chain(self.routes_ir.iter().map(|(_, w)| w)) {
+        for w in self.windows.iter().chain(self.routes_ir.iter().flat_map(|r| r.all_windows())) {
             collect_class_names(w, &mut class_names);
         }
         // Route list factories ride the same emission with the mount
         // state map. A factory body touching `ctx->` cannot compile at
         // namespace scope — that stays a clear `mx-route-state` error.
-        for (route, win) in self.routes_ir {
+        for (route, win) in
+            self.routes_ir.iter().flat_map(|r| r.all_windows().map(move |w| (&r.route, w)))
+        {
             let state_map = route_state_map(win, &ctx_const_names);
             let state_types = ambient_state_types(win);
             for n in logic_emitter::collect_list_nodes(&win.nodes) {
@@ -585,7 +638,7 @@ impl<'a> CppEmitter<'a> {
         // Route keyframes join; identical registrations dedupe (shared
         // components animate the same way in every tree).
         let mut keyframe_parts = Vec::new();
-        for w in self.windows.iter().chain(self.routes_ir.iter().map(|(_, w)| w)) {
+        for w in self.windows.iter().chain(self.routes_ir.iter().flat_map(|r| r.all_windows())) {
             let kf = node_emitter::keyframe_registration_code(&w.keyframes, &fs.features);
             if !kf.is_empty() && !keyframe_parts.contains(&kf) {
                 keyframe_parts.push(kf);
@@ -597,7 +650,7 @@ impl<'a> CppEmitter<'a> {
         let mut extra_headers: Vec<String> = self
             .windows
             .iter()
-            .chain(self.routes_ir.iter().map(|(_, w)| w))
+            .chain(self.routes_ir.iter().flat_map(|r| r.all_windows()))
             .flat_map(|w| w.extra_headers.clone())
             .collect();
         extra_headers.sort();
@@ -613,7 +666,9 @@ impl<'a> CppEmitter<'a> {
         // definition serves every mount); anything else untranslatable
         // keeps the `mx-route-state` error.
         let mut ctx_helpers: Vec<String> = Vec::new();
-        for (route, win) in self.routes_ir {
+        for (route, win) in
+            self.routes_ir.iter().flat_map(|r| r.all_windows().map(move |w| (&r.route, w)))
+        {
             let mut entries: Vec<(String, String)> = Vec::new();
             for entry in &win.premain_functions {
                 let (prelude, rest) = morpher::codegen::js_comparison::split_js_cmp_preludes(entry);
@@ -708,7 +763,8 @@ impl<'a> CppEmitter<'a> {
         let mut module_bindings_all: Vec<std::collections::HashMap<String, String>> = Vec::new();
         {
             let mut seen_keys = std::collections::HashSet::new();
-            for w in self.windows.iter().chain(self.routes_ir.iter().map(|(_, w)| w)) {
+            for w in self.windows.iter().chain(self.routes_ir.iter().flat_map(|r| r.all_windows()))
+            {
                 for b in &w.module_bindings {
                     let key = b.get("key").cloned().unwrap_or_default();
                     if key.is_empty() || !seen_keys.insert(key.clone()) {
@@ -747,7 +803,7 @@ impl<'a> CppEmitter<'a> {
         // Native mode: user C++ imports via `import "./file.cpp"`
         let mut cpp_includes: Vec<serde_json::Value> = Vec::new();
         let mut seen_paths = std::collections::HashSet::new();
-        for w in self.windows.iter().chain(self.routes_ir.iter().map(|(_, w)| w)) {
+        for w in self.windows.iter().chain(self.routes_ir.iter().flat_map(|r| r.all_windows())) {
             for import in &w.cpp_imports {
                 if let Some(path) = import.get("path") {
                     if !path.is_empty() && seen_paths.insert(path.clone()) {
@@ -813,7 +869,7 @@ impl<'a> CppEmitter<'a> {
         // module records its init in emission order; windows/routes
         // overlap, so dedupe here (each init is also guarded).
         let mut module_init_calls: Vec<String> = Vec::new();
-        for w in self.windows.iter().chain(self.routes_ir.iter().map(|(_, w)| w)) {
+        for w in self.windows.iter().chain(self.routes_ir.iter().flat_map(|r| r.all_windows())) {
             for call in &w.module_init_calls {
                 if !module_init_calls.contains(call) {
                     module_init_calls.push(call.clone());
@@ -909,7 +965,7 @@ impl<'a> CppEmitter<'a> {
             kept_entries.iter().filter_map(|e| logic_emitter::split_module_ns(e)).collect();
         let api_header = generate_morph_api_header(
             self.windows,
-            self.routes_ir.iter().map(|(_, w)| w),
+            self.routes_ir.iter().flat_map(|r| r.all_windows()),
             &premain_code,
             &event_decls,
             &module_bindings_all,
@@ -925,12 +981,12 @@ impl<'a> CppEmitter<'a> {
         // Always generated so `#include "morph/routes.h"` never dangles —
         // an empty manifest is just kRouteCount = 0.
         let mount_ns: Vec<String> =
-            self.routes_ir.iter().map(|(route, _)| route_ns_name(&route.id)).collect();
+            self.routes_ir.iter().map(|r| route_ns_name(&r.route.id)).collect();
         let mount_decls: Vec<(&str, &str)> = self
             .routes_ir
             .iter()
             .zip(mount_ns.iter())
-            .map(|((route, _), ns)| (ns.as_str(), route.const_name.as_str()))
+            .map(|(r, ns)| (ns.as_str(), r.route.const_name.as_str()))
             .collect();
         let routes_header = generate_morph_routes_header(self.routes, &mount_decls);
         let routes_header = normalize_runtime_includes(&routes_header);
@@ -2466,291 +2522,422 @@ fn list_factory_for(
     Some(fac)
 }
 
+/// How one mount unit is driven: a legacy whole-route mount (tree
+/// attaches to the window, context registers as the window mount), a
+/// page segment of a persistent stack, or a layout segment.
+enum MountMode {
+    Legacy(RouteEntry),
+    PageSegment(RouteEntry),
+    LayoutSegment(String),
+}
+
 /// Per-route mount functions: `Context` (props as plain C++ members,
 /// state as signals, owned effects + channel subs), `mount_*` factory,
 /// `unmount_*` teardown, and per-route `mid` dispatch over context
 /// members. Lambda captures retarget to `[&, ctx, __wid, win]` so
 /// handlers/effects outlive the mount call.
+///
+/// Segmented routes mount their page as a segment (root returned to
+/// the stack manager, never attached to the window directly) behind
+/// the usual `mount_kX` name as a stack-driving wrapper; layout
+/// segments mount once per distinct layout file, however many routes
+/// share it.
 pub fn generate_route_mounts(
-    routes_ir: &[(RouteEntry, IRWindow)],
+    routes_ir: &[RouteMountIR],
     features: &std::collections::HashSet<String>,
     channel_table: &[(String, String, String)],
 ) -> String {
     let mut out = Vec::new();
-    for (route, win) in routes_ir {
-        let ns = route_ns_name(&route.id);
-        let mut code = vec![format!("namespace app::routes::{ns} {{")];
-        // ── Context ──
-        code.push("struct Context {".to_string());
-        for prop in &win.route_props {
-            let name = prop.get("name").map_or("", String::as_str);
-            let class = prop.get("class").map_or("", String::as_str);
-            if name.is_empty() {
-                continue;
-            }
-            let (decl, _) = route_prop_extract(name, class, true);
-            code.push(format!("    {decl}"));
-        }
-        for sv in &win.state_vars {
-            let getter = sv.get("getter").map_or("", String::as_str);
-            if getter.is_empty() {
-                continue;
-            }
-            let mut ty = infer_cpp_type(sv.get("init").map_or("0", String::as_str));
-            if ty == "auto" {
-                ty = "JsValue".to_string();
-            }
-            code.push(format!("    morph::Signal<{ty}> {getter}{{{}}};", route_zero_value(&ty)));
-        }
-        for rv in &win.ref_vars {
-            if rv.get("scope").map(String::as_str) != Some("ctx") {
-                continue;
-            }
-            if let Some(name) = rv.get("name").filter(|name| !name.is_empty()) {
-                code.push(format!("    morph::NodeHandle {name};"));
-            }
-        }
-        // Mutable body locals: signals seeded by the body effect on every
-        // mount (the effect writes through the setter lowering).
-        for ml in &win.mutable_locals {
-            let name = ml.get("name").map_or("", String::as_str);
-            if name.is_empty() {
-                continue;
-            }
-            let ty = ml.get("type").map_or("JsValue", String::as_str);
-            code.push(format!(
-                "    morph::Signal<{ty}> {name}{{{zero}, true}};",
-                zero = zero_value_for_type(ty)
-            ));
-        }
-        code.push("    std::vector<morph::EffectNode*> effects;".to_string());
-        code.push("    std::vector<std::pair<morph::Channel*, size_t>> subs;".to_string());
-        code.push("    WID __wid = 0;".to_string());
-        code.push("}; // struct Context".to_string());
-        // ── mount ──
-        code.push(format!(
-            "std::shared_ptr<Context> mount_{}(MorphWindow* win, WID wid, const JsObject& props) {{",
-            route.const_name
-        ));
-        code.push("    auto ctx = std::make_shared<Context>();".to_string());
-        code.push("    ctx->__wid = wid;".to_string());
-        code.push("    const WID __wid = wid;".to_string());
-        code.push("    (void)__wid;".to_string());
-        if win.route_props.is_empty() {
-            code.push("    (void)props;".to_string());
-        }
-        for prop in &win.route_props {
-            let name = prop.get("name").map_or("", String::as_str);
-            let class = prop.get("class").map_or("", String::as_str);
-            let optional = prop.get("optional").is_some_and(|v| v == "true");
-            if name.is_empty() {
-                continue;
-            }
-            let (_, assign) = route_prop_extract(name, class, optional);
-            code.push(assign);
-        }
-        for sv in &win.state_vars {
-            let getter = sv.get("getter").map_or("", String::as_str);
-            if getter.is_empty() {
-                continue;
-            }
-            let init = sv.get("init").cloned().unwrap_or_else(|| "0".into());
-            let init = if infer_cpp_type(&init) == "JsArray" && is_array_literal(&init) {
-                "JsArray{}".to_string()
-            } else {
-                init
-            };
-            code.push(format!("    ctx->{getter}.set({init});"));
-        }
-        // Effect scope links create_effect/destroy_effect (effect.cpp):
-        // emit only when this mount can own effects (a scoped, non-
-        // run-once effect), so effect-free routes never pull the TU.
-        let needs_scope = !win.body_effects.is_empty()
-            || win.effect_decls.iter().any(|ed| {
-                let lambda = ed.get("lambda").map_or("", String::as_str);
-                if lambda.is_empty() {
-                    return false;
-                }
-                ed.get("deps").map_or("", |d| d.trim()) != "[]"
-            });
-        if needs_scope {
-            code.push("    morph::MountScope __scope(&ctx->effects);".to_string());
-        }
-        // Body-level flow runs before node construction so JSX reads
-        // seeded values on the first frame.
-        for eff in &win.body_effects {
-            code.push(format!("    morph::create_effect_scoped({eff});"));
-        }
-        // Route state map: bare reads rewrite to context members (baked
-        // `ctx->` refs survive via the member-access guard in translate_js).
-        let state_map = route_state_map(win, &std::collections::HashSet::new());
-        let state_types = ambient_state_types(win);
-        for node in &win.nodes {
-            let c = node_emitter::emit_node_with_state(
-                node,
-                Some("win"),
-                features,
-                &state_map,
-                &state_types,
-                None,
-            );
-            if !c.is_empty() {
-                code.push(c);
-            }
-        }
-        for ed in &win.effect_decls {
-            let lambda = ed.get("lambda").map_or("", String::as_str);
-            if lambda.is_empty() {
-                continue;
-            }
-            let deps = ed.get("deps").map_or("", |d| d.trim());
-            if deps == "[]" {
-                code.push("    { // morphEffect (run once)".to_string());
-                code.push(format!("        auto __ef_fn = {lambda};"));
-                code.push("        __ef_fn();".to_string());
-                code.push("    }".to_string());
-            } else if let Some(deps_lambda) = effect_deps_lambda(deps, &state_map) {
-                code.push(format!(
-                    "    morph::create_effect_deps_scoped({deps_lambda}, {lambda});"
+    let mut seen_segments: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for route_ir in routes_ir {
+        for seg in &route_ir.layouts {
+            if seen_segments.insert(seg.id.as_str()) {
+                out.push(generate_mount_unit(
+                    &format!("app::routes::segments::{}", seg.id),
+                    &seg.window,
+                    features,
+                    channel_table,
+                    &MountMode::LayoutSegment(seg.id.clone()),
                 ));
-            } else {
-                code.push(format!("    morph::create_effect_scoped({lambda});"));
             }
         }
-        for sub in &win.channel_subs {
-            let channel = sub.get("channel").map_or("", String::as_str);
-            let body = sub.get("body").map_or("", String::as_str);
-            if channel.is_empty() || body.is_empty() {
-                continue;
-            }
-            let target = channel_table
-                .iter()
-                .find(|(raw, _, _)| raw == channel)
-                .map(|(_, _, expr)| expr.clone())
-                .unwrap_or_else(|| {
-                    let escaped = channel.replace('\\', "\\\\").replace('"', "\\\"");
-                    format!("morph::channel(\"{escaped}\")")
-                });
-            code.push("    {".to_string());
-            code.push(format!("        morph::Channel& __ch = {target};"));
-            code.push(format!("        ctx->subs.emplace_back(&__ch, __ch.on({body}));"));
-            code.push("    }".to_string());
-        }
-        for log in &win.startup_logs {
-            code.push(format!(
-                "    fprintf(stderr, \"{}\\n\");",
-                log.replace('\\', "\\\\").replace('"', "\\\"")
-            ));
-        }
-        code.push(format!("    auto __teardown_{} = [ctx] {{", route.const_name));
-        if needs_scope {
-            code.push(
-                "        for (morph::EffectNode* e : ctx->effects) morph::destroy_effect(e);"
-                    .to_string(),
-            );
-        }
-        code.push("        ctx->effects.clear();".to_string());
-        code.push(
-            "        for (auto& sub : ctx->subs) { if (sub.first) sub.first->off(sub.second); }"
-                .to_string(),
-        );
-        code.push("        ctx->subs.clear();".to_string());
-        code.push("    };".to_string());
-        code.push(format!(
-            "    WindowManager::get().setMount(wid, MountHandle{{{rid}, ctx, __teardown_{}, props}});",
-            route.const_name,
-            rid = route.rid
+    }
+    for route_ir in routes_ir {
+        let mode = if route_ir.is_segmented() {
+            MountMode::PageSegment(route_ir.route.clone())
+        } else {
+            MountMode::Legacy(route_ir.route.clone())
+        };
+        out.push(generate_mount_unit(
+            &format!("app::routes::{}", route_ns_name(&route_ir.route.id)),
+            &route_ir.page,
+            features,
+            channel_table,
+            &mode,
         ));
-        code.push("    return ctx;".to_string());
-        code.push("}".to_string());
-        // ── unmount ──
-        code.push(format!("void unmount_{}(WID wid) {{", route.const_name));
-        code.push("    auto& wm = WindowManager::get();".to_string());
-        code.push("    auto win = wm.get(wid);".to_string());
-        code.push("    wm.clearMount(wid);".to_string());
-        code.push("    if (win) win->clearRoot();".to_string());
-        code.push("}".to_string());
-        // ── per-route mid dispatch (context members; same grouping as
-        // the global fns, one namespace per route so indices never clash
-        // across routes sharing a component) ──
-        {
-            let mut by_ns: std::collections::HashMap<
-                String,
-                Vec<&std::collections::HashMap<String, String>>,
-            > = std::collections::HashMap::new();
-            let mut ns_order: Vec<String> = Vec::new();
-            for a in &win.mid_assignments {
-                let ns = a.get("ns").map_or("", String::as_str);
-                if ns.is_empty() {
-                    continue;
-                }
-                if !by_ns.contains_key(ns) {
-                    ns_order.push(ns.to_string());
-                }
-                by_ns.entry(ns.to_string()).or_default().push(a);
-            }
-            for ns in ns_order {
-                let assigns = &by_ns[&ns];
-                let mut states: Vec<(&str, &str, String, Vec<(usize, String)>)> = Vec::new();
-                let mut state_idx: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                for a in assigns {
-                    let getter = a.get("getter").map_or("", String::as_str);
-                    if getter.is_empty() {
-                        continue;
-                    }
-                    let setter = a.get("setter").map_or("", String::as_str);
-                    let ty = infer_cpp_type(a.get("init").map_or("0", String::as_str));
-                    if ty == "auto" {
-                        continue;
-                    }
-                    let index =
-                        a.get("index").map_or("0", String::as_str).parse::<usize>().unwrap_or(0);
-                    // Mid dispatch takes `Context&`, while route-body
-                    // signatures hold a shared_ptr and spell members `ctx->`.
-                    // Normalize to the reference form for these helpers.
-                    let signal =
-                        a.get("signal").map_or("", String::as_str).replace("ctx->", "ctx.");
-                    match state_idx.get(getter) {
-                        Some(&i) => states[i].3.push((index, signal)),
-                        None => {
-                            state_idx.insert(getter.to_string(), states.len());
-                            states.push((getter, setter, ty, vec![(index, signal)]));
-                        }
-                    }
-                }
-                if states.is_empty() {
-                    continue;
-                }
-                code.push(format!("namespace {ns} {{"));
-                for (getter, setter, ty, mut cases) in states {
-                    cases.sort_by_key(|(index, _)| *index);
-                    let (set_fn, get_fn) = mid_fn_names(getter, setter);
-                    code.push(format!("void {set_fn}(Context& ctx, uint32_t mid, {ty} v) {{"));
-                    code.push("    switch (mid) {".to_string());
-                    for (index, signal) in &cases {
-                        code.push(format!("        case {index}: {signal}.set(v); break;"));
-                    }
-                    code.push("        default: break;".to_string());
-                    code.push("    }".to_string());
-                    code.push("}".to_string());
-                    code.push(format!("{ty} {get_fn}(Context& ctx, uint32_t mid) {{"));
-                    code.push("    switch (mid) {".to_string());
-                    for (index, signal) in &cases {
-                        code.push(format!("        case {index}: return {signal}.get();"));
-                    }
-                    code.push(format!("        default: return {ty}{{}};"));
-                    code.push("    }".to_string());
-                    code.push("}".to_string());
-                }
-                code.push("}".to_string());
-            }
-        }
-        code.push(format!("}} // namespace app::routes::{ns}"));
-        // Captures retargeted last (string-literal safe).
-        out.push(retarget_captures(&code.join("\n")));
     }
     out.join("\n\n")
+}
+
+fn generate_mount_unit(
+    ns: &str,
+    win: &IRWindow,
+    features: &std::collections::HashSet<String>,
+    channel_table: &[(String, String, String)],
+    mode: &MountMode,
+) -> String {
+    let const_name = match mode {
+        MountMode::Legacy(route) | MountMode::PageSegment(route) => route.const_name.as_str(),
+        MountMode::LayoutSegment(_) => "segment",
+    };
+    let rid = match mode {
+        MountMode::Legacy(route) | MountMode::PageSegment(route) => route.rid,
+        MountMode::LayoutSegment(_) => 0,
+    };
+    let is_segment = !matches!(mode, MountMode::Legacy(_));
+    let mut code = vec![format!("namespace {ns} {{")];
+    // ── Context ──
+    code.push("struct Context {".to_string());
+    for prop in &win.route_props {
+        let name = prop.get("name").map_or("", String::as_str);
+        let class = prop.get("class").map_or("", String::as_str);
+        if name.is_empty() {
+            continue;
+        }
+        let (decl, _) = route_prop_extract(name, class, true);
+        code.push(format!("    {decl}"));
+    }
+    for sv in &win.state_vars {
+        let getter = sv.get("getter").map_or("", String::as_str);
+        if getter.is_empty() {
+            continue;
+        }
+        let mut ty = infer_cpp_type(sv.get("init").map_or("0", String::as_str));
+        if ty == "auto" {
+            ty = "JsValue".to_string();
+        }
+        code.push(format!("    morph::Signal<{ty}> {getter}{{{}}};", route_zero_value(&ty)));
+    }
+    for rv in &win.ref_vars {
+        if rv.get("scope").map(String::as_str) != Some("ctx") {
+            continue;
+        }
+        if let Some(name) = rv.get("name").filter(|name| !name.is_empty()) {
+            code.push(format!("    morph::NodeHandle {name};"));
+        }
+    }
+    // Mutable body locals: signals seeded by the body effect on every
+    // mount (the effect writes through the setter lowering).
+    for ml in &win.mutable_locals {
+        let name = ml.get("name").map_or("", String::as_str);
+        if name.is_empty() {
+            continue;
+        }
+        let ty = ml.get("type").map_or("JsValue", String::as_str);
+        code.push(format!(
+            "    morph::Signal<{ty}> {name}{{{zero}, true}};",
+            zero = zero_value_for_type(ty)
+        ));
+    }
+    code.push("    std::vector<morph::EffectNode*> effects;".to_string());
+    code.push("    std::vector<std::pair<morph::Channel*, size_t>> subs;".to_string());
+    code.push("    WID __wid = 0;".to_string());
+    code.push("}; // struct Context".to_string());
+    // ── mount ──
+    match mode {
+            MountMode::Legacy(_) => code.push(format!(
+                "std::shared_ptr<Context> mount_{}(MorphWindow* win, WID wid, const JsObject& props) {{",
+                const_name
+            )),
+            MountMode::PageSegment(_) => code.push(
+                "__MorphSegmentMount mount_segment_page(MorphWindow* win, WID wid, const JsObject& props) {"
+                    .to_string(),
+            ),
+            MountMode::LayoutSegment(_) => {
+                code.push("__MorphSegmentMount mount_segment(MorphWindow* win, WID wid) {".to_string())
+            }
+        }
+    code.push("    auto ctx = std::make_shared<Context>();".to_string());
+    code.push("    ctx->__wid = wid;".to_string());
+    code.push("    const WID __wid = wid;".to_string());
+    code.push("    (void)__wid;".to_string());
+    if matches!(mode, MountMode::LayoutSegment(_)) {
+        code.push("    (void)win;".to_string());
+        code.push("    auto __slot_host = std::make_shared<__MorphSlotHost>();".to_string());
+    }
+    if win.route_props.is_empty() && !matches!(mode, MountMode::LayoutSegment(_)) {
+        code.push("    (void)props;".to_string());
+    }
+    for prop in &win.route_props {
+        let name = prop.get("name").map_or("", String::as_str);
+        let class = prop.get("class").map_or("", String::as_str);
+        let optional = prop.get("optional").is_some_and(|v| v == "true");
+        if name.is_empty() {
+            continue;
+        }
+        let (_, assign) = route_prop_extract(name, class, optional);
+        code.push(assign);
+    }
+    for sv in &win.state_vars {
+        let getter = sv.get("getter").map_or("", String::as_str);
+        if getter.is_empty() {
+            continue;
+        }
+        let init = sv.get("init").cloned().unwrap_or_else(|| "0".into());
+        let init = if infer_cpp_type(&init) == "JsArray" && is_array_literal(&init) {
+            "JsArray{}".to_string()
+        } else {
+            init
+        };
+        code.push(format!("    ctx->{getter}.set({init});"));
+    }
+    // Effect scope links create_effect/destroy_effect (effect.cpp):
+    // emit only when this mount can own effects (a scoped, non-
+    // run-once effect), so effect-free routes never pull the TU.
+    let needs_scope = !win.body_effects.is_empty()
+        || win.effect_decls.iter().any(|ed| {
+            let lambda = ed.get("lambda").map_or("", String::as_str);
+            if lambda.is_empty() {
+                return false;
+            }
+            ed.get("deps").map_or("", |d| d.trim()) != "[]"
+        });
+    if needs_scope {
+        code.push("    morph::MountScope __scope(&ctx->effects);".to_string());
+    }
+    // Body-level flow runs before node construction so JSX reads
+    // seeded values on the first frame.
+    for eff in &win.body_effects {
+        code.push(format!("    morph::create_effect_scoped({eff});"));
+    }
+    // Route state map: bare reads rewrite to context members (baked
+    // `ctx->` refs survive via the member-access guard in translate_js).
+    let state_map = route_state_map(win, &std::collections::HashSet::new());
+    let state_types = ambient_state_types(win);
+    for node in &win.nodes {
+        let c = node_emitter::emit_node_with_state(
+            node,
+            if matches!(mode, MountMode::Legacy(_)) { Some("win") } else { None },
+            features,
+            &state_map,
+            &state_types,
+            None,
+        );
+        if !c.is_empty() {
+            code.push(c);
+        }
+    }
+    for ed in &win.effect_decls {
+        let lambda = ed.get("lambda").map_or("", String::as_str);
+        if lambda.is_empty() {
+            continue;
+        }
+        let deps = ed.get("deps").map_or("", |d| d.trim());
+        if deps == "[]" {
+            code.push("    { // morphEffect (run once)".to_string());
+            code.push(format!("        auto __ef_fn = {lambda};"));
+            code.push("        __ef_fn();".to_string());
+            code.push("    }".to_string());
+        } else if let Some(deps_lambda) = effect_deps_lambda(deps, &state_map) {
+            code.push(format!("    morph::create_effect_deps_scoped({deps_lambda}, {lambda});"));
+        } else {
+            code.push(format!("    morph::create_effect_scoped({lambda});"));
+        }
+    }
+    for sub in &win.channel_subs {
+        let channel = sub.get("channel").map_or("", String::as_str);
+        let body = sub.get("body").map_or("", String::as_str);
+        if channel.is_empty() || body.is_empty() {
+            continue;
+        }
+        let target = channel_table
+            .iter()
+            .find(|(raw, _, _)| raw == channel)
+            .map(|(_, _, expr)| expr.clone())
+            .unwrap_or_else(|| {
+                let escaped = channel.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("morph::channel(\"{escaped}\")")
+            });
+        code.push("    {".to_string());
+        code.push(format!("        morph::Channel& __ch = {target};"));
+        code.push(format!("        ctx->subs.emplace_back(&__ch, __ch.on({body}));"));
+        code.push("    }".to_string());
+    }
+    for log in &win.startup_logs {
+        code.push(format!(
+            "    fprintf(stderr, \"{}\\n\");",
+            log.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
+    }
+    let teardown_name = if matches!(mode, MountMode::Legacy(_)) {
+        format!("__teardown_{const_name}")
+    } else {
+        "__teardown_segment".to_string()
+    };
+    if is_segment {
+        // Segment teardowns are reachable from two owners (the
+        // stack and the window-mount handle) — the alive flag
+        // makes the second call a no-op, which is also what lets
+        // the stack park a cached page under a live WM handle.
+        code.push("    auto __alive = std::make_shared<bool>(true);".to_string());
+        code.push(format!("    auto {teardown_name} = [ctx, __alive] {{"));
+        code.push("        if (!*__alive) return; *__alive = false;".to_string());
+    } else {
+        code.push(format!("    auto {teardown_name} = [ctx] {{"));
+    }
+    if needs_scope {
+        code.push(
+            "        for (morph::EffectNode* e : ctx->effects) morph::destroy_effect(e);"
+                .to_string(),
+        );
+    }
+    code.push("        ctx->effects.clear();".to_string());
+    code.push(
+        "        for (auto& sub : ctx->subs) { if (sub.first) sub.first->off(sub.second); }"
+            .to_string(),
+    );
+    code.push("        ctx->subs.clear();".to_string());
+    code.push("    };".to_string());
+    match mode {
+        MountMode::Legacy(_) => {
+            code.push(format!(
+                    "    WindowManager::get().setMount(wid, MountHandle{{{rid}, ctx, {teardown_name}, props}});"
+                ));
+            code.push("    return ctx;".to_string());
+        }
+        MountMode::PageSegment(_) | MountMode::LayoutSegment(_) => {
+            let seg_id = match mode {
+                MountMode::PageSegment(_) => format!("page:{const_name}"),
+                MountMode::LayoutSegment(id) => id.clone(),
+                MountMode::Legacy(_) => unreachable!("legacy handled above"),
+            };
+            let root_var =
+                win.nodes.first().map_or_else(|| "nullptr".to_string(), |n| n.node_id.clone());
+            code.push("    __MorphSegmentMount __seg;".to_string());
+            code.push(format!("    __seg.id = \"{seg_id}\";"));
+            code.push("    __seg.ctx = ctx;".to_string());
+            code.push(format!("    __seg.teardown = {teardown_name};"));
+            if matches!(mode, MountMode::LayoutSegment(_)) {
+                code.push("    __seg.slot = __slot_host;".to_string());
+            }
+            code.push("    __seg.alive = __alive;".to_string());
+            code.push(format!("    __seg.root = {root_var};"));
+            code.push("    return __seg;".to_string());
+        }
+    }
+    code.push("}".to_string());
+    // ── unmount / stack wrapper ──
+    match mode {
+        MountMode::Legacy(_) => {
+            code.push(format!("void unmount_{}(WID wid) {{", const_name));
+            code.push("    auto& wm = WindowManager::get();".to_string());
+            code.push("    auto win = wm.get(wid);".to_string());
+            code.push("    wm.clearMount(wid);".to_string());
+            code.push("    if (win) win->clearRoot();".to_string());
+            code.push("}".to_string());
+        }
+        MountMode::PageSegment(_) => {
+            code.push(format!(
+                    "std::shared_ptr<Context> mount_{}(MorphWindow* win, WID wid, const JsObject& props) {{",
+                    const_name
+                ));
+            code.push(format!("    __morph_navigate_segmented(win, wid, {rid}, props);"));
+            code.push("    auto& __stack = __g_morph_segments[wid];".to_string());
+            code.push(
+                "    if (__stack.empty() || !__stack.back().ctx) return nullptr;".to_string(),
+            );
+            code.push(
+                "    return std::static_pointer_cast<Context>(__stack.back().ctx);".to_string(),
+            );
+            code.push("}".to_string());
+            code.push(format!("void unmount_{}(WID wid) {{", const_name));
+            code.push("    __morph_teardown_stack(wid);".to_string());
+            code.push("    auto& wm = WindowManager::get();".to_string());
+            code.push("    auto win = wm.get(wid);".to_string());
+            code.push("    wm.clearMount(wid);".to_string());
+            code.push("    if (win) win->clearRoot();".to_string());
+            code.push("}".to_string());
+        }
+        MountMode::LayoutSegment(_) => {}
+    }
+    // ── per-route mid dispatch (context members; same grouping as
+    // the global fns, one namespace per route so indices never clash
+    // across routes sharing a component) ──
+    {
+        let mut by_ns: std::collections::HashMap<
+            String,
+            Vec<&std::collections::HashMap<String, String>>,
+        > = std::collections::HashMap::new();
+        let mut ns_order: Vec<String> = Vec::new();
+        for a in &win.mid_assignments {
+            let ns = a.get("ns").map_or("", String::as_str);
+            if ns.is_empty() {
+                continue;
+            }
+            if !by_ns.contains_key(ns) {
+                ns_order.push(ns.to_string());
+            }
+            by_ns.entry(ns.to_string()).or_default().push(a);
+        }
+        for ns in ns_order {
+            let assigns = &by_ns[&ns];
+            let mut states: Vec<(&str, &str, String, Vec<(usize, String)>)> = Vec::new();
+            let mut state_idx: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for a in assigns {
+                let getter = a.get("getter").map_or("", String::as_str);
+                if getter.is_empty() {
+                    continue;
+                }
+                let setter = a.get("setter").map_or("", String::as_str);
+                let ty = infer_cpp_type(a.get("init").map_or("0", String::as_str));
+                if ty == "auto" {
+                    continue;
+                }
+                let index =
+                    a.get("index").map_or("0", String::as_str).parse::<usize>().unwrap_or(0);
+                // Mid dispatch takes `Context&`, while route-body
+                // signatures hold a shared_ptr and spell members `ctx->`.
+                // Normalize to the reference form for these helpers.
+                let signal = a.get("signal").map_or("", String::as_str).replace("ctx->", "ctx.");
+                match state_idx.get(getter) {
+                    Some(&i) => states[i].3.push((index, signal)),
+                    None => {
+                        state_idx.insert(getter.to_string(), states.len());
+                        states.push((getter, setter, ty, vec![(index, signal)]));
+                    }
+                }
+            }
+            if states.is_empty() {
+                continue;
+            }
+            code.push(format!("namespace {ns} {{"));
+            for (getter, setter, ty, mut cases) in states {
+                cases.sort_by_key(|(index, _)| *index);
+                let (set_fn, get_fn) = mid_fn_names(getter, setter);
+                code.push(format!("void {set_fn}(Context& ctx, uint32_t mid, {ty} v) {{"));
+                code.push("    switch (mid) {".to_string());
+                for (index, signal) in &cases {
+                    code.push(format!("        case {index}: {signal}.set(v); break;"));
+                }
+                code.push("        default: break;".to_string());
+                code.push("    }".to_string());
+                code.push("}".to_string());
+                code.push(format!("{ty} {get_fn}(Context& ctx, uint32_t mid) {{"));
+                code.push("    switch (mid) {".to_string());
+                for (index, signal) in &cases {
+                    code.push(format!("        case {index}: return {signal}.get();"));
+                }
+                code.push(format!("        default: return {ty}{{}};"));
+                code.push("    }".to_string());
+                code.push("}".to_string());
+            }
+            code.push("}".to_string());
+        }
+    }
+    code.push(format!("}} // namespace {ns}"));
+    // Captures retargeted last (string-literal safe).
+    retarget_captures(&code.join("\n"))
 }
 
 /// Lower a `parent` string (route `windowConfig`, `[window]` default) to
@@ -2776,6 +2963,287 @@ fn parent_wid_expr(parent: &str, routes: &[RouteEntry]) -> anyhow::Result<String
     Ok(format!("WindowManager::get().widForAlias(\"{escaped}\")"))
 }
 
+/// Persistent-layout segment stack emitted when any route carries
+/// layouts: slot hosts, per-window segment stacks keyed by layout
+/// identity, common-prefix navigation (shared layouts stay mounted),
+/// and a page-segment cache. Layout segment mounts are referenced by
+/// namespace-path id; the generated mounts define them below.
+fn generate_segment_stack(routes_ir: &[RouteMountIR]) -> Vec<String> {
+    let mut lines: Vec<String> = r##"// ── Persistent layout segments ──
+struct __MorphSlotHost {
+    MorphNode* host = nullptr;
+    MorphNode* child = nullptr;
+    void copy_style() {
+        if (!host || !child) return;
+        host->style.display = child->style.display;
+#ifdef MORPH_FEATURE_FLEX
+        host->style.flexDirection = child->style.flexDirection;
+        host->style.gap = child->style.gap;
+        host->style.justifyContent = child->style.justifyContent;
+        host->style.alignItems = child->style.alignItems;
+        host->style.flexWrap = child->style.flexWrap;
+        host->style.flexGrow = child->style.flexGrow;
+        host->style.flexShrink = child->style.flexShrink;
+        host->style.flexBasis = child->style.flexBasis;
+        host->style.alignSelf = child->style.alignSelf;
+#endif
+#ifdef MORPH_FEATURE_GRID
+        host->style.gridTemplateColumns = child->style.gridTemplateColumns;
+        host->style.gridTemplateRows = child->style.gridTemplateRows;
+        host->style.gridAutoColumns = child->style.gridAutoColumns;
+        host->style.gridAutoRows = child->style.gridAutoRows;
+        host->style.gridAutoFlow = child->style.gridAutoFlow;
+        host->style.gridTemplateAreas = child->style.gridTemplateAreas;
+        host->style.gridColumn = child->style.gridColumn;
+        host->style.gridRow = child->style.gridRow;
+        host->style.gridArea = child->style.gridArea;
+        host->style.alignContent = child->style.alignContent;
+        host->style.justifyItems = child->style.justifyItems;
+        host->style.justifySelf = child->style.justifySelf;
+        host->style.rowGap = child->style.rowGap;
+        host->style.rowGapSet = child->style.rowGapSet;
+        host->style.columnGap = child->style.columnGap;
+        host->style.columnGapSet = child->style.columnGapSet;
+#endif
+    }
+    void attach_host(MorphNode* n) { host = n; if (child) { host->addChild(child); copy_style(); } }
+    void detach_host(MorphNode* n) { if (host == n) { if (child) host->removeChild(child); host = nullptr; } }
+    void set_child(MorphNode* r) { child = r; if (host && r) { host->addChild(r); copy_style(); } }
+    void clear_child(MorphNode* r) { if (child == r) { if (host) host->removeChild(r); child = nullptr; } }
+};
+static void __morph_slot_detach_all(MorphNode* n, __MorphSlotHost* h) {
+    if (!n || !h) return;
+    h->detach_host(n);
+    auto kids = n->children;
+    for (auto* c : kids) __morph_slot_detach_all(c, h);
+}
+struct __MorphSegmentMount {
+    std::string id;
+    std::shared_ptr<void> ctx;
+    std::function<void()> teardown;
+    std::shared_ptr<__MorphSlotHost> slot;
+    std::shared_ptr<bool> alive;
+    MorphNode* root = nullptr;
+    int rid = -1;
+    JsObject props;
+};
+struct __MorphCachedSegPage { int rid = -1; JsObject props; __MorphSegmentMount seg; };
+static std::unordered_map<WID, std::vector<__MorphSegmentMount>> __g_morph_segments;
+static std::unordered_map<WID, std::vector<__MorphCachedSegPage>> __g_morph_seg_cache;
+static std::unordered_set<WID> __g_morph_seg_close;
+static void __morph_seg_teardown(__MorphSegmentMount& s) {
+    if (s.alive) *s.alive = true;
+    if (s.teardown) s.teardown();
+}
+static void __morph_seg_delete_root(MorphWindow* win, __MorphSegmentMount& s, bool outermost) {
+    if (!s.root) return;
+    if (outermost && win) {
+        MorphNode* r = win->takeRoot();
+        if (r == s.root) { delete r; s.root = nullptr; return; }
+        if (r) win->addChild(r);
+    }
+    delete s.root;
+    s.root = nullptr;
+}
+static void __morph_pop_stack_page(WID wid, MorphWindow* win, bool allow_cache) {
+    auto& stack = __g_morph_segments[wid];
+    if (stack.empty() || stack.back().rid < 0) return;
+    __MorphSegmentMount seg = stack.back();
+    stack.pop_back();
+    if (!stack.empty() && stack.back().slot) stack.back().slot->clear_child(seg.root);
+    if (allow_cache && kMorphPageCache != 0) {
+        if (seg.alive) *seg.alive = false;
+        auto& vec = __g_morph_seg_cache[wid];
+        vec.insert(vec.begin(), __MorphCachedSegPage{seg.rid, seg.props, seg});
+        while (kMorphPageCache > 0 && (int)vec.size() > kMorphPageCache) {
+            auto victim = vec.back().seg;
+            vec.pop_back();
+            __morph_seg_teardown(victim);
+            delete victim.root;
+        }
+    } else {
+        __morph_seg_teardown(seg);
+        delete seg.root;
+    }
+}
+static void __morph_pop_layout(WID wid, MorphWindow* win) {
+    auto& stack = __g_morph_segments[wid];
+    if (stack.empty() || stack.back().rid >= 0) return;
+    __MorphSegmentMount seg = stack.back();
+    stack.pop_back();
+    if (!stack.empty() && stack.back().slot) stack.back().slot->clear_child(seg.root);
+    __morph_seg_teardown(seg);
+    __morph_seg_delete_root(win, seg, stack.empty());
+}
+static void __morph_teardown_stack(WID wid) {
+    auto win = WindowManager::get().get(wid);
+    if (__g_morph_segments.find(wid) != __g_morph_segments.end()) {
+        __morph_pop_stack_page(wid, win.get(), false);
+        while (!__g_morph_segments[wid].empty()) __morph_pop_layout(wid, win.get());
+        __g_morph_segments.erase(wid);
+    }
+    auto cit = __g_morph_seg_cache.find(wid);
+    if (cit != __g_morph_seg_cache.end()) {
+        for (auto& pg : cit->second) { __morph_seg_teardown(pg.seg); delete pg.seg.root; }
+        __g_morph_seg_cache.erase(cit);
+    }
+}
+"##
+    .lines()
+    .map(|l| l.to_string())
+    .collect();
+
+    // Forward declarations for the segment mounts defined below.
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for r in routes_ir {
+        for seg in &r.layouts {
+            if seen.insert(seg.id.as_str()) {
+                lines.push(format!(
+                    "namespace app::routes::segments::{} {{ __MorphSegmentMount mount_segment(MorphWindow* win, WID wid); }}",
+                    seg.id
+                ));
+            }
+        }
+    }
+    for r in routes_ir {
+        if r.is_segmented() {
+            lines.push(format!(
+                "namespace app::routes::{} {{ __MorphSegmentMount mount_segment_page(MorphWindow* win, WID wid, const JsObject& props); }}",
+                route_ns_name(&r.route.id)
+            ));
+        }
+    }
+
+    // Route descriptors: which routes are segmented, their layout
+    // chains, and the mount dispatchers the stack manager drives.
+    lines.push("static bool __morph_route_is_segmented(int rid) {".to_string());
+    lines.push("    switch (rid) {".to_string());
+    for r in routes_ir.iter().filter(|r| r.is_segmented()) {
+        lines.push(format!("    case {}: return true;", r.route.rid));
+    }
+    lines.push("    default: return false;".to_string());
+    lines.push("    }".to_string());
+    lines.push("}".to_string());
+    lines.push("static int __morph_route_layout_count(int rid) {".to_string());
+    lines.push("    switch (rid) {".to_string());
+    for r in routes_ir.iter().filter(|r| r.is_segmented()) {
+        lines.push(format!("    case {}: return {};", r.route.rid, r.layouts.len()));
+    }
+    lines.push("    default: return 0;".to_string());
+    lines.push("    }".to_string());
+    lines.push("}".to_string());
+    lines.push("static std::string __morph_route_layout_id(int rid, int idx) {".to_string());
+    for r in routes_ir.iter().filter(|r| r.is_segmented()) {
+        let mut expr = "\"\"".to_string();
+        for (i, seg) in r.layouts.iter().enumerate().rev() {
+            expr = format!("idx == {i} ? \"{}\" : {expr}", seg.id);
+        }
+        lines.push(format!("    if (rid == {}) return {};", r.route.rid, expr));
+    }
+    lines.push("    return \"\";".to_string());
+    lines.push("}".to_string());
+    lines.push(
+        "static __MorphSegmentMount __morph_mount_layout_by_id(const std::string& id, MorphWindow* win, WID wid) {"
+            .to_string(),
+    );
+    let mut seen2: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for r in routes_ir {
+        for seg in &r.layouts {
+            if seen2.insert(seg.id.as_str()) {
+                lines.push(format!(
+                    "    if (id == \"{}\") return app::routes::segments::{}::mount_segment(win, wid);",
+                    seg.id, seg.id
+                ));
+            }
+        }
+    }
+    lines.push("    return {};".to_string());
+    lines.push("}".to_string());
+    lines.push(
+        "static __MorphSegmentMount __morph_mount_page_by_rid(int rid, MorphWindow* win, WID wid, const JsObject& props) {"
+            .to_string(),
+    );
+    lines.push("    switch (rid) {".to_string());
+    for r in routes_ir.iter().filter(|r| r.is_segmented()) {
+        lines.push(format!(
+            "    case {}: return app::routes::{}::mount_segment_page(win, wid, props);",
+            r.route.rid,
+            route_ns_name(&r.route.id)
+        ));
+    }
+    lines.push("    default: return {};".to_string());
+    lines.push("    }".to_string());
+    lines.push("}".to_string());
+
+    // The stack manager: common-prefix diffing keeps shared layouts
+    // mounted (and their state alive) across navigations.
+    lines.extend(
+        r##"static bool __morph_navigate_segmented(MorphWindow* win, WID wid, int rid, const JsObject& props) {
+    auto& wm = WindowManager::get();
+    if (!win) return false;
+    if (!__g_morph_seg_close.count(wid)) {
+        __g_morph_seg_close.insert(wid);
+        wm.onClose(wid, [wid]() { __morph_teardown_stack(wid); });
+    }
+    if (__g_morph_segments.find(wid) == __g_morph_segments.end()) {
+        if (kMorphPageCache != 0) {
+            wm.cacheCurrentPage(wid, kMorphPageCache);
+        } else {
+            wm.clearMount(wid);
+            win->clearRoot();
+        }
+    }
+    auto& stack = __g_morph_segments[wid];
+    __morph_pop_stack_page(wid, win, true);
+    int want = __morph_route_layout_count(rid);
+    int common = 0;
+    while (common < (int)stack.size() && common < want && stack[common].id == __morph_route_layout_id(rid, common)) common++;
+    while ((int)stack.size() > common) __morph_pop_layout(wid, win);
+    for (int i = common; i < want; i++) {
+        auto seg = __morph_mount_layout_by_id(__morph_route_layout_id(rid, i), win, wid);
+        if (!seg.ctx) return false;
+        if (stack.empty()) win->addChild(seg.root);
+        else if (stack.back().slot) stack.back().slot->set_child(seg.root);
+        else win->addChild(seg.root);
+        stack.push_back(seg);
+    }
+    __MorphSegmentMount page;
+    bool restored = false;
+    if (kMorphPageCache != 0) {
+        auto cit = __g_morph_seg_cache.find(wid);
+        if (cit != __g_morph_seg_cache.end()) {
+            for (auto it = cit->second.begin(); it != cit->second.end(); ++it) {
+                if (it->rid != rid || !jsDeepEqual(JsValue(it->props), JsValue(props))) continue;
+                page = it->seg;
+                cit->second.erase(it);
+                restored = true;
+                break;
+            }
+        }
+    }
+    if (!restored) {
+        page = __morph_mount_page_by_rid(rid, win, wid, props);
+        if (!page.ctx) return false;
+    }
+    page.rid = rid;
+    page.props = props;
+    if (!stack.empty() && stack.back().slot) stack.back().slot->set_child(page.root);
+    else win->addChild(page.root);
+    stack.push_back(page);
+    wm.setMount(wid, MountHandle{rid, page.ctx, page.teardown, props});
+    // A cached page's alive flag is cleared while parked; once live again
+    // the window-mount handle must be allowed to tear it down. Set after
+    // setMount so replacing a same-page handle cannot consume the flag.
+    if (page.alive) *page.alive = true;
+    return true;
+}
+"##
+        .lines()
+        .map(|l| l.to_string()),
+    );
+    lines
+}
+
 /// Dynamic window helpers (`new Window` / `navigate` lowering):
 /// mount dispatch switch, window creation (opts → route windowConfig →
 /// app defaults), and navigate (cache-aware: detach into the page cache
@@ -2787,7 +3255,7 @@ fn parent_wid_expr(parent: &str, routes: &[RouteEntry]) -> anyhow::Result<String
 /// `app_ownership` is the `[window]` parent/modal/role fallback seeding
 /// every route (route `windowConfig` overrides, call-site opts win).
 pub fn generate_window_helpers(
-    routes_ir: &[(RouteEntry, IRWindow)],
+    routes_ir: &[RouteMountIR],
     app_title: &str,
     app_width: u32,
     app_height: u32,
@@ -2798,14 +3266,21 @@ pub fn generate_window_helpers(
         return Ok(String::new());
     }
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let any_segmented = routes_ir.iter().any(|r| r.is_segmented());
     let mut out = vec![
         "// ── Dynamic windows (lowered `new Window` / `navigate`) ──".to_string(),
         format!("constexpr int kMorphPageCache = {page_cache};"),
+    ];
+    if any_segmented {
+        out.extend(generate_segment_stack(routes_ir));
+    }
+    out.push(
         "bool __morph_mount_into(MorphWindow* win, WID wid, int rid, const JsObject& props) {"
             .to_string(),
-        "    switch (rid) {".to_string(),
-    ];
-    for (route, _) in routes_ir {
+    );
+    out.push("    switch (rid) {".to_string());
+    for r in routes_ir {
+        let route = &r.route;
         let ns = route_ns_name(&route.id);
         out.push(format!(
             "    case {}: app::routes::{ns}::mount_{}(win, wid, props); return true;",
@@ -2821,13 +3296,14 @@ pub fn generate_window_helpers(
     out.push("    int w = 0, h = 0;".to_string());
     // Ownership fallback seeds: app defaults first, route switch
     // overwrites, call-site opts win (same chain as geometry).
-    let route_entries: Vec<RouteEntry> = routes_ir.iter().map(|(r, _)| r.clone()).collect();
+    let route_entries: Vec<RouteEntry> = routes_ir.iter().map(|r| r.route.clone()).collect();
     let app_parent = parent_wid_expr(&app_ownership.0, &route_entries)?;
     out.push(format!("    WID parent = {};", app_parent));
     out.push(format!("    bool modal = {};", if app_ownership.1 { "true" } else { "false" }));
     out.push(format!("    int role = {};", app_ownership.2));
     out.push("    switch (rid) {".to_string());
-    for (route, _) in routes_ir {
+    for r in routes_ir {
+        let route = &r.route;
         let title = route.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(app_title);
         let w = route.width.filter(|v| *v > 0).unwrap_or(app_width);
         let h = route.height.filter(|v| *v > 0).unwrap_or(app_height);
@@ -2901,6 +3377,22 @@ pub fn generate_window_helpers(
     out.push("    auto& wm = WindowManager::get();".to_string());
     out.push("    auto win = wm.get(wid);".to_string());
     out.push("    if (!win) return false;".to_string());
+    if any_segmented {
+        out.push("    if (__morph_route_is_segmented(rid)) {".to_string());
+        out.push(
+            "        return __morph_navigate_segmented(win.get(), wid, rid, props);".to_string(),
+        );
+        out.push("    }".to_string());
+        out.push("    if (__g_morph_segments.find(wid) != __g_morph_segments.end()) {".to_string());
+        out.push("        __morph_pop_stack_page(wid, win.get(), true);".to_string());
+        out.push(
+            "        while (!__g_morph_segments[wid].empty()) __morph_pop_layout(wid, win.get());"
+                .to_string(),
+        );
+        out.push("        __g_morph_segments.erase(wid);".to_string());
+        out.push("        return __morph_mount_into(win.get(), wid, rid, props);".to_string());
+        out.push("    }".to_string());
+    }
     out.push("    if (kMorphPageCache != 0) {".to_string());
     out.push("        wm.cacheCurrentPage(wid, kMorphPageCache);".to_string());
     out.push("        if (wm.restorePage(wid, rid, props)) return true;".to_string());
@@ -4619,6 +5111,7 @@ mod tests {
             modal: false,
             role: String::new(),
             has_default_export: true,
+            layouts: Vec::new(),
         }];
         let fresh = resolve_window_placeholders(
             "__morph_win_set_title(__morph_new_window(\"/settings\", JsObject{{\"width\", 400}}), \"fresh\")",
@@ -4689,6 +5182,7 @@ mod tests {
                 modal: false,
                 role: String::new(),
                 has_default_export: true,
+                layouts: Vec::new(),
             },
             RouteEntry {
                 id: "/settings".to_string(),
@@ -4702,6 +5196,7 @@ mod tests {
                 modal: false,
                 role: String::new(),
                 has_default_export: true,
+                layouts: Vec::new(),
             },
         ];
         let header = generate_morph_routes_header(&routes, &[]);
@@ -4743,8 +5238,8 @@ mod tests {
         a.insert("init".to_string(), "0".to_string());
         a.insert("index".to_string(), "0".to_string());
         win.mid_assignments.push(a);
-        let routes_ir = vec![(
-            RouteEntry {
+        let routes_ir = vec![RouteMountIR {
+            route: RouteEntry {
                 id: "/a".to_string(),
                 rid: 0,
                 file: std::path::PathBuf::from("/src/a/route.mx"),
@@ -4756,9 +5251,11 @@ mod tests {
                 modal: false,
                 role: String::new(),
                 has_default_export: true,
+                layouts: Vec::new(),
             },
-            win,
-        )];
+            page: win,
+            layouts: Vec::new(),
+        }];
         let mounts = generate_route_mounts(&routes_ir, &std::collections::HashSet::new(), &[]);
         assert!(
             mounts.contains("void setCount(Context& ctx, uint32_t mid, int v)"),
@@ -4776,8 +5273,8 @@ mod tests {
 
     #[test]
     fn window_helpers_bake_page_cache_and_mount_props() {
-        let routes_ir = vec![(
-            RouteEntry {
+        let routes_ir = vec![RouteMountIR {
+            route: RouteEntry {
                 id: "/a".to_string(),
                 rid: 0,
                 file: std::path::PathBuf::from("/src/a/route.mx"),
@@ -4789,9 +5286,11 @@ mod tests {
                 modal: false,
                 role: String::new(),
                 has_default_export: true,
+                layouts: Vec::new(),
             },
-            IRWindow::default(),
-        )];
+            page: IRWindow::default(),
+            layouts: Vec::new(),
+        }];
         let off =
             generate_window_helpers(&routes_ir, "App", 800, 600, 0, (String::new(), false, 0))
                 .unwrap();
@@ -4818,6 +5317,85 @@ mod tests {
         let empty =
             generate_window_helpers(&[], "App", 800, 600, 2, (String::new(), false, 0)).unwrap();
         assert!(empty.is_empty(), "no routes: {empty}");
+    }
+
+    #[test]
+    fn segmented_routes_emit_persistent_layout_stack() {
+        let mut slot = IRNode::default();
+        slot.node_id = "n1".to_string();
+        slot.node_type = "__layout_slot__".to_string();
+        let mut page_node = IRNode::default();
+        page_node.node_id = "p1".to_string();
+        page_node.node_type = "__text__".to_string();
+        page_node.text_content = "page".to_string();
+        let routes_ir = vec![RouteMountIR {
+            route: RouteEntry {
+                id: "/dashboard".to_string(),
+                rid: 0,
+                file: std::path::PathBuf::from("/src/dashboard/route.mx"),
+                const_name: "kDashboard".to_string(),
+                title: None,
+                width: None,
+                height: None,
+                parent: String::new(),
+                modal: false,
+                role: String::new(),
+                has_default_export: true,
+                layouts: vec![std::path::PathBuf::from("/src/layout.mx")],
+            },
+            page: IRWindow { nodes: vec![page_node], ..Default::default() },
+            layouts: vec![SegmentMountIR {
+                id: "layout".to_string(),
+                window: IRWindow { nodes: vec![slot], ..Default::default() },
+            }],
+        }];
+        let mounts = generate_route_mounts(&routes_ir, &std::collections::HashSet::new(), &[]);
+        assert!(
+            mounts.contains("namespace app::routes::segments::layout {"),
+            "layout mount namespace: {mounts}"
+        );
+        assert!(
+            mounts.contains("__MorphSegmentMount mount_segment(MorphWindow* win, WID wid)"),
+            "layout segment mount: {mounts}"
+        );
+        assert!(
+            mounts.contains("__slot_host->attach_host(n1);"),
+            "slot placeholder registration: {mounts}"
+        );
+        assert!(
+            mounts.contains("namespace app::routes::dashboard {"),
+            "page mount namespace: {mounts}"
+        );
+        assert!(
+            mounts.contains("__morph_navigate_segmented(win, wid, 0, props);"),
+            "segmented page wrapper routes through the stack: {mounts}"
+        );
+        assert!(
+            mounts.contains("__morph_teardown_stack(wid);")
+                && mounts.contains("wm.clearMount(wid);"),
+            "segmented unmount tears down the stack and clears the mount handle: {mounts}"
+        );
+        let helpers =
+            generate_window_helpers(&routes_ir, "App", 800, 600, 2, (String::new(), false, 0))
+                .unwrap();
+        assert!(helpers.contains("struct __MorphSlotHost"), "slot host: {helpers}");
+        assert!(helpers.contains("struct __MorphSegmentMount"), "segment mount: {helpers}");
+        assert!(
+            helpers.contains("stack[common].id == __morph_route_layout_id(rid, common)"),
+            "common-prefix diff keeps shared layouts mounted: {helpers}"
+        );
+        assert!(
+            helpers.contains("while ((int)stack.size() > common) __morph_pop_layout(wid, win);"),
+            "divergent suffix unmounts: {helpers}"
+        );
+        assert!(
+            helpers.contains("__morph_pop_stack_page(wid, win, true);"),
+            "page segment detaches into the page cache: {helpers}"
+        );
+        assert!(
+            helpers.contains("if (page.alive) *page.alive = true;"),
+            "restored cached page re-arms the mount-handle teardown guard: {helpers}"
+        );
     }
 
     #[test]

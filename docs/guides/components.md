@@ -154,25 +154,32 @@ export function Badge({ caption }: { caption: string }) {
 
 Statically known spreads work on components. `<Counter {...props} />` forwards the current component's declared props, and object literals such as `<Counter {...{ label: "Ones", step: 1, onStep: announce }} />` also expand. Keys expand in source order, so later attributes win. Keys must be known at compile time, and native elements do not accept spreads — pass each attribute explicitly. The full rules live in [Reusable Components](../elements/components.md#spread-props).
 
-### Components do not accept children
+### Components can wrap children
 
-Morph components have no implicit `children` slot in v1. Nesting markup inside a component tag is an error (`mx-component-children`); pass content through typed props instead:
+Declare a compile-time `children` slot and render it where the caller's JSX belongs. The caller's tree substitutes in with the caller's bindings; conditions around the slot (auth gates, tabs) are the wrapper's own:
 
 ```tsx
-export function Card(props: { title: string, body: string }) {
+import type { MorphChildren } from 'morph'
+
+export function Card({ children }: { children: MorphChildren }) {
+  return <div className="card">{children}</div>
+}
+
+export function AuthLayout({ children }: { children: MorphChildren }) {
+  const [signedIn, setSignedIn] = morphState(false)
   return (
     <div>
-      <text>{props.title}</text>
-      <text>{props.body}</text>
+      {signedIn ? children : <Login onDone={() => setSignedIn(true)} />}
     </div>
   )
 }
 
-// ✅ <Card title="Title" body="Details" />
-// ❌ <Card><text>Details</text></Card>
+// ✅ <Card><text>Details</text></Card>   — Card declares and renders the slot
+// ✅ <AuthLayout>{page}</AuthLayout>     — gated by AuthLayout's state
+// ❌ <Badge><text>Details</text></Badge> — Badge declares no slot (mx-component-children)
 ```
 
-Empty and comment-only children (`<Card title="x"></Card>`) are allowed because they render nothing. Native elements such as `<div>` and `<body>` keep their normal child trees.
+`{props.children}` works for the identifier form. The slot is never a runtime value — no `.length`, truthiness tests, or `children=` attributes — and wrappers can forward it (`<Inner>{props.children}</Inner>`). Content that is data still travels through typed props (`<Card title="Title" body="Details" />`). Empty and comment-only children (`<Card title="x"></Card>`) are always allowed. The full contract lives in [Reusable Components](../elements/components.md#children).
 
 ## 4. Manage state across components
 
@@ -293,14 +300,14 @@ morph build   # produce the native binary
 | `mx-component-unknown` | Tag is not defined or imported — add the import or fix spelling/case |
 | `mx-component-prop` | Unknown prop passed to a component |
 | `mx-component-required` | Required prop missing at a call site |
-| `mx-component-children` | Content nested inside a component — pass it via props instead |
+| `mx-component-children` | Content nested in a component with no children slot, or the slot read as a value — declare `children: MorphChildren` and render `{children}` |
 | `mx-state-scope` | `morphState` used outside a component body top level |
 | `mx-shared-scope` | `morphShared` not exported at module scope |
 | `mx-event-scope` | `morphEvent` channel or subscription used out of scope |
 
 ## Component constraints
 
-- **No `children`:** pass content through typed props.
+- **`children` is a compile-time slot:** declare `children: MorphChildren` and render `{children}` (or `{props.children}`) to wrap caller JSX; never read it as a value. Data still passes through typed props.
 - **No `ref` on components:** `ref` attaches only to native elements; declare `morphRef` inside the component and attach it to a native element there.
 - **`key` is reserved:** it is consumed by keyed list rendering and never passed as a component prop. Use `key` only in `.map()` lists.
 - **`mid` is reserved for native interop:** tag a component instance with a literal like `<Counter mid="ones" />` only when C++ needs to address it; `mid` is not a prop, must be unique per component type, and cannot be passed inside `.map()` templates. See [C++ / JSX Interop](native-cpp.md#specific-instances-mid).

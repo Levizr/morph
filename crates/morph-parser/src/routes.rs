@@ -2,6 +2,9 @@
 //!
 //! A route id is the file's folder path relative to the source root
 //! (`src/auth/login/route.mx` → `/auth/login`), not the filename.
+//! Parenthesized route-group folders (`src/(security)/auth/route.mx`)
+//! are omitted from the id entirely, Next.js-style, while remaining
+//! real folders for layout discovery, imports, and C++ namespaces.
 //! Entries are sorted by id so RID assignment is deterministic across
 //! builds. Files that fail to parse are skipped here — imported modules
 //! error in their own pass; the manifest is a best-effort index.
@@ -30,6 +33,163 @@ pub struct RouteEntry {
     pub role: String,
     /// Whether the file has a default-export component (`mx-route-no-export`).
     pub has_default_export: bool,
+    /// `layout.mx` files wrapping this route, outermost first (root
+    /// layout down to the route's own folder). Empty when the route's
+    /// subtree declares no layouts.
+    pub layouts: Vec<PathBuf>,
+}
+
+/// Inner name of a valid route-group segment (`(security)` → `security`).
+///
+/// A group is exactly `(inner)` where the inner name is nonempty
+/// `[A-Za-z0-9_]` with at least one alphanumeric. Parentheses are the
+/// only special characters allowed; anything else (`()`, `(foo-bar)`,
+/// `((foo))`, `(foo`, `foo)`) is not a group and fails validation.
+pub fn route_group_inner(name: &str) -> Option<&str> {
+    let inner = name.strip_prefix('(')?.strip_suffix(')')?;
+    if inner.is_empty()
+        || !inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || !inner.chars().any(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some(inner)
+}
+
+/// True when `name` is a valid route-group folder segment.
+pub fn is_route_group(name: &str) -> bool {
+    route_group_inner(name).is_some()
+}
+
+/// Best-effort corrected spelling for an invalid group segment
+/// (`(foo-bar)` → `(foo_bar)`); empty when nothing salvageable remains.
+pub(crate) fn fixed_group_name(name: &str) -> String {
+    let inner: String = name
+        .trim_matches(|c| c == '(' || c == ')')
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    if inner.is_empty() {
+        String::new()
+    } else {
+        format!("({inner})")
+    }
+}
+
+/// True when a folder segment looks like an attempted route group
+/// (contains a parenthesis) but is not a valid one.
+fn is_invalid_group_segment(name: &str) -> bool {
+    (name.contains('(') || name.contains(')')) && route_group_inner(name).is_none()
+}
+
+/// URL segment for a physical folder name: `None` for route groups
+/// (omitted from the route id), `Some(name)` otherwise.
+fn url_segment(name: &str) -> Option<String> {
+    if is_route_group(name) {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn canon_or(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Short `src/…` display for diagnostics (never an absolute path when a
+/// `src` component exists).
+fn display_src_rel(path: &Path) -> String {
+    let comps: Vec<String> =
+        path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    if let Some(i) = comps.iter().rposition(|c| c == "src") {
+        return comps[i..].join("/");
+    }
+    path.display().to_string()
+}
+
+/// Resolve the project source root namespaces and route ids anchor to.
+///
+/// The conventional `src/` folder under the project root wins (so an
+/// entry living inside a route group, `src/(public)/route.mx`, still
+/// anchors at `src/`); otherwise the nearest `src` ancestor of the
+/// entry, then the entry's own folder.
+pub fn resolve_src_root(cwd: &Path, entry: &Path) -> PathBuf {
+    let conventional = cwd.join("src");
+    if conventional.is_dir() {
+        return conventional;
+    }
+    for ancestor in entry.ancestors() {
+        if ancestor.file_name().is_some_and(|n| n == "src") {
+            return ancestor.to_path_buf();
+        }
+    }
+    entry.parent().map_or_else(|| cwd.to_path_buf(), Path::to_path_buf)
+}
+
+/// Layout chain for a route/entry file: every `layout.mx` in the
+/// physical folders from the source root down to the file's own
+/// folder, outermost first. Route-group folders are real folders
+/// here (their layouts scope to the group subtree); `_`-prefixed
+/// private folders contribute no layout.
+pub fn layout_chain(src_root: &Path, file: &Path) -> Vec<PathBuf> {
+    let root = canon_or(src_root);
+    let dir = file.parent().map(canon_or).unwrap_or_else(|| root.clone());
+    let Ok(rel) = dir.strip_prefix(&root) else {
+        return Vec::new();
+    };
+    let mut chain = Vec::new();
+    let root_layout = root.join("layout.mx");
+    if root_layout.is_file() {
+        chain.push(root_layout);
+    }
+    let mut cur = root;
+    for comp in rel.components() {
+        cur.push(comp.as_os_str());
+        if comp.as_os_str().to_string_lossy().starts_with('_') {
+            continue;
+        }
+        let candidate = cur.join("layout.mx");
+        if candidate.is_file() {
+            chain.push(candidate);
+        }
+    }
+    chain
+}
+
+/// Validate the route manifest: no two files may resolve to the same
+/// group-free route id, and no route/layout path may sit in an invalid
+/// route-group folder. Returns an `mx-naming` diagnostic string.
+pub fn validate_routes(routes: &[RouteEntry]) -> Result<(), String> {
+    let mut seen: std::collections::HashMap<&str, &Path> = std::collections::HashMap::new();
+    for route in routes {
+        if let Some(first) = seen.get(route.id.as_str()) {
+            return Err(format!(
+                "mx-naming: duplicate route `{}` — `{}` and `{}` both resolve to it (route groups are omitted from route ids). Rename or remove one. Learn more: https://morph.levizr.com/docs/errors/mx-naming",
+                route.id,
+                display_src_rel(first),
+                display_src_rel(&route.file)
+            ));
+        }
+        seen.insert(route.id.as_str(), &route.file);
+        for path in std::iter::once(&route.file).chain(route.layouts.iter()) {
+            for comp in path.components() {
+                let name = comp.as_os_str().to_string_lossy();
+                if is_invalid_group_segment(&name) {
+                    let fixed = fixed_group_name(&name);
+                    let suggestion = if fixed.is_empty() {
+                        "rename the folder to a plain lowercase name".to_string()
+                    } else {
+                        format!("rename it to `{fixed}`")
+                    };
+                    return Err(format!(
+                        "mx-naming: invalid route-group directory `{name}` in `{}` — route groups look like `(security)` (lowercase `[a-z0-9_]` inside parentheses; parentheses are the only special characters allowed). {suggestion}. Learn more: https://morph.levizr.com/docs/errors/mx-naming",
+                        display_src_rel(path)
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Scan `src_root` for files named exactly `route.mx` and index them.
@@ -48,6 +208,8 @@ pub fn scan_routes(src_root: &Path) -> Vec<RouteEntry> {
         let has_default_export =
             parsed.as_ref().is_some_and(|s| s.components.iter().any(|c| c.is_default));
         let const_name = unique_const_name(&id, &mut used_consts);
+        // Group folders vanish from URLs but stay physical for layouts.
+        let layouts = layout_chain(src_root, &file);
         entries.push(RouteEntry {
             id,
             rid,
@@ -60,6 +222,7 @@ pub fn scan_routes(src_root: &Path) -> Vec<RouteEntry> {
             modal: wc.as_ref().is_some_and(|w| w.modal),
             role: wc.as_ref().map(|w| w.role.clone()).unwrap_or_default(),
             has_default_export,
+            layouts,
         });
     }
     entries
@@ -92,17 +255,13 @@ fn collect_routes(dir: &Path, src_root: &Path, out: &mut Vec<(String, PathBuf)>)
         if parent.components().any(|c| c.as_os_str().to_string_lossy().starts_with('_')) {
             continue;
         }
-        let mut id = String::from("/");
-        id.push_str(
-            &parent
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/"),
-        );
-        if id.len() > 1 {
-            id = id.trim_end_matches('/').to_string();
-        }
+        // Route-group folders contribute no URL segment.
+        let segments: Vec<String> = parent
+            .components()
+            .filter_map(|c| url_segment(&c.as_os_str().to_string_lossy()))
+            .collect();
+        let id =
+            if segments.is_empty() { "/".to_string() } else { format!("/{}", segments.join("/")) };
         out.push((id, path));
     }
 }
@@ -151,9 +310,22 @@ fn unique_const_name(id: &str, used: &mut std::collections::HashSet<String>) -> 
 /// for the same file, the manifest is unchanged. If a different root route
 /// exists, it is replaced (entry wins) and routes are re-normalized.
 pub fn ensure_entry_root(routes: &mut Vec<RouteEntry>, entry_path: &Path) -> bool {
-    let entry_canon = entry_path.canonicalize().unwrap_or_else(|_| entry_path.to_path_buf());
+    let src_root =
+        entry_path.parent().map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
+    ensure_entry_root_with_src(routes, entry_path, &src_root)
+}
+
+/// [`ensure_entry_root`] with an explicit source root (route builds
+/// resolve the project `src/` first, so an entry inside a route group
+/// keeps its physical layout chain and group-free `/` id).
+pub fn ensure_entry_root_with_src(
+    routes: &mut Vec<RouteEntry>,
+    entry_path: &Path,
+    src_root: &Path,
+) -> bool {
+    let entry_canon = canon_or(entry_path);
     if let Some(existing) = routes.iter().find(|r| r.id == "/") {
-        let existing_canon = existing.file.canonicalize().unwrap_or_else(|_| existing.file.clone());
+        let existing_canon = canon_or(&existing.file);
         if existing_canon == entry_canon {
             return false;
         }
@@ -176,6 +348,7 @@ pub fn ensure_entry_root(routes: &mut Vec<RouteEntry>, entry_path: &Path) -> boo
         modal: wc.as_ref().is_some_and(|w| w.modal),
         role: wc.as_ref().map(|w| w.role.clone()).unwrap_or_default(),
         has_default_export,
+        layouts: layout_chain(src_root, entry_path),
     });
 
     normalize_routes(routes);
@@ -269,6 +442,117 @@ mod tests {
         assert_eq!(routes[0].const_name, "kRoot");
         assert_eq!(routes[0].file, entry);
         assert!(!ensure_entry_root(&mut routes, &entry));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_groups_are_omitted_from_ids_at_any_depth() {
+        let root = write_tree(
+            "groups",
+            &[
+                "(public)/route.mx",
+                "(public)/(dashboard)/dashboard/route.mx",
+                "(security)/auth/login/route.mx",
+                "shop/route.mx",
+            ],
+        );
+        let routes = scan_routes(&root);
+        let ids: Vec<&str> = routes.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["/", "/auth/login", "/dashboard", "/shop"]);
+        validate_routes(&routes).expect("valid groups");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn duplicate_group_free_ids_are_an_error() {
+        let root = write_tree("dup-groups", &["(a)/route.mx", "(b)/route.mx"]);
+        let routes = scan_routes(&root);
+        let err = validate_routes(&routes).unwrap_err();
+        assert!(err.contains("duplicate route `/`"), "{err}");
+        assert!(err.contains("mx-naming"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn invalid_group_segments_are_an_error() {
+        for (name, seg) in [
+            ("bad-group-dash", "(foo-bar)"),
+            ("bad-group-empty", "()"),
+            ("bad-group-nested", "((foo))"),
+            ("bad-group-dot", "(foo.bar)"),
+        ] {
+            let root = write_tree(name, &[&format!("{seg}/route.mx")]);
+            let routes = scan_routes(&root);
+            let err = validate_routes(&routes).unwrap_err();
+            assert!(err.contains("invalid route-group"), "{err}");
+            assert!(err.contains("mx-naming"), "{err}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn layout_chain_is_outer_to_inner_and_physical() {
+        let root = write_tree(
+            "layouts",
+            &[
+                "layout.mx",
+                "(public)/layout.mx",
+                "(public)/(dashboard)/layout.mx",
+                "(public)/(dashboard)/dashboard/route.mx",
+                "shop/layout.mx",
+                "shop/cart/route.mx",
+                "plain/route.mx",
+            ],
+        );
+        let routes = scan_routes(&root);
+        let by_id: std::collections::HashMap<&str, &RouteEntry> =
+            routes.iter().map(|r| (r.id.as_str(), r)).collect();
+        let dash: Vec<String> = by_id["/dashboard"]
+            .layouts
+            .iter()
+            .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        assert_eq!(
+            dash,
+            vec![
+                "layout.mx".to_string(),
+                "(public)/layout.mx".to_string(),
+                "(public)/(dashboard)/layout.mx".to_string()
+            ]
+        );
+        let cart: Vec<String> = by_id["/shop/cart"]
+            .layouts
+            .iter()
+            .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        assert_eq!(cart, vec!["layout.mx".to_string(), "shop/layout.mx".to_string()]);
+        let plain: Vec<String> = by_id["/plain"]
+            .layouts
+            .iter()
+            .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        assert_eq!(plain, vec!["layout.mx".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grouped_entry_root_keeps_physical_layouts() {
+        let root = write_tree(
+            "grouped-entry",
+            &["layout.mx", "(public)/layout.mx", "(public)/route.mx", "settings/route.mx"],
+        );
+        let src = root.clone();
+        let entry = src.join("(public)/route.mx");
+        let mut routes = scan_routes(&src);
+        // The grouped route already owns `/`; ensuring the entry is a no-op.
+        assert!(!ensure_entry_root_with_src(&mut routes, &entry, &src));
+        let home = routes.iter().find(|r| r.id == "/").expect("home");
+        let chain: Vec<String> = home
+            .layouts
+            .iter()
+            .map(|p| p.strip_prefix(canon_or(&src)).unwrap().display().to_string())
+            .collect();
+        assert_eq!(chain, vec!["layout.mx".to_string(), "(public)/layout.mx".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -25,8 +25,19 @@ lowercased, `[a-z0-9_]` only (`src/components/shop/ShopStore.mx` →
 contain uppercase, dashes, or dots, and two files normalizing to one namespace
 would emit colliding symbols — a linker error pages away from its cause.
 Enforcing the gates at graph time keeps namespaces human-computable: you can
-predict the generated namespace from the path. Digit-leading segments are
-`_`-prefixed; anything outside the entry tree is rejected.
+predict the generated namespace from the path. Digit-leading segments and
+C++ keywords (`public`, `class`, …) are `_`-prefixed; anything outside the
+entry tree is rejected.
+
+Route groups are the one place parentheses may appear in a folder name.
+`(security)` is omitted from the route id (`/auth/login`, never
+`/security/auth/login`) but keeps its name in the namespace with only the
+parentheses stripped: `src/(security)/auth/login/route.mx` →
+`security::auth::login::route`. Parentheses are the only special
+characters allowed, and only as one balanced pair around a clean inner
+name — `(foo-bar)`, `()`, and `((foo))` are errors. Two files resolving
+to the same group-free route id, or to the same namespace (a group and a
+plain folder of the same name), are duplicate errors naming both files.
 
 ## Example that triggers it
 
@@ -73,7 +84,11 @@ Rules:
   Routes (`src/add/route.mx`) and the entry (`src/App.mx`) share it, so
   `../components/…` imports are in-tree.
 - After lowercasing, every module path must be unique project-wide.
-- Leading digits are `_`-prefixed automatically — avoid them where possible.
+- Leading digits and C++ keywords are `_`-prefixed automatically
+  (`123.mx` → `_123`, a `(public)` group → `_public::…`) — avoid them
+  where possible.
+- Route-group folders look like `(security)`: lowercase `[a-z0-9_]` inside
+  one pair of parentheses, nothing else special.
 
 Steps:
 

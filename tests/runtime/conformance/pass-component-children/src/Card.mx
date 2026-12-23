@@ -1,0 +1,7 @@
+export default function Card({ children }: { children: MorphChildren }) {
+  return (
+    <div className="card">
+      {children}
+    </div>
+  )
+}

@@ -243,6 +243,50 @@ impl MxComponent {
     pub fn prop(&self, name: &str) -> Option<&ComponentProp> {
         self.props.iter().find(|p| p.name == name)
     }
+
+    /// True when callers may nest JSX inside this component: it either
+    /// declares a `children` prop (`MorphChildren`) or renders a children
+    /// slot somewhere in its JSX (the untyped destructured form).
+    pub fn accepts_children(&self) -> bool {
+        self.prop("children").is_some() || jsx_contains_children(&self.jsx)
+    }
+
+    /// Source accessors that name this component's children slot in its
+    /// own JSX: `children` for the destructured form and `<param>.children`
+    /// for the identifier form. Used to reject runtime-value uses of the
+    /// slot (it is substituted at compile time, never a JS value).
+    pub fn children_accessors(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if self.prop("children").is_some() {
+            if !self.props_param.is_empty() {
+                out.push(format!("{}.children", self.props_param));
+            }
+            out.push("children".to_string());
+        } else if !self.props_param.is_empty() && self.props.is_empty() {
+            // Untyped `props` parameter: `props.children` is the slot.
+            out.push(format!("{}.children", self.props_param));
+        }
+        if jsx_contains_children(&self.jsx) && out.is_empty() {
+            out.push("children".to_string());
+        }
+        out
+    }
+}
+
+/// Whether a JSX tree renders a children slot (`{children}` /
+/// `{props.children}`) anywhere, including conditional/list branches.
+pub fn jsx_contains_children(node: &JsxNode) -> bool {
+    match node {
+        JsxNode::Children => true,
+        JsxNode::Element { children, .. } | JsxNode::Fragment { children, .. } => {
+            children.iter().any(jsx_contains_children)
+        }
+        JsxNode::Conditional { then_branch, else_branch, .. } => {
+            then_branch.iter().chain(else_branch).any(jsx_contains_children)
+        }
+        JsxNode::List { item_template, .. } => jsx_contains_children(item_template),
+        JsxNode::Text(_) | JsxNode::Expression(_) | JsxNode::LayoutSlot => false,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -378,6 +422,15 @@ pub enum JsxNode {
     },
     Text(String),
     Expression(String),
+    /// A compile-time children slot reference (`{children}` or
+    /// `{props.children}`) where the enclosing component declared a
+    /// `children` prop. The IR builder substitutes the caller's JSX
+    /// tree here; this is never a runtime value.
+    Children,
+    /// Synthetic mount point emitted only by the IR builder when a
+    /// layout segment is built standalone: the persistent child
+    /// segment attaches here at runtime. The parser never produces it.
+    LayoutSlot,
     Conditional {
         condition: String,
         then_branch: Vec<Self>,

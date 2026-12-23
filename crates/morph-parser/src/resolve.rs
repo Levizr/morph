@@ -18,7 +18,7 @@ pub struct ResolvedModule {
 
 /// Transitively-closed module graph rooted at the entry file, in
 /// breadth-first discovery order (entry first).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ModuleGraph {
     pub entry: PathBuf,
     /// Base directory C++ namespaces are computed relative to.
@@ -67,6 +67,19 @@ fn short_base(base: &Path) -> String {
         .unwrap_or_else(|| base.display().to_string())
 }
 
+/// One namespace segment, made a legal C++ identifier: digit-leading
+/// segments and C++ keywords (a `(public)` route group would
+/// otherwise emit the invalid `namespace public`) get the `_` prefix.
+fn ns_segment(s: String) -> String {
+    if s.starts_with(|c: char| c.is_ascii_digit())
+        || crate::linter::CPP_KEYWORDS.contains(&s.as_str())
+    {
+        format!("_{s}")
+    } else {
+        s
+    }
+}
+
 /// C++ namespace segments for a module, relative to a base directory
 /// (`src/components/shop/ShopStore.mx` with base `src/` →
 /// `["components", "shop", "shopstore"]`).
@@ -86,6 +99,27 @@ pub fn module_ns_segments_from_base(base: &Path, module: &Path) -> Result<Vec<St
     let mut segs: Vec<String> = Vec::new();
     for comp in rel.components().take(rel.components().count().saturating_sub(1)) {
         let raw = comp.as_os_str().to_string_lossy().to_string();
+        // Route groups keep their name in the namespace with only the
+        // parentheses stripped: `src/(public)/route.mx` →
+        // `public::route`. Parentheses are the only special characters
+        // allowed, and only in exactly this `(inner)` shape.
+        let raw = if raw.contains('(') || raw.contains(')') {
+            match crate::routes::route_group_inner(&raw) {
+                Some(inner) => inner.to_string(),
+                None => {
+                    let fixed = crate::routes::fixed_group_name(&raw);
+                    let fixed = if fixed.is_empty() { "group".to_string() } else { fixed };
+                    return Err(format!(
+                        "mx-naming: directory `{}` in `{}` is not a valid route group — route groups look like `(security)` (lowercase `[a-z0-9_]` inside parentheses; parentheses are the only special characters allowed). Rename it to `{}`. Learn more: https://morph.levizr.com/docs/errors/mx-naming",
+                        raw,
+                        short_path(base, module),
+                        fixed
+                    ));
+                }
+            }
+        } else {
+            raw
+        };
         let s = raw.to_lowercase();
         if s.is_empty()
             || !s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
@@ -109,7 +143,7 @@ pub fn module_ns_segments_from_base(base: &Path, module: &Path) -> Result<Vec<St
                 fixed
             ));
         }
-        segs.push(if s.starts_with(|c: char| c.is_ascii_digit()) { format!("_{s}") } else { s });
+        segs.push(ns_segment(s));
     }
     let raw_stem = module
         .file_stem()
@@ -141,11 +175,7 @@ pub fn module_ns_segments_from_base(base: &Path, module: &Path) -> Result<Vec<St
             module.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default()
         ));
     }
-    segs.push(if stem.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("_{stem}")
-    } else {
-        stem
-    });
+    segs.push(ns_segment(stem));
     Ok(segs)
 }
 
@@ -201,6 +231,28 @@ impl ModuleGraph {
             return Ok(std::iter::once(prefix.clone()).chain(segs).collect::<Vec<_>>().join("::"));
         }
         module_ns_path_from_base(&self.ns_base, module)
+    }
+
+    /// Merge another graph's modules into this one (same canonical
+    /// path wins once, primary modules keep their order and come
+    /// first). Used to fold layout graphs into the route/entry graph
+    /// that renders them: layouts resolve imports from their own
+    /// file, then build against the route's lexical world for the
+    /// page tree they wrap.
+    pub fn merge(&mut self, other: ModuleGraph) {
+        for path in &other.order {
+            if !self.modules.contains_key(path) {
+                self.order.push(path.clone());
+            }
+        }
+        for (path, module) in other.modules {
+            self.modules.entry(path).or_insert(module);
+        }
+        for base in other.package_bases {
+            if !self.package_bases.contains(&base) {
+                self.package_bases.push(base);
+            }
+        }
     }
 
     pub fn entry_module(&self) -> Option<&ResolvedModule> {
@@ -1130,6 +1182,39 @@ export default function Base() {
         assert!(err.contains("mx-naming"), "{err}");
         assert!(err.contains("https://morph.levizr.com/docs/errors/mx-naming"), "{err}");
         assert!(!err.contains(&root.display().to_string()), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_group_namespaces_keep_inner_names() {
+        let root = scratch("groupns");
+        let base = root.join("src").canonicalize().unwrap_or(root.join("src"));
+        // Only the parentheses are stripped; the group name stays.
+        // `public` is a C++ keyword, so the segment takes the `_`
+        // prefix every non-identifier segment takes.
+        let module = base.join("(public)/(dashboard)/dashboard/route.mx");
+        assert_eq!(
+            module_ns_segments_from_base(&base, &module).unwrap(),
+            vec!["_public", "dashboard", "dashboard", "route"]
+        );
+        assert_eq!(
+            module_ns_path_from_base(&base, &base.join("(security)/auth/login/route.mx")).unwrap(),
+            "security::auth::login::route"
+        );
+        // A group therefore collides with the plain folder of the same
+        // name — the graph-level duplicate check reports both files.
+        assert_eq!(
+            module_ns_segments_from_base(&base, &base.join("(public)/x.mx")).unwrap(),
+            module_ns_segments_from_base(&base, &base.join("public/x.mx")).unwrap()
+        );
+        // Parentheses are the only special characters allowed, and
+        // only as one balanced pair around a clean inner name.
+        for seg in ["(foo-bar)", "()", "((foo))", "(foo.bar)", "(foo", "foo)", "(foo bar)"] {
+            let err =
+                module_ns_segments_from_base(&base, &base.join(seg).join("route.mx")).unwrap_err();
+            assert!(err.contains("not a valid route group"), "{seg}: {err}");
+            assert!(err.contains("mx-naming"), "{seg}: {err}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

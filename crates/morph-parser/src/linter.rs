@@ -13237,10 +13237,10 @@ fn lint_component_usages(source: &MxSource, file_path: &str, out: &mut Vec<LintE
         }
     }
     for comp in &source.components {
+        lint_children_value_uses(comp, file_path, out);
         let mut uses = Vec::new();
         collect_component_uses(&comp.jsx, &mut uses);
         for u in uses {
-            check_component_children(&u, file_path, out);
             let Some(decl) = local.get(u.tag.as_str()) else {
                 if imported.contains(u.tag.as_str()) {
                     continue;
@@ -13259,30 +13259,162 @@ fn lint_component_usages(source: &MxSource, file_path: &str, out: &mut Vec<LintE
                 });
                 continue;
             };
+            check_component_children(&u, Some(decl), file_path, out);
             check_call_props(decl, &u, file_path, out);
         }
     }
 }
 
-/// Component children are outside the v1 slot contract. The IR builder
-/// rejects them too; reporting here makes `morph check` fail first instead
-/// of letting a build discover the error.
-fn check_component_children(use_: &ComponentUse, file_path: &str, out: &mut Vec<LintError>) {
+/// Nested content is legal only when the target component declares
+/// a children slot (`children: MorphChildren` and a rendered
+/// `{children}`, or the untyped destructured form). Unknown targets
+/// (single-file lint of an import) skip the check here — the graph
+/// pass resolves the declaration and decides. The IR builder rejects
+/// the same shapes; reporting here makes `morph check` fail first.
+fn check_component_children(
+    use_: &ComponentUse,
+    decl: Option<&crate::ast_types::MxComponent>,
+    file_path: &str,
+    out: &mut Vec<LintError>,
+) {
     if use_.children == 0 {
+        return;
+    }
+    let Some(decl) = decl else { return };
+    if decl.accepts_children() {
         return;
     }
     out.push(LintError {
         severity: "error".into(),
         code: "mx-component-children".into(),
-        message: format!("component `<{}>` does not accept children in v1", use_.tag),
+        message: format!("component `<{}>` does not accept children", use_.tag),
         suggestion: Some(format!(
-            "Pass content through a typed prop on `{}` instead of nesting it",
-            use_.tag
+            "Declare `children: MorphChildren` on `{0}` and render `{{children}}` inside it, or pass content through a typed prop instead",
+            decl.name
         )),
         file_path: file_path.into(),
         line: use_.line,
         col: use_.col,
     });
+}
+
+/// Word-boundary search for a children accessor in code (string and
+/// template literal contents are blanked first, so a class literally
+/// named `children-wrap` never trips the scan).
+fn children_accessor_in(src: &str, accessors: &[String]) -> Option<String> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut code = String::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' || c == '`' {
+            i += 1;
+            while i < chars.len() {
+                let done = chars[i] == c;
+                if chars[i] == '\\' {
+                    i += 1;
+                }
+                i += 1;
+                if done {
+                    break;
+                }
+            }
+            code.push(' ');
+            continue;
+        }
+        code.push(c);
+        i += 1;
+    }
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    for acc in accessors {
+        for (idx, _) in code.match_indices(acc.as_str()) {
+            let before_ok =
+                code[..idx].chars().next_back().is_none_or(|c| !is_ident(c) && c != '.');
+            let after_ok = code[idx + acc.len()..].chars().next().is_none_or(|c| !is_ident(c));
+            if before_ok && after_ok {
+                return Some(acc.clone());
+            }
+        }
+    }
+    None
+}
+
+/// The children slot is substituted at compile time; reading it as a
+/// JS value (condition, list source, prop value, `{children.length}`)
+/// has no runtime meaning and is rejected here and in the IR builder.
+fn lint_children_value_uses(
+    comp: &crate::ast_types::MxComponent,
+    file_path: &str,
+    out: &mut Vec<LintError>,
+) {
+    let accessors = comp.children_accessors();
+    if accessors.is_empty() {
+        return;
+    }
+    fn report(
+        src: &str,
+        accessors: &[String],
+        file_path: &str,
+        line: usize,
+        col: usize,
+        out: &mut Vec<LintError>,
+    ) {
+        if let Some(acc) = children_accessor_in(src, accessors) {
+            out.push(LintError {
+                severity: "error".into(),
+                code: "mx-component-children".into(),
+                message: format!("`{acc}` is a compile-time children slot, not a runtime value"),
+                suggestion: Some(format!(
+                    "Render it directly as JSX (`{{{acc}}}`) or gate it (`{{condition && {acc}}}`)"
+                )),
+                file_path: file_path.into(),
+                line,
+                col,
+            });
+        }
+    }
+    fn walk(node: &JsxNode, accessors: &[String], file_path: &str, out: &mut Vec<LintError>) {
+        match node {
+            JsxNode::Element { props, children, line, col, .. } => {
+                for value in props.values() {
+                    let src = match value {
+                        JsxPropValue::Expr(s)
+                        | JsxPropValue::Template(s)
+                        | JsxPropValue::Ref(s)
+                        | JsxPropValue::Fn(s) => Some(s.as_str()),
+                        _ => None,
+                    };
+                    if let Some(src) = src {
+                        report(src, accessors, file_path, *line, *col, out);
+                    }
+                }
+                for child in children {
+                    walk(child, accessors, file_path, out);
+                }
+            }
+            JsxNode::Fragment { children, .. } => {
+                for child in children {
+                    walk(child, accessors, file_path, out);
+                }
+            }
+            JsxNode::Conditional { condition, then_branch, else_branch, line, col } => {
+                report(condition, accessors, file_path, *line, *col, out);
+                for c in then_branch.iter().chain(else_branch) {
+                    walk(c, accessors, file_path, out);
+                }
+            }
+            JsxNode::List { array_expr, key_expr, item_template, line, col, .. } => {
+                report(array_expr, accessors, file_path, *line, *col, out);
+                report(key_expr, accessors, file_path, *line, *col, out);
+                walk(item_template, accessors, file_path, out);
+            }
+            JsxNode::Expression(expr) => {
+                report(expr, accessors, file_path, 1, 1, out);
+            }
+            JsxNode::Text(_) | JsxNode::Children | JsxNode::LayoutSlot => {}
+        }
+    }
+    walk(&comp.jsx, &accessors, file_path, out);
 }
 
 /// Shared prop validation shared by single-file and graph lints.
@@ -13312,6 +13444,11 @@ fn check_call_props(
         return;
     }
     for prop in &decl.props {
+        // `children` is supplied as nested JSX, never as an attribute,
+        // so it can never be "missing" at a call site.
+        if prop.name == "children" {
+            continue;
+        }
         if !prop.optional && !call.contains(&prop.name.as_str()) {
             let known = decl.props.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
             out.push(LintError {
@@ -16710,12 +16847,15 @@ pub fn lint_graph(graph: &crate::resolve::ModuleGraph) -> Vec<LintError> {
             out.push(jsx_spread_lint(issue, &file));
         }
         for comp in &resolved.source.components {
+            lint_children_value_uses(comp, &file, &mut out);
             let mut uses = Vec::new();
             collect_component_uses(&comp.jsx, &mut uses);
             for u in uses {
-                check_component_children(&u, &file, &mut out);
                 match resolve_in_graph(graph, mod_path, &u.tag) {
-                    Some(decl) => check_call_props(&decl, &u, &file, &mut out),
+                    Some(decl) => {
+                        check_component_children(&u, Some(&decl), &file, &mut out);
+                        check_call_props(&decl, &u, &file, &mut out);
+                    }
                     None => out.push(LintError {
                         severity: "error".into(),
                         code: "mx-component-unknown".into(),
@@ -17472,6 +17612,60 @@ export default function App() {
         let graph = crate::resolve_graph(&root.join("src/App.mx"), &root).expect("graph");
         let errs = lint_graph(&graph);
         assert!(codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn children_slot_is_accepted_when_declared() {
+        // Local declaration with a rendered slot: nesting is legal and
+        // the slot is never reported as a missing required prop.
+        let src = crate::parse_mx_str(
+            "function Wrap({ children }: { children: MorphChildren }) { return (<div>{children}</div>) }\nexport default function App() { return (<body><Wrap><text>hi</text></Wrap></body>) }",
+            "App.mx",
+        )
+        .expect("parse");
+        let errs = lint(&src, "", "App.mx");
+        assert!(!codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-component-required"), "{errs:?}");
+
+        // The identifier form slots the same way.
+        let src = crate::parse_mx_str(
+            "function Wrap(props: { children: MorphChildren }) { return (<div>{props.children}</div>) }\nexport default function App() { return (<body><Wrap><text>hi</text></Wrap></body>) }",
+            "App.mx",
+        )
+        .expect("parse");
+        let errs = lint(&src, "", "App.mx");
+        assert!(!codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+
+        // Reading the slot as a value is an error.
+        let src = crate::parse_mx_str(
+            "function Wrap({ children }: { children: MorphChildren }) { return (<div>{children.length}</div>) }\nexport default function App() { return (<body><Wrap><text>hi</text></Wrap></body>) }",
+            "App.mx",
+        )
+        .expect("parse");
+        let errs = lint(&src, "", "App.mx");
+        assert!(codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+    }
+
+    #[test]
+    fn graph_accepts_children_on_imported_slot_component() {
+        let root = std::env::temp_dir().join(format!("morph_lint_slot_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(
+            root.join("src/App.mx"),
+            "import Wrap from './Wrap.mx'\nexport default function App() { return (<body><Wrap><text>hi</text></Wrap></body>) }",
+        )
+        .expect("write");
+        std::fs::write(
+            root.join("src/Wrap.mx"),
+            "export default function Wrap({ children }: { children: MorphChildren }) { return (<div>{children}</div>) }",
+        )
+        .expect("write");
+        let graph = crate::resolve_graph(&root.join("src/App.mx"), &root).expect("graph");
+        let errs = lint_graph(&graph);
+        assert!(!codes(&errs).contains(&"mx-component-children"), "{errs:?}");
+        assert!(!codes(&errs).contains(&"mx-component-required"), "{errs:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

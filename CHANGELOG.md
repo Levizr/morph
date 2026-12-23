@@ -5,6 +5,10 @@ versioning for the compiler (`morphc`) and the C++ runtime independently.
 
 ## [Unreleased]
 
+### Added
+
+- **Layouts, route groups, and component children.** `layout.mx` files wrap every route in their subtree (outermost layout → innermost layout → page), with the page passed as the compile-time `children` slot. Any component can declare the same slot — `function Wrap({ children }: { children: MorphChildren })` — render `{children}`/`{props.children}`, gate it (`{signedIn ? children : <Login />}`), and forward it through wrappers; the caller's JSX keeps the caller's bindings. Parenthesized route-group folders (`src/(public)/…`) are omitted from route ids while staying real folders for layouts and namespaces. CSS is now subtree-scoped (layout layers first, then the page's own), so a page stylesheet never reaches sibling routes. Layout state persists across navigation like Next.js: shared layout segments stay mounted (state, effects, and DOM intact) while the page remounts or restores from the page cache; divergent layouts below the shared prefix unmount, and each window keeps its own layout stack. In dev hot reload the whole tree still reloads, so layout state resets there.
+
 ### Fixed
 
 - **No more bogus `mx-window-missing` warnings.** `windowConfig` is optional —

@@ -69,6 +69,62 @@ A bare `route.mx` opens at the app default size — zero boilerplate per route. 
 
 New props always mount fresh: cached state was built with old props, and silently reusing it would lie.
 
+## Layouts and route groups
+
+A folder may contain a **`layout.mx`** — a component that wraps every route in its subtree. The page arrives as its compile-time `children` slot, exactly like a wrapping component:
+
+```tsx
+// src/layout.mx
+import "./layout.css"
+
+export default function RootLayout({ children }: { children: MorphChildren }) {
+  return (
+    <div className="shell">
+      <header>Acme</header>
+      {children}
+    </div>
+  )
+}
+```
+
+```
+src/
+├── layout.mx                  → wraps every route
+├── (public)/
+│   ├── layout.mx              → wraps public routes only
+│   ├── route.mx               → /
+│   └── dashboard/
+│       └── route.mx           → /dashboard
+├── (security)/
+│   └── auth/
+│       └── login/
+│           └── route.mx       → /auth/login
+└── settings/
+    └── route.mx               → /settings
+```
+
+Rules:
+
+- **Nesting.** Layouts compose outermost-first: the root layout wraps the group layout wraps the page. Every physical ancestor folder from `src/` down to the route contributes its `layout.mx` when present. No root layout? Group and folder layouts act as their subtree's root — several independent shells can coexist.
+- **Only `children`.** A layout receives the page as `children` and nothing else: route props stay on the page, and a layout must not export `windowConfig` (chrome belongs to the route). A layout that never renders `{children}` is a build error — it would silently delete the page.
+- **Gating lives in layouts.** Auth shells render `{signedIn ? children : <Login />}`; see [component children](../elements/components.md#children).
+- **State persists across navigation.** Like Next.js, layouts stay mounted while you move between the routes they wrap: state (`morphState`), effects, and DOM survive navigation. Only the suffix that diverges from the shared layout chain unmounts; the page itself remounts (or restores from the [page cache](#page-cache) as usual). A layout segment is identified by its file, so navigating between two routes with the same layout file keeps that instance alive; each window keeps its own independent layout stack.
+- **Entry included.** The initial window (`/`) mounts through the same layout stack as later navigations, so first paint and subsequent pages agree.
+
+### Route groups
+
+Folders wrapped in parentheses — `(public)`, `(security)`, `(dashboard)` — are **route groups**: omitted from the route id at any depth, while remaining real folders for layouts, imports, and CSS. Use them to give sibling subtrees different shells without changing URLs, or to colocate several root-level pages behind one group layout.
+
+Two files resolving to the same group-free id (`(a)/route.mx` and `(b)/route.mx` are both `/`) are a hard duplicate-route error. Group names are lowercase `[a-z0-9_]` inside one pair of parentheses — parentheses are the only special characters allowed (`(foo-bar)` and `()` are `mx-naming` errors).
+
+### Styles follow the subtree
+
+CSS is scoped by subtree at build time, outermost first: root layout → group layout → page → components the page imports. Normal specificity still wins; equal specificity resolves to the later (inner) layer. A layout stylesheet styles every descendant; a page stylesheet only ever reaches its own route — sibling routes never see it, exactly like the layout chain itself.
+
+### C++ namespaces
+
+Module namespaces follow the physical path with group parentheses stripped (`src/(public)/(dashboard)/dashboard/route.mx` → `app::_public::dashboard::dashboard::route` — `_public` because `public` is a C++ keyword and non-identifier segments take the `_` prefix). Route ids and `app::routes::*` constants stay group-free (`/dashboard`, `kDashboard`). See [mx-naming](../errors/mx-naming.md).
+
 ## Independence: same route, two windows
 
 Opening the same route twice creates two fully independent instances — separate windows, separate trees, separate state:
@@ -112,18 +168,18 @@ Nothing pre-initializes. Opening the app mounts exactly one route:
 |---|---|
 | **Manifest** (RID + factory pointer + `windowConfig` per route) | Kilobytes, always resident |
 | **Code** (all routes compiled in) | Disk/binary size grows; resident RAM doesn't — the OS demand-pages code on first execution |
-| **Mounted trees** (only what's open) | One live page per window — `navigate()` destroys the old root and mounts the new one (or detaches it into the [page cache](#page-cache)) |
+| **Mounted trees** (only what's open) | One live page per window plus the layout chain wrapping it — `navigate()` keeps the shared layout segments mounted, destroys the old page (or detaches it into the [page cache](#page-cache)), and remounts the new page |
 | **Window chrome** (GLFW window + GL context + textures) | The real per-window cost |
 
 ### Navigating: what actually happens
 
-`win.navigate("/settings", { userId: 7 })` swaps the page inside a living window. The window itself (size, position, id, GL context) is untouched — only content changes, in three steps:
+`win.navigate("/settings", { userId: 7 })` swaps the page inside a living window. The window itself (size, position, id, GL context) is untouched — only content changes:
 
-1. **Unmount the old page** — its effects are destroyed, its event/channel subscriptions are removed, then its tree is deleted.
-2. **Clear the window root.**
-3. **Mount the new page** — fresh state seeded from `props`, effects created, tree built and attached.
+1. **Diff the layout chain** — [layout](#layouts-and-route-groups) segments shared by the outgoing and incoming route stay exactly as they are; layouts below the shared prefix unmount (effects destroyed, subscriptions removed, trees deleted). New layout segments mount outer-to-inner and attach at the parent's `children` slot.
+2. **Unmount the old page** — its effects are destroyed, its event/channel subscriptions are removed, then its tree is deleted (or detached into the [page cache](#page-cache)).
+3. **Mount the new page** — fresh state seeded from `props`, effects created, tree built and attached at the innermost layout's slot.
 
-With the default (`navigation.cache: 0`) that is the whole story: leaving a page destroys it, coming back remounts from scratch. Local state (`morphState`) dies with the page. `morphShared` stores survive navigation **within the same window** (they are per-window, not per-page) and re-initialize only on fresh mount; `morphEvent` channels survive because they were never per-page — they're app-global by design.
+With the default (`navigation.cache: 0`) that is the whole story for pages: leaving a page destroys it, coming back remounts from scratch. Local **page** state (`morphState`) dies with the page; local **layout** state survives navigation for as long as the layout segment stays in the chain (it only resets when the route leaves that layout's subtree, and closing the window tears everything down). `morphShared` stores survive navigation **within the same window** (they are per-window, not per-page) and re-initialize only on fresh mount; `morphEvent` channels survive because they were never per-page — they're app-global by design.
 
 ```tsx
 // Settings tab is "advanced"; user navigates away and back:
@@ -145,7 +201,7 @@ win.navigate("/settings", { userId: 7 })  // fresh mount — tab is "general" ag
 | `N` | Keep the `N` last pages **per window** (LRU). |
 | `"all"` | Unbounded — every left page is kept. |
 
-**What is held.** A cached page is its tree plus its state context — no window chrome (GLFW window, GL context, textures are always freed on navigate). That makes cached pages cheap next to open windows, but they are not free: trees and signals stay in RAM until evicted.
+**What is held.** A cached page is its tree plus its state context — no window chrome (GLFW window, GL context, textures are always freed on navigate). That makes cached pages cheap next to open windows, but they are not free: trees and signals stay in RAM until evicted. Only the page is cached: layout segments are never detached into the page cache — a layout that stays in the route chain stays mounted with its state, and a layout that leaves the chain is torn down and remounts fresh when a route needs it again.
 
 **What restores.** Navigating back hits the cache only when all three match:
 

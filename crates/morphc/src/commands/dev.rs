@@ -87,7 +87,7 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
     }
 
     crate::logger::log_step("Parsing component graph");
-    let graph = match resolve_graph(&cwd.join(&entry_file), &cwd)
+    let mut graph = match resolve_graph(&cwd.join(&entry_file), &cwd)
         .with_context(|| format!("resolving component graph from {entry_file}"))
     {
         Ok(graph) => graph,
@@ -98,6 +98,7 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
             return Err(error);
         }
     };
+    merge_layout_graphs(&mut graph, &cwd, &cwd.join(&entry_file));
     // The dev runtime only changes at startup (`ensure_built` above), so hash
     // its headers once instead of re-walking them on every hot reload.
     let runtime_hash =
@@ -414,6 +415,31 @@ fn should_reresolve_graph(changed: &Path) -> bool {
         .is_some_and(morph_config::is_supported_source_ext)
 }
 
+/// Fold the entry's layout chain into its graph (and rebase namespaces
+/// at the source root), so lint, watching, and the reload build all
+/// see the same module world `morph build` ships. Layout resolution
+/// failures keep the entry-only graph — the reload build reports the
+/// precise layout error against the kept tree instead of dying here.
+fn merge_layout_graphs(graph: &mut ModuleGraph, cwd: &Path, entry_path: &Path) {
+    let src_root = morph_parser::routes::resolve_src_root(cwd, entry_path);
+    let canonical = src_root.canonicalize().unwrap_or_else(|_| src_root.clone());
+    graph.set_ns_base(canonical.clone());
+    for layout_file in morph_parser::routes::layout_chain(&src_root, entry_path) {
+        match resolve_graph(&layout_file, cwd) {
+            Ok(mut layout_graph) => {
+                layout_graph.set_ns_base(canonical.clone());
+                graph.merge(layout_graph);
+            }
+            Err(error) => {
+                crate::logger::log_error(&format!(
+                    "cannot resolve layout {}: {error:#}",
+                    layout_file.display()
+                ));
+            }
+        }
+    }
+}
+
 /// Refresh the module graph before a reload. `changed = None` means the
 /// caller cannot name a source edit (initial load, manual rebuild), so always
 /// re-resolve. Returns false after reporting a resolution failure; the caller
@@ -429,7 +455,8 @@ fn refresh_graph(
         }
     }
     match resolve_graph(&cmd.cwd.join(&cmd.entry), &cmd.cwd) {
-        Ok(graph) => {
+        Ok(mut graph) => {
+            merge_layout_graphs(&mut graph, &cmd.cwd, &cmd.cwd.join(&cmd.entry));
             cmd.graph = graph;
             true
         }
@@ -776,73 +803,41 @@ fn push_windows(
 }
 
 /// Parse the entry, resolve CSS and build the IR windows.
+///
+/// The entry builds exactly like `morph build`: layout chain wrapped
+/// around it, CSS layered outermost layout → … → entry subtree
+/// (collected from the whole merged graph, not just the entry file).
 fn build_windows(cmd: &Session) -> Result<Vec<morph_ir::IRWindow>> {
-    let graph = &cmd.graph;
-    let entry_mod = graph
-        .entry_module()
-        .ok_or_else(|| anyhow::anyhow!("component graph has no entry module"))?;
     let entry_path = cmd.cwd.join(&cmd.entry);
-    let (css_rules, css_keyframes) = collect_css(&cmd.cwd, &entry_path, &entry_mod.source.imports);
+    let src_root = morph_parser::routes::resolve_src_root(&cmd.cwd, &entry_path);
+    let layouts = morph_parser::routes::layout_chain(&src_root, &entry_path);
+    let canonical = src_root.canonicalize().unwrap_or_else(|_| src_root.clone());
+    let css_cache_dir = cmd.cwd.join(".morph").join("cache").join("css");
+    let mut layers = Vec::new();
+    for layout_file in &layouts {
+        let mut layout_graph = resolve_graph(layout_file, &cmd.cwd)
+            .with_context(|| format!("resolving layout {}", layout_file.display()))?;
+        layout_graph.set_ns_base(canonical.clone());
+        layers.push(crate::commands::build::collect_graph_css(
+            &layout_graph,
+            &cmd.cwd,
+            &css_cache_dir,
+        ));
+    }
+    layers.push(crate::commands::build::collect_graph_css(&cmd.graph, &cmd.cwd, &css_cache_dir));
+    let (css_rules, css_keyframes, _) = crate::commands::build::merge_css_layers(layers);
     let builder = morph_ir::IRBuilder::new()
         .with_type_mode(cmd.type_mode)
         .with_project_root(cmd.cwd.clone())
         .with_env(cmd.env.clone())
         .with_app_id(cmd.app_id.clone())
         .with_app_window(cmd.app_window.0.clone(), cmd.app_window.1, cmd.app_window.2);
-    let windows = builder.build_with_graph(&cmd.graph, &css_rules, &css_keyframes)?;
+    let windows =
+        builder.build_with_graph_and_layouts(&cmd.graph, &layouts, &css_rules, &css_keyframes)?;
     if windows.is_empty() {
         anyhow::bail!("Build failed — no windows in {}", cmd.entry);
     }
     Ok(windows)
-}
-
-/// Collected stylesheets: ordered rules plus keyframes by animation name.
-type CssBundle =
-    (Vec<(String, morph_parser::CssRule)>, HashMap<String, Vec<morph_parser::CssKeyframe>>);
-
-/// Collect local + remote stylesheets (mirrors the build command).
-fn collect_css(cwd: &Path, entry_path: &Path, imports: &[morph_parser::MxImport]) -> CssBundle {
-    let mut css_rules = Vec::new();
-    let mut css_keyframes: HashMap<String, Vec<morph_parser::CssKeyframe>> = HashMap::new();
-    let css_fetcher =
-        morph_build::css_fetch::CssFetcher::new(cwd.join(".morph").join("cache").join("css"))
-            .silent();
-    for imp in imports {
-        match &imp.kind {
-            morph_parser::MxImportKind::CssUrl { url } => match css_fetcher.fetch_with_fonts(url) {
-                Some(text) if !text.is_empty() => {
-                    if let Ok(data) = morph_parser::parse_css(&text) {
-                        css_rules.extend(data.rules);
-                        for (k, v) in data.keyframes {
-                            css_keyframes.entry(k).or_default().extend(v);
-                        }
-                    }
-                }
-                _ => crate::logger::log_dim(&format!("Remote CSS unavailable, skipping: {url}")),
-            },
-            morph_parser::MxImportKind::CssLocal { path } => {
-                let candidates = [
-                    entry_path.parent().map_or_else(|| cwd.join(path), |p| p.join(path)),
-                    cwd.join(path),
-                ];
-                for cand in &candidates {
-                    if cand.exists() {
-                        if let Ok(text) = std::fs::read_to_string(cand) {
-                            if let Ok(data) = morph_parser::parse_css(&text) {
-                                css_rules.extend(data.rules);
-                                for (k, v) in data.keyframes {
-                                    css_keyframes.entry(k).or_default().extend(v);
-                                }
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (css_rules, css_keyframes)
 }
 
 #[cfg(test)]

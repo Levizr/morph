@@ -118,7 +118,7 @@ Parts are ordered so that a later part never changes a representation owned by a
 | **6D** | Native dialogs | 0 | platform API | ✅ Shipped as `morphDialog`: synchronous file/message/confirm/prompt dialogs with validated option objects; native Linux (`zenity`), macOS (AppKit), and Windows (Win32) backends, with the documented fallback for headless/before-first-window calls |
 | **6E** | Global helpers | 0 | runtime helpers | ✅ Shipped: coercing `isNaN`/`isFinite`, URI helpers, `atob`/`btoa`, `structuredClone` (cycles/aliases, catchable `DataCloneError`), `queueMicrotask` (FIFO checkpoints), `crypto.randomUUID`, and `console.debug`/`assert`; unsupported arities, spreads, first-class uses, and callback shapes are rejected |
 | **6F** | JSX spread props | 0 + prop analysis | component prop analysis | ✅ Shipped: statically known spreads expand to explicit props; `<Card {...props} />` passes required-prop analysis; unsupported shapes fail `morph check` |
-| **6G** | Component children | 0 | JSX contract | ✅ Shipped as an explicit v1 rejection: non-empty component children fail `morph check` with `mx-component-children`; empty/comment-only children stay allowed; docs describe the typed-prop alternative |
+| **6G** | Component children | 0 | JSX contract | ✅ Shipped as a compile-time slot: components declaring `children: MorphChildren` render `{children}`/`{props.children}` with caller JSX substituted at build time (gating and forwarding included); nesting without a slot, or reading the slot as a value, fails `mx-component-children` |
 | **7** | Docs and claims | each part | docs + registry | User docs match behavior; registry stays in sync |
 
 Parts 1–5 and 6A–6G are shipped. Part 0's silent-wrong and check-pass/build-fail rows (0.1 and 0.2) are closed; the shared capability tables (0.3) remain, and Part 7 is continuous.
@@ -572,11 +572,11 @@ Unsupported shapes fail `morph check` with `mx-js-syntax`: any native-element sp
 
 ### 6G — Component children
 
-Shipped as an explicit v1 rejection rather than a slot model. Component tags compile to their root native node with a fixed, typed prop contract; there is no runtime container that could accept arbitrary children without inventing slots, reconciliation, and a pre-built-node value type. Native elements keep their normal child tree.
+Shipped as a compile-time slot model. A component that declares `children: MorphChildren` (or destructures `children` untyped) renders `{children}` or `{props.children}`; the caller's JSX tree is substituted at build time under the caller's lexical bindings, while conditions around the slot use the wrapper's frame — `{signedIn && children}` and `{signedIn ? children : <Login />}` gate correctly, and wrappers forward their slot (`<Inner>{props.children}</Inner>`). `layout.mx` files are the same mechanism applied to routes. The slot has no runtime value: member access, truthiness tests, list sources, `children=` attributes, and prop-value uses fail `mx-component-children` in the linter and the IR builder.
 
-`morph check` now reports `mx-component-children` for non-empty children on any component tag, before the IR builder's existing defensive rejection can turn it into a build failure. Empty and comment-only children normalize to no children and stay allowed. The fix is to pass content as data through typed props and render it inside the component; multi-region layouts declare one prop per region.
+`morph check` reports `mx-component-children` for nested content on a component that declares no slot (graph-resolved for imports), before the IR builder's defensive rejection. Empty and comment-only children normalize to no children and stay allowed. Content that is data still passes through typed props.
 
-**Exit:** ✅ `tests/runtime/conformance/fail-component-children` imports a component and nests content, expecting `mx-component-children`; `pass-component-children-empty` builds with empty and comment-only children. Linter tests cover local and cross-file components; `check-parity.py` expects the rejection and builds the empty-children spelling. Docs add the error page, the components guidance, and the typed-prop alternative.
+**Exit:** ✅ `pass-component-children` builds wrapping, gating, and forwarding; `pass-layout-groups` builds root/group layouts over grouped routes; `fail-component-children` still rejects nesting on a slotless component and `fail-component-children-value` rejects reading the slot as a value; `pass-component-children-empty` builds with empty and comment-only children. Linter, parser-route, and IR-builder tests cover local, cross-file, forwarded, gated, and layout-wrapped shapes. Docs describe the slot contract, layouts, route groups, and subtree-scoped CSS.
 
 ## Part 7 — Docs and claims
 

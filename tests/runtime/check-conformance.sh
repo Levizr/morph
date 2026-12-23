@@ -108,6 +108,8 @@ run_pass pass-js-6d
 run_pass pass-js-6e
 run_pass pass-jsx-spread
 run_pass pass-component-children-empty
+run_pass pass-component-children
+run_pass pass-layout-groups
 run_pass pass-js-globals-shadow
 run_pass pass-chain-nonnull
 
@@ -336,6 +338,7 @@ run_fail fail-jsx-spread-shape mx-js-syntax
 run_fail fail-jsx-spread-unknown mx-component-prop
 run_fail fail-jsx-spread-missing mx-component-required
 run_fail fail-component-children mx-component-children
+run_fail fail-component-children-value mx-component-children
 run_fail fail-static-block mx-js-syntax
 run_fail fail-private-in mx-js-syntax
 run_fail fail-auto-accessor mx-js-syntax

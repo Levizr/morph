@@ -1,0 +1,45 @@
+import { morphState } from 'morph'
+import Card from './Card.mx'
+
+function Frame({ children }: { children: MorphChildren }) {
+  return (
+    <div className="frame">
+      <Card>{children}</Card>
+    </div>
+  )
+}
+
+function Gate(props: { children: MorphChildren }) {
+  const [signedIn, setSignedIn] = morphState(true)
+  return (
+    <section>
+      <button onClick={() => setSignedIn(!signedIn)}>toggle</button>
+      {signedIn ? props.children : <text>login</text>}
+    </section>
+  )
+}
+
+function Banner({ children }: { children: MorphChildren }) {
+  const [shown, setShown] = morphState(true)
+  return (
+    <div>
+      <button onClick={() => setShown(!shown)}>toggle banner</button>
+      {shown && children}
+    </div>
+  )
+}
+
+function Label({ children }: { children: MorphChildren }) {
+  return <span>{children}</span>
+}
+
+export default function App() {
+  return (
+    <body>
+      <Frame><text>forwarded through wrapper</text></Frame>
+      <Gate><text>gated ternary</text></Gate>
+      <Banner><text>gated and</text></Banner>
+      <Label><text>card children</text></Label>
+    </body>
+  )
+}

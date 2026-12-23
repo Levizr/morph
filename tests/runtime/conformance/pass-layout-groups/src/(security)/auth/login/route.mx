@@ -1,0 +1,9 @@
+export const windowConfig = { title: "Login", width: 480, height: 360 }
+
+export default function LoginPage() {
+  return (
+    <body>
+      <div className="login">login</div>
+    </body>
+  )
+}

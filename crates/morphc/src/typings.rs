@@ -20,6 +20,16 @@ export type SetStateAction<S> = S | ((prevState: S) => S);
 export type Dispatch<A> = (value: A) => void;
 export type Cleanup = () => void;
 
+/**
+ * The compile-time `children` slot type. Declare it on a component
+ * that wraps caller JSX — `function Wrap({ children }: { children:
+ * MorphChildren })` — and render the slot as `{children}` (or
+ * `{props.children}`). Morph substitutes the caller's JSX tree at
+ * build time; the slot is never a runtime value, so no member or
+ * method of it exists.
+ */
+export type MorphChildren = unknown;
+
 export interface WindowConfig {
   title?: string;
   width?: number;

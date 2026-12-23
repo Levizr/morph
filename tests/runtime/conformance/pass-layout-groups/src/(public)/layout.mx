@@ -1,0 +1,8 @@
+export default function PublicLayout({ children }: { children: MorphChildren }) {
+  return (
+    <div className="public-shell">
+      <div>public chrome</div>
+      {children}
+    </div>
+  )
+}

@@ -1,0 +1,12 @@
+import './layout.css'
+import { morphState } from 'morph'
+
+export default function RootLayout({ children }: { children: MorphChildren }) {
+  const [visits, setVisits] = morphState(0)
+  return (
+    <div className="shell">
+      <button id="visits" onClick={() => setVisits(visits + 1)}>visits {visits}</button>
+      {children}
+    </div>
+  )
+}

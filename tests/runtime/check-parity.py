@@ -209,6 +209,7 @@ EXPECTED_REJECTIONS = {
     "jsx_spread_unknown": {"mx-component-prop"},
     "jsx_spread_missing": {"mx-component-required"},
     "component_children": {"mx-component-children"},
+    "component_children_value": {"mx-component-children"},
     "static_block": {"mx-js-syntax"},
     "private_in": {"mx-js-syntax"},
     "auto_accessor": {"mx-js-syntax"},
@@ -3207,6 +3208,78 @@ case(
       return (<body><Card></Card><Card>{/* empty */}</Card></body>)
     }
     """,
+)
+case(
+    "component_children_slot",
+    """
+    function Card({ children }: { children: MorphChildren }) {
+      return (<div>{children}</div>)
+    }
+    function Gate(props: { children: MorphChildren }) {
+      const [on, setOn] = morphState(true)
+      return (<div><button onClick={() => setOn(!on)}>t</button>{on ? props.children : <text>off</text>}</div>)
+    }
+    function Banner({ children }: { children: MorphChildren }) {
+      const [on, setOn] = morphState(true)
+      return (<div><button onClick={() => setOn(!on)}>t</button>{on && children}</div>)
+    }
+    function Frame({ children }: { children: MorphChildren }) {
+      return (<Card>{children}</Card>)
+    }
+    export default function App() {
+      return (
+        <body>
+          <Card><text>slot</text></Card>
+          <Frame><text>forwarded</text></Frame>
+          <Gate><text>ternary</text></Gate>
+          <Banner><text>and</text></Banner>
+        </body>
+      )
+    }
+    """,
+    imports="import { morphState } from 'morph'",
+)
+case(
+    "component_children_value",
+    """
+    function Wrap({ children }: { children: MorphChildren }) {
+      return (<div>{children.length > 0 ? children : <text>empty</text>}</div>)
+    }
+    export default function App() {
+      return (<body><Wrap><text>nested</text></Wrap></body>)
+    }
+    """,
+)
+module_case(
+    "layout_route_groups",
+    {
+        "src/layout.mx": """
+export default function RootLayout({ children }: { children: MorphChildren }) {
+  return (<div className="shell">{children}</div>)
+}
+""",
+        "src/(public)/layout.mx": """
+export default function PublicLayout({ children }: { children: MorphChildren }) {
+  return (<div className="public-shell">{children}</div>)
+}
+""",
+        "src/(public)/dashboard/route.mx": """
+export default function DashboardPage() {
+  return (<body><div>dashboard</div></body>)
+}
+""",
+        "src/(security)/auth/login/route.mx": """
+export const windowConfig = { title: "Login", width: 480, height: 360 }
+export default function LoginPage() {
+  return (<body><div>login</div></body>)
+}
+""",
+        "src/App.mx": """
+export default function App() {
+  return (<body><div>home</div></body>)
+}
+""",
+    },
 )
 case(
     "local_class_escape",

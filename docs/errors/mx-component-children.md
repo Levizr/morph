@@ -1,21 +1,37 @@
-# mx-component-children — Component Children Not Supported
+# mx-component-children — Invalid Component Children
 
 **Severity:** error | **Blocks `morph build`:** yes
 
 ## What this error means
 
-You nested content inside a Morph component:
+Nested content needs a compile-time children slot, declared on the
+component and rendered inside it:
 
 ```
-error : mx-component-children : component `<Card>` does not accept children in v1
-  hint: Pass content through a typed prop on `Card` instead of nesting it
+error : mx-component-children : component `<Card>` does not accept children
+  hint: Declare `children: MorphChildren` on `Card` and render `{children}` inside it, or pass content through a typed prop instead
   Learn more: https://morph.levizr.com/docs/errors/mx-component-children
 ```
 
-Component tags (capitalized names) are compiled into native instances with a
-fixed, typed prop contract. They do not have an implicit `children` slot.
+A component accepts children only when it declares a `children` prop
+(`MorphChildren`) or destructures one untyped, and renders the slot:
 
-Empty and comment-only children are allowed because they render nothing:
+```tsx
+import type { MorphChildren } from 'morph'
+
+export function Card({ children }: { children: MorphChildren }) {
+  return <div>{children}</div>
+}
+
+export default function App() {
+  // ✅ Card declares and renders the slot
+  return <Card><text>nested</text></Card>
+}
+```
+
+The identifier form works too: `function Card(props: { children: MorphChildren })`
+renders `{props.children}`. Empty and comment-only children need no slot
+anywhere — they render nothing:
 
 ```tsx
 <Card title="empty"></Card>
@@ -24,39 +40,50 @@ Empty and comment-only children are allowed because they render nothing:
 
 ## Why Morph raises it
 
-Native elements (`div`, `text`, `button`, …) own a native child tree, so
-nesting inside them is meaningful and supported. A Morph component expands to
-its root native node at compile time; there is no runtime container that could
-accept arbitrary children without inventing a slot model, reconciliation
-rules, and a new value type for pre-built nodes.
+`children` is not a value. Morph substitutes the caller's JSX tree into
+the slot at build time — with the caller's state, props, and imports —
+so there is no runtime node to measure, iterate, pass to a function, or
+store. Three shapes therefore fail:
 
-Silently dropping nested content would hide real UI, so `morph check` rejects
-it before the build starts. The IR builder enforces the same rule as a second
-line of defense.
+- **No slot declared.** Nesting inside a component that never renders
+  `{children}` would silently drop the content.
+- **The slot as a value.** `{children.length}`, `children ? … : …`,
+  `{children.map(…)}`, `title={children}`, or `children="…"` as an
+  attribute all try to read a runtime value that does not exist.
+- **A slot with nothing behind it.** Pages (`route.mx`) and the entry
+  component receive no children, so declaring or rendering one there
+  is rejected (`layouts` are the components that receive pages).
 
-## Example that triggers it
+Gating is fine — the condition belongs to the wrapping component, the
+content stays the caller's:
 
 ```tsx
-export function Card() {
-  return <div>card</div>;
-}
-
-export default function App() {
-  // ❌ Card has no children slot — mx-component-children
+export function AuthLayout({ children }: { children: MorphChildren }) {
+  const [signedIn, setSignedIn] = morphState(false)
   return (
-    <body>
-      <Card>
-        <text>nested</text>
-      </Card>
-    </body>
-  );
+    <div>
+      {signedIn ? children : <Login onDone={() => setSignedIn(true)} />}
+    </div>
+  )
 }
 ```
 
+Wrappers can forward their own slot (`<Inner>{props.children}</Inner>`),
+and a wrapper may also render the slot more than once — each render
+builds a fresh copy of the caller's tree.
+
 ## How to fix
 
-Pass the content as data through typed props and render it inside the
-component:
+1. Add `children: MorphChildren` to the component's props (or destructure
+   `children` untyped).
+2. Render `{children}` (or `{props.children}`) where the nested content
+   belongs — gating with `&&` or a ternary is welcome.
+3. Remove any value-style use of the slot; pass data through ordinary
+   typed props instead.
+4. Re-run `morph check`.
+
+Content that is data rather than markup still travels through typed
+props, exactly as before:
 
 ```tsx
 export function Card(props: { title: string, body: string }) {
@@ -65,34 +92,18 @@ export function Card(props: { title: string, body: string }) {
       <text>{props.title}</text>
       <text>{props.body}</text>
     </div>
-  );
-}
-
-export default function App() {
-  // ✅ Content travels through the component's props contract
-  return <Card title="Title" body="Details" />;
+  )
 }
 ```
 
-If the component needs several content regions, declare one prop per region
-(for example `header`, `body`, and `footer`) rather than nesting markup at the
-call site.
-
-Steps:
-
-1. Move the nested content into the component's own JSX, driven by props.
-2. Add or extend the component's props type for the values it needs.
-3. Pass those props at the call site.
-4. Re-run `morph check`.
-
 ## Tuning this rule
 
-Do not disable this rule. It marks a v1 contract boundary, not a style
-preference; bypassing it only moves the failure to `morph build`.
+Do not disable this rule. The slot is substituted at compile time;
+bypassing the check only moves the failure to `morph build`.
 
 ## See also
 
 - [mx-component-prop](mx-component-prop.md) — unknown prop on a component
 - [mx-component-required](mx-component-required.md) — missing required prop
-- [mx-prop](mx-prop.md) — native-element prop validation
-- [Reusable Components](../elements/components.md)
+- [Layouts and route groups](../guides/windows-and-routing.md#layouts-and-route-groups)
+- [Reusable Components](../elements/components.md#children)

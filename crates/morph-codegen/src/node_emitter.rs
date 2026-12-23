@@ -456,6 +456,7 @@ pub(crate) fn node_type_literal(node_type: &str) -> &'static str {
         "__conditional__" => "NodeType::Conditional",
         "__list__" => "NodeType::List",
         "__fragment__" => "NodeType::Fragment",
+        "__layout_slot__" => "NodeType::Fragment",
         "div" => "NodeType::Div",
         _ => "NodeType::Custom",
     }
@@ -1806,6 +1807,25 @@ pub fn emit_node_with_state(
             &node.classes,
         );
     }
+    if node.node_type == "__layout_slot__" {
+        // Persistent layout mount point: a placeholder box at the
+        // slot's position; the child segment registers its root
+        // here via the mount function's `__slot_host` (attach copies
+        // the child's flex/display role onto this placeholder).
+        let mut lines =
+            vec![format!("RectNode* {} = new RectNode(0.0f, 0.0f, 0.0f, 0.0f);", node.node_id)];
+        lines.push(format!(
+            "{}{}->type = {};",
+            indent,
+            node.node_id,
+            node_type_literal("__layout_slot__")
+        ));
+        if let Some(pid) = parent_id {
+            lines.push(format!("{pid}->addChild({});", node.node_id));
+        }
+        lines.push(format!("__slot_host->attach_host({});", node.node_id));
+        return lines.join("\n");
+    }
     if node.node_type == "__text__" || node.node_type == "__expr__" {
         let escaped = node
             .text_content
@@ -2270,14 +2290,28 @@ fn emit_conditional(
     )
     .trim()
     .to_string();
-    let cond_caps = effect_captures(&node.node_id, &[&condition]);
+    let mut cond_caps = effect_captures(&node.node_id, &[&condition]);
+    // A layout slot in either branch registers with the segment
+    // mount's slot host — capture it (by value: the effect may
+    // outlive the mount call) and detach the child root before a
+    // branch subtree is deleted below.
+    let slot_in_then = then_code.contains("__slot_host");
+    let slot_in_else = else_code.contains("__slot_host");
+    if slot_in_then || slot_in_else {
+        cond_caps.push_str(", __slot_host");
+    }
     lines.push(format!(
         "{}->m_associatedEffects.push_back(morph::create_effect([{cond_caps}, {then_slot}, {else_slot}]() {{",
         node.node_id
     ));
     let bi = format!("{indent}    ");
     lines.push(format!("{bi}if ({condition}) {{"));
-    lines.push(format!("{bi}    if (*{else_slot}) {{ {0}->removeChild(*{else_slot}); delete *{else_slot}; *{else_slot}=nullptr; }}", node.node_id));
+    let else_cleanup = if slot_in_else {
+        format!("__morph_slot_detach_all(*{else_slot}, __slot_host.get()); ")
+    } else {
+        String::new()
+    };
+    lines.push(format!("{bi}    if (*{else_slot}) {{ {else_cleanup}{0}->removeChild(*{else_slot}); delete *{else_slot}; *{else_slot}=nullptr; }}", node.node_id));
     if !then_code.is_empty() {
         lines.push(format!("{bi}    if (!*{then_slot}) {{"));
         for l in then_code.lines() {
@@ -2292,7 +2326,12 @@ fn emit_conditional(
         node.node_id
     ));
     lines.push(format!("{bi}}} else {{"));
-    lines.push(format!("{bi}    if (*{then_slot}) {{ {0}->removeChild(*{then_slot}); delete *{then_slot}; *{then_slot}=nullptr; }}", node.node_id));
+    let then_cleanup = if slot_in_then {
+        format!("__morph_slot_detach_all(*{then_slot}, __slot_host.get()); ")
+    } else {
+        String::new()
+    };
+    lines.push(format!("{bi}    if (*{then_slot}) {{ {then_cleanup}{0}->removeChild(*{then_slot}); delete *{then_slot}; *{then_slot}=nullptr; }}", node.node_id));
     if !else_code.is_empty() {
         lines.push(format!("{bi}    if (!*{else_slot}) {{"));
         for l in else_code.lines() {

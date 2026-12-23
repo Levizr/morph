@@ -1,0 +1,9 @@
+import './dashboard.css'
+
+export default function DashboardPage() {
+  return (
+    <body>
+      <div className="dash">dashboard</div>
+    </body>
+  )
+}

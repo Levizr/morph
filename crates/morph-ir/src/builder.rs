@@ -38,6 +38,31 @@ fn reject_unsupported_ir(window: &IRWindow, context: &str) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Slot diagnostics from one segment build: where the slot sat in
+/// the ancestor chain, and how often it rendered.
+struct RouteBuildInfo {
+    slot_ancestors: Vec<AncestorHint>,
+    slot_count: usize,
+    slot_in_list: bool,
+}
+
+/// One persistent layout segment: its identity is the layout module's
+/// C++ namespace path (`_public::layout`), shared by every route
+/// whose chain contains that layout file.
+#[derive(Debug, Clone)]
+pub struct LayoutSegmentIR {
+    pub id: String,
+    pub window: IRWindow,
+}
+
+/// A route built as persistent segments (see
+/// [`IRBuilder::build_route_with_layout_segments`]).
+#[derive(Debug, Clone)]
+pub struct BuiltRouteSegments {
+    pub page: IRWindow,
+    pub layouts: Vec<LayoutSegmentIR>,
+}
+
 impl IRBuilder {
     pub fn new() -> Self {
         Self {
@@ -618,6 +643,29 @@ impl IRBuilder {
         css_rules: &[(String, morph_parser::CssRule)],
         css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
     ) -> anyhow::Result<Vec<IRWindow>> {
+        self.build_with_graph_impl(graph, css_rules, css_keyframes, &[])
+    }
+
+    /// [`Self::build_with_graph`] with the entry component wrapped in
+    /// the given layout chain (outermost first). The graph must
+    /// already contain the layout modules and their imports merged in.
+    pub fn build_with_graph_and_layouts(
+        &self,
+        graph: &morph_parser::ModuleGraph,
+        layout_files: &[PathBuf],
+        css_rules: &[(String, morph_parser::CssRule)],
+        css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    ) -> anyhow::Result<Vec<IRWindow>> {
+        self.build_with_graph_impl(graph, css_rules, css_keyframes, layout_files)
+    }
+
+    fn build_with_graph_impl(
+        &self,
+        graph: &morph_parser::ModuleGraph,
+        css_rules: &[(String, morph_parser::CssRule)],
+        css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+        layout_files: &[PathBuf],
+    ) -> anyhow::Result<Vec<IRWindow>> {
         let entry_mod = graph
             .entry_module()
             .ok_or_else(|| anyhow::anyhow!("component graph has no entry module"))?;
@@ -639,6 +687,7 @@ impl IRBuilder {
                 entry_mod.path.display()
             );
         }
+        reject_root_children_slot(root_comp, "entry component", &entry_mod.path)?;
 
         // Human-computable namespaces are 1:1 by construction; fail fast
         // on any normalized collision (mirrors the mx-naming lint).
@@ -654,8 +703,10 @@ impl IRBuilder {
         }
 
         let mut ctx = BuilderCtx::new(graph);
+        register_layouts(graph, layout_files, &mut ctx)?;
         let mut extra_headers: Vec<String> = Vec::new();
         let mut frame = InstanceFrame::root(entry_mod.path.clone());
+        frame.children_accessors = root_comp.children_accessors();
 
         Self::seed_module_bindings(
             &entry_mod.source,
@@ -699,8 +750,9 @@ impl IRBuilder {
             }
         }
 
+        let wrapped_root = wrap_layouts(&root_comp.jsx, layout_files.len());
         let root_node = self.build_node_in(
-            &root_comp.jsx,
+            &wrapped_root,
             css_rules,
             0,
             &[],
@@ -835,6 +887,111 @@ impl IRBuilder {
         css_rules: &[(String, morph_parser::CssRule)],
         css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
     ) -> anyhow::Result<IRWindow> {
+        Ok(self.build_route_impl(graph, route, css_rules, css_keyframes, &[], None, &[])?.0)
+    }
+
+    /// [`Self::build_route`] with the page wrapped in the given layout
+    /// chain (outermost first). The graph must already contain the
+    /// layout modules and their imports merged in, with the route
+    /// file as its entry; CSS rules arrive pre-ordered outermost
+    /// layout → innermost layout → page/component layers.
+    pub fn build_route_with_layouts(
+        &self,
+        graph: &morph_parser::ModuleGraph,
+        route: &morph_parser::routes::RouteEntry,
+        layout_files: &[PathBuf],
+        css_rules: &[(String, morph_parser::CssRule)],
+        css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    ) -> anyhow::Result<IRWindow> {
+        Ok(self
+            .build_route_impl(graph, route, css_rules, css_keyframes, layout_files, None, &[])?
+            .0)
+    }
+
+    /// Build a route as persistent segments: one IR window per layout
+    /// (outermost first, each mounting standalone with a slot mount
+    /// point where the next segment attaches) plus the page window.
+    /// `css_layers` carries one rule list per layer (layouts outer →
+    /// inner, then the page layer); each segment builds with the
+    /// prefix up to its own layer, so page CSS never styles layouts
+    /// and descendant selectors crossing a slot still match via the
+    /// captured ancestor chain.
+    ///
+    /// # Errors
+    /// Rejects layer-count mismatches and layouts whose slot renders
+    /// zero or multiple times, or inside a `.map()` template.
+    pub fn build_route_with_layout_segments(
+        &self,
+        graph: &morph_parser::ModuleGraph,
+        route: &morph_parser::routes::RouteEntry,
+        layout_files: &[PathBuf],
+        css_layers: &[Vec<(String, morph_parser::CssRule)>],
+        css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    ) -> anyhow::Result<BuiltRouteSegments> {
+        if css_layers.len() != layout_files.len() + 1 {
+            anyhow::bail!(
+                "layout segment build needs {} CSS layer(s) (layouts + page), got {}",
+                layout_files.len() + 1,
+                css_layers.len()
+            );
+        }
+        let mut ancestors: Vec<AncestorHint> = Vec::new();
+        let mut layouts = Vec::new();
+        for (idx, file) in layout_files.iter().enumerate() {
+            let (module_path, _comp) = layout_component(graph, file)?;
+            let id = ns_of(graph, &module_path)?;
+            let mut seg_graph = graph.clone();
+            seg_graph.entry = module_path.clone();
+            let mut fake_route = route.clone();
+            fake_route.id = format!("/__layout_{idx}");
+            fake_route.file = module_path.clone();
+            fake_route.title = None;
+            fake_route.layouts = Vec::new();
+            let css_prefix: Vec<(String, morph_parser::CssRule)> =
+                css_layers[..=idx].iter().flat_map(|layer| layer.iter().cloned()).collect();
+            let payload = vec![morph_parser::JsxNode::LayoutSlot];
+            let (window, info) = self.build_route_impl(
+                &seg_graph,
+                &fake_route,
+                &css_prefix,
+                css_keyframes,
+                &[],
+                Some(&payload),
+                &ancestors,
+            )?;
+            if info.slot_in_list {
+                anyhow::bail!(
+                    "layout `{}` renders its `children` slot inside a `.map()` template — a persistent layout slot must render once, outside lists",
+                    short_ns_path(graph.ns_base(), &module_path)
+                );
+            }
+            if info.slot_count != 1 {
+                anyhow::bail!(
+                    "layout `{}` renders its `children` slot {} time(s) — a persistent layout must render it exactly once",
+                    short_ns_path(graph.ns_base(), &module_path),
+                    info.slot_count
+                );
+            }
+            ancestors = info.slot_ancestors;
+            layouts.push(LayoutSegmentIR { id, window });
+        }
+        let page_css: Vec<(String, morph_parser::CssRule)> =
+            css_layers.iter().flat_map(|layer| layer.iter().cloned()).collect();
+        let (page, _) =
+            self.build_route_impl(graph, route, &page_css, css_keyframes, &[], None, &ancestors)?;
+        Ok(BuiltRouteSegments { page, layouts })
+    }
+
+    fn build_route_impl(
+        &self,
+        graph: &morph_parser::ModuleGraph,
+        route: &morph_parser::routes::RouteEntry,
+        css_rules: &[(String, morph_parser::CssRule)],
+        css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+        layout_files: &[PathBuf],
+        segment_payload: Option<&[morph_parser::JsxNode]>,
+        initial_ancestors: &[AncestorHint],
+    ) -> anyhow::Result<(IRWindow, RouteBuildInfo)> {
         let route_mod = graph
             .entry_module()
             .ok_or_else(|| anyhow::anyhow!("route graph has no entry module"))?;
@@ -846,12 +1003,26 @@ impl IRBuilder {
                 )
             })?;
 
+        // Standalone layout segments legitimately render the slot —
+        // their payload is the mount point the next segment fills.
+        if segment_payload.is_none() {
+            reject_root_children_slot(root_comp, "route page", &route_mod.path)?;
+        }
+
         validate_namespaces(graph)?;
 
         let mut ctx = BuilderCtx::new(graph);
         ctx.signal_prefix = "ctx->";
+        register_layouts(graph, layout_files, &mut ctx)?;
         let mut extra_headers: Vec<String> = Vec::new();
         let mut frame = InstanceFrame::root(route_mod.path.clone());
+        frame.children_accessors = root_comp.children_accessors();
+        if let Some(payload) = segment_payload {
+            frame.children_payload = Some(Box::new(ChildrenPayload {
+                nodes: payload.to_vec(),
+                frame: Box::new(InstanceFrame::root(route_mod.path.clone())),
+            }));
+        }
 
         Self::seed_module_bindings(
             &route_mod.source,
@@ -871,36 +1042,40 @@ impl IRBuilder {
         if !root_comp.props_param.is_empty() {
             frame.props_param.clone_from(&root_comp.props_param);
         }
-        for prop in &root_comp.props {
-            let class = ts_type_class(&prop.prop_type);
-            // Props live in the mount context like state (uniform `ctx->`
-            // access for nodes and handlers; the context also carries them
-            // across cache detach/restore). The mount prologue assigns
-            // each member from `__props` before building nodes.
-            let member = format!("ctx->{}", prop.name);
-            frame.vars.insert(prop.name.clone(), member.clone());
-            if !class.is_empty() {
-                frame.types.insert(prop.name.clone(), class.clone());
+        // Layout segments take no mount props (validated to `children`
+        // only); page segments bind theirs exactly as routes always have.
+        if segment_payload.is_none() {
+            for prop in &root_comp.props {
+                let class = ts_type_class(&prop.prop_type);
+                // Props live in the mount context like state (uniform `ctx->`
+                // access for nodes and handlers; the context also carries them
+                // across cache detach/restore). The mount prologue assigns
+                // each member from `__props` before building nodes.
+                let member = format!("ctx->{}", prop.name);
+                frame.vars.insert(prop.name.clone(), member.clone());
+                if !class.is_empty() {
+                    frame.types.insert(prop.name.clone(), class.clone());
+                }
+                frame.prop_binds.insert(prop.name.clone(), format!("({member})"));
+                let mut m = HashMap::new();
+                m.insert("name".into(), prop.name.clone());
+                m.insert("class".into(), class);
+                m.insert("optional".into(), prop.optional.to_string());
+                route_props.push(m);
             }
-            frame.prop_binds.insert(prop.name.clone(), format!("({member})"));
-            let mut m = HashMap::new();
-            m.insert("name".into(), prop.name.clone());
-            m.insert("class".into(), class);
-            m.insert("optional".into(), prop.optional.to_string());
-            route_props.push(m);
-        }
-        if !root_comp.props_param.is_empty() {
-            frame.vars.insert(root_comp.props_param.clone(), "__props".to_string());
-        }
-        // Whole-object access needs no prologue local (`__props` is the
-        // mount parameter) — record it only when no inline type declares
-        // individual props.
-        if root_comp.props.is_empty() && !root_comp.props_param.is_empty() {
-            let mut m = HashMap::new();
-            m.insert("name".into(), root_comp.props_param.clone());
-            m.insert("class".into(), "JsObject".to_string());
-            m.insert("optional".into(), "true".to_string());
-            route_props.push(m);
+            if !root_comp.props_param.is_empty() {
+                frame.vars.insert(root_comp.props_param.clone(), "__props".to_string());
+            }
+            // Whole-object access needs no prologue local (`__props` is the
+            // mount parameter) — record it only when no inline type declares
+            // individual props.
+            if root_comp.props.is_empty() && !root_comp.props_param.is_empty() {
+                let mut m = HashMap::new();
+                m.insert("name".into(), root_comp.props_param.clone());
+                m.insert("class".into(), "JsObject".to_string());
+                m.insert("optional".into(), "true".to_string());
+                route_props.push(m);
+            }
         }
 
         for sv in &root_comp.state_vars {
@@ -934,11 +1109,12 @@ impl IRBuilder {
             }
         }
 
+        let wrapped_root = wrap_layouts(&root_comp.jsx, layout_files.len());
         let root_node = self.build_node_in(
-            &root_comp.jsx,
+            &wrapped_root,
             css_rules,
             0,
-            &[],
+            initial_ancestors,
             &frame,
             &mut ctx,
             &mut extra_headers,
@@ -1040,7 +1216,14 @@ impl IRBuilder {
         let mut window = window;
         bake_svg_images(&mut window, &graph_module_dirs(graph), self.project_root.as_deref())?;
         reject_unsupported_ir(&window, &format!("route `{}`", route.id))?;
-        Ok(window)
+        Ok((
+            window,
+            RouteBuildInfo {
+                slot_ancestors: ctx.slot_ancestors.clone(),
+                slot_count: ctx.slot_count,
+                slot_in_list: ctx.slot_in_list,
+            },
+        ))
     }
 
     /// Translate a module's top-level helpers + globals into premain,
@@ -1379,6 +1562,14 @@ impl IRBuilder {
         ctx: &mut BuilderCtx,
         extra_headers: &mut Vec<String>,
     ) -> anyhow::Result<()> {
+        // Component-body code reads the slot as a value the same way
+        // JSX expressions do; both are compile-time-only.
+        for cst in &comp.consts {
+            reject_children_value(&cst.rhs, frame)?;
+        }
+        for stmt in &comp.body_stmts {
+            reject_children_value(stmt, frame)?;
+        }
         for cst in &comp.consts {
             if cst.name.is_empty() || cst.rhs.is_empty() {
                 continue;
@@ -2935,18 +3126,54 @@ impl IRBuilder {
         extra_headers: &mut Vec<String>,
         keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
     ) -> anyhow::Result<IRNode> {
-        if !children.is_empty() {
-            anyhow::bail!(
-                "component <{tag}> does not accept children in v1 ({line}:{col}); pass content via props instead"
-            );
-        }
         if call_props.contains_key("ref") {
             anyhow::bail!(
                 "`ref` on component <{tag}> ({line}:{col}) is not supported; attach `ref={{handle}}` to a native element inside the component instead"
             );
         }
-        let (target_module, comp) = resolve_binding(graph, &parent_frame.module, tag)
-            .map_err(|e| anyhow::anyhow!("{e} (used at {line}:{col})"))?;
+        if call_props.contains_key("children") {
+            anyhow::bail!(
+                "mx-component-children: `<{tag}>` was given a `children=` attribute ({line}:{col}); nest the content between the tags instead — `children` is a compile-time slot, not a prop value"
+            );
+        }
+        // Synthetic layout tags resolve through the registry (layouts
+        // are never imported by the page); everything else resolves
+        // the ordinary way from the caller's module.
+        let layout_target = ctx.layout_registry.get(tag).cloned();
+        let (target_module, comp) = match &layout_target {
+            Some((module, name)) => {
+                let comp = graph
+                    .modules
+                    .get(module)
+                    .and_then(|m| m.source.components.iter().find(|c| &c.name == name))
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("layout component `{name}` is missing"))?;
+                (module.clone(), comp)
+            }
+            None => resolve_binding(graph, &parent_frame.module, tag)
+                .map_err(|e| anyhow::anyhow!("{e} (used at {line}:{col})"))?,
+        };
+        if !children.is_empty() && !comp.accepts_children() {
+            anyhow::bail!(
+                "mx-component-children: component <{tag}> does not accept children ({line}:{col}); declare `children: MorphChildren` on `{}` and render `{{children}}`, or pass content via props",
+                comp.name
+            );
+        }
+        // Prop values are caller code too: reading the caller's own
+        // slot as a value here is the same runtime misuse.
+        for value in call_props.values() {
+            let src = match value {
+                morph_parser::JsxPropValue::Expr(s)
+                | morph_parser::JsxPropValue::Template(s)
+                | morph_parser::JsxPropValue::Ref(s)
+                | morph_parser::JsxPropValue::Fn(s) => Some(s.as_str()),
+                _ => None,
+            };
+            if let Some(src) = src {
+                reject_children_value(src, parent_frame)
+                    .map_err(|e| anyhow::anyhow!("{e} (prop on <{tag}> at {line}:{col})"))?;
+            }
+        }
         if ctx.stack.iter().any(|(m, c)| m == &target_module && c == &comp.name) {
             let mut chain: Vec<String> = ctx.stack.iter().map(|(_, c)| c.clone()).collect();
             chain.push(comp.name.clone());
@@ -3014,6 +3241,13 @@ impl IRBuilder {
             .ok_or_else(|| anyhow::anyhow!("module for <{tag}> is missing from the graph"))?;
         let mut frame = InstanceFrame::instance(target_module.clone());
         frame.props_param.clone_from(&comp.props_param);
+        frame.children_accessors = comp.children_accessors();
+        if comp.accepts_children() {
+            frame.children_payload = Some(Box::new(ChildrenPayload {
+                nodes: children.to_vec(),
+                frame: Box::new(parent_frame.clone()),
+            }));
+        }
 
         Self::seed_module_bindings(comp_module_source, &target_module, graph, &mut frame, ctx)?;
 
@@ -3150,6 +3384,12 @@ impl IRBuilder {
             return Ok(());
         }
         for prop in &comp.props {
+            // The children slot arrives as nested JSX (see the payload
+            // on the instance frame), never as a bound attribute; it
+            // is also never "missing" when the caller nests nothing.
+            if prop.name == "children" {
+                continue;
+            }
             match call.get(&prop.name) {
                 Some(value) => {
                     let expr = self.translate_call_prop(
@@ -3557,6 +3797,20 @@ impl IRBuilder {
                     anyhow::bail!(
                         "`mid` on `<{tag}>` ({line}:{col}): `mid` is only for component use-sites (`<Name mid=\"...\" />`), never native elements and never inside a component definition; frontend identity is `id`"
                     );
+                }
+                for (prop_name, value) in props {
+                    let src = match value {
+                        morph_parser::JsxPropValue::Expr(s)
+                        | morph_parser::JsxPropValue::Template(s)
+                        | morph_parser::JsxPropValue::Ref(s)
+                        | morph_parser::JsxPropValue::Fn(s) => Some(s.as_str()),
+                        _ => None,
+                    };
+                    if let Some(src) = src {
+                        reject_children_value(src, frame).map_err(|e| {
+                            anyhow::anyhow!("{e} (prop `{prop_name}` on <{tag}> at {line}:{col})")
+                        })?;
+                    }
                 }
                 let node_id = self.next_id();
                 let mut node = IRNode {
@@ -4263,6 +4517,15 @@ impl IRBuilder {
                     {
                         continue;
                     }
+                    // A slot is transparent in its parent: splicing
+                    // keeps the caller's root in this formatting
+                    // context instead of interposing a fragment box.
+                    if matches!(child, morph_parser::JsxNode::Children)
+                        && child_node.node_type == "__fragment__"
+                    {
+                        node.children.extend(child_node.children);
+                        continue;
+                    }
                     node.children.push(child_node);
                 }
                 Ok(node)
@@ -4280,7 +4543,7 @@ impl IRBuilder {
                     ..Default::default()
                 };
                 for child in children {
-                    node.children.push(self.build_node_in(
+                    let child_node = self.build_node_in(
                         child,
                         css_rules,
                         depth,
@@ -4289,7 +4552,75 @@ impl IRBuilder {
                         ctx,
                         extra_headers,
                         keyframes,
-                    )?);
+                    )?;
+                    if matches!(child, morph_parser::JsxNode::Children)
+                        && child_node.node_type == "__fragment__"
+                    {
+                        node.children.extend(child_node.children);
+                        continue;
+                    }
+                    node.children.push(child_node);
+                }
+                Ok(node)
+            }
+            morph_parser::JsxNode::LayoutSlot => {
+                ctx.slot_count += 1;
+                if ctx.list_depth > 0 {
+                    ctx.slot_in_list = true;
+                }
+                ctx.slot_ancestors = ancestors.to_vec();
+                let node = IRNode {
+                    node_id: self.next_id(),
+                    node_type: "__layout_slot__".into(),
+                    enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
+                    ..Default::default()
+                };
+                Ok(node)
+            }
+            morph_parser::JsxNode::Children => {
+                let mut node = IRNode {
+                    node_id: self.next_id(),
+                    node_type: "__fragment__".into(),
+                    enums: frame.classes.enums.clone(),
+                    classes: frame.classes.names.clone(),
+                    class_accessors: frame.classes.accessors.clone(),
+                    namespace_aliases: frame.namespace_aliases.clone(),
+                    rest_functions: rest_function_shapes(&frame.classes),
+                    rest_constructors: rest_constructor_shapes(&frame.classes),
+                    ..Default::default()
+                };
+                // The caller's JSX builds in the caller's frame (its
+                // state/props/imports), at this slot's position in the
+                // ancestor chain (the wrapper's DOM ancestry decides
+                // CSS descendant matching, not the call-site's).
+                if let Some(payload) = &frame.children_payload {
+                    for child in &payload.nodes {
+                        let built = self.build_node_in(
+                            child,
+                            css_rules,
+                            depth,
+                            ancestors,
+                            &payload.frame,
+                            ctx,
+                            extra_headers,
+                            keyframes,
+                        )?;
+                        // Forwarding (`{props.children}` handed to an
+                        // inner component) nests one fragment per hop;
+                        // flatten so wrappers stay transparent.
+                        if matches!(child, morph_parser::JsxNode::Children)
+                            && built.node_type == "__fragment__"
+                        {
+                            node.children.extend(built.children);
+                            continue;
+                        }
+                        node.children.push(built);
+                    }
                 }
                 Ok(node)
             }
@@ -4309,6 +4640,7 @@ impl IRBuilder {
                 Ok(node)
             }
             morph_parser::JsxNode::Expression(e) => {
+                reject_children_value(e, frame)?;
                 let mut node = IRNode {
                     node_id: self.next_id(),
                     node_type: "__expr__".into(),
@@ -4324,6 +4656,7 @@ impl IRBuilder {
                 Ok(node)
             }
             morph_parser::JsxNode::Conditional { condition, then_branch, else_branch, .. } => {
+                reject_children_value(condition, frame)?;
                 let mut node = IRNode {
                     node_id: self.next_id(),
                     node_type: "__conditional__".into(),
@@ -4370,6 +4703,8 @@ impl IRBuilder {
                 index_param,
                 ..
             } => {
+                reject_children_value(array_expr, frame)?;
+                reject_children_value(key_expr, frame)?;
                 let mut node = IRNode {
                     node_id: self.next_id(),
                     node_type: "__list__".into(),
@@ -4537,6 +4872,25 @@ struct InstanceFrame {
     prop_binds: HashMap<String, String>,
     /// `import * as ns` aliases → C++ namespace prefix (`::app::<module>::`).
     namespace_aliases: HashMap<String, String>,
+    /// Caller JSX offered as this instance's `children` slot, paired
+    /// with the caller's frame. The slot keeps the caller's lexical
+    /// bindings (state, props, imports); only the conditions and
+    /// wrapper markup around it belong to this frame. `None` outside
+    /// component instances and for instances given no children.
+    children_payload: Option<Box<ChildrenPayload>>,
+    /// Source accessors naming this instance's slot (`children`,
+    /// `props.children`). Runtime-value uses are build errors — the
+    /// slot is substituted at compile time, never a JS value.
+    children_accessors: Vec<String>,
+}
+
+/// One instance's children payload: the call-site JSX plus the frame
+/// it was authored in. Boxed in the frame because frames nest
+/// (a forwarding wrapper's payload frame carries its own payload).
+#[derive(Clone)]
+struct ChildrenPayload {
+    nodes: Vec<morph_parser::JsxNode>,
+    frame: Box<InstanceFrame>,
 }
 
 impl InstanceFrame {
@@ -4552,6 +4906,8 @@ impl InstanceFrame {
             renames: HashMap::new(),
             prop_binds: HashMap::new(),
             namespace_aliases: HashMap::new(),
+            children_payload: None,
+            children_accessors: Vec::new(),
         }
     }
 
@@ -4567,6 +4923,8 @@ impl InstanceFrame {
             renames: HashMap::new(),
             prop_binds: HashMap::new(),
             namespace_aliases: HashMap::new(),
+            children_payload: None,
+            children_accessors: Vec::new(),
         }
     }
 }
@@ -4626,6 +4984,19 @@ struct BuilderCtx<'a> {
     /// prepended to premain so BFS order (entry first) can call later
     /// dependency definitions.
     module_init_protos: Vec<String>,
+    /// Synthetic layout tags (`MorphLayout0`, …) for the wrapped
+    /// builds: tag → (owning module, component name). Layouts are not
+    /// imported by the page, so ordinary binding resolution cannot
+    /// reach them; the registry routes the synthetic tags instead.
+    layout_registry: HashMap<String, (PathBuf, String)>,
+    /// Ancestor chain captured where a standalone layout segment's
+    /// slot rendered (segment builds only): the next segment down
+    /// builds with these as its initial CSS ancestors.
+    slot_ancestors: Vec<AncestorHint>,
+    /// How many layout slots rendered during this build (segment
+    /// builds require exactly one, outside list templates).
+    slot_count: usize,
+    slot_in_list: bool,
 }
 
 #[derive(Default)]
@@ -4683,6 +5054,10 @@ impl<'a> BuilderCtx<'a> {
             signal_prefix: "__st_",
             module_init_calls: Vec::new(),
             module_init_protos: Vec::new(),
+            layout_registry: HashMap::new(),
+            slot_ancestors: Vec::new(),
+            slot_count: 0,
+            slot_in_list: false,
         }
     }
 }
@@ -5804,6 +6179,190 @@ fn validate_namespaces(graph: &morph_parser::ModuleGraph) -> anyhow::Result<()> 
             );
         }
         seen.insert(ns, path.clone());
+    }
+    Ok(())
+}
+
+/// Source with string/template literals and comments blanked, so
+/// token scans see code only.
+fn code_without_literals(src: &str) -> String {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' || c == '`' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                let done = chars[i] == c;
+                i += 1;
+                if done {
+                    break;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+            out.push(' ');
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// First children accessor used as a value in `src` (word-boundary
+/// match in code only — the slot itself parses to `JsxNode::Children`
+/// and never reaches this scan).
+fn find_children_accessor(src: &str, accessors: &[String]) -> Option<String> {
+    if accessors.is_empty() {
+        return None;
+    }
+    let code = code_without_literals(src);
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    for acc in accessors {
+        for (idx, _) in code.match_indices(acc.as_str()) {
+            let before = code[..idx].chars().next_back();
+            let after = code[idx + acc.len()..].chars().next();
+            let before_ok = before.is_none_or(|c| !is_ident(c) && c != '.');
+            let after_ok = after.is_none_or(|c| !is_ident(c));
+            if before_ok && after_ok {
+                return Some(acc.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Error when `src` (a condition, expression, list source, or prop
+/// value) reads the frame's children slot as a runtime value.
+fn reject_children_value(src: &str, frame: &InstanceFrame) -> anyhow::Result<()> {
+    if let Some(acc) = find_children_accessor(src, &frame.children_accessors) {
+        anyhow::bail!(
+            "mx-component-children: `{acc}` is a compile-time children slot, not a runtime value — render it directly as JSX (`{{{acc}}}`) or gate it (`{{condition && {acc}}}`)"
+        );
+    }
+    Ok(())
+}
+
+/// Register and validate the layout chain for a wrapped build.
+///
+/// Layouts are ordinary components with three extra rules: no
+/// `windowConfig` (chrome belongs to the route), no props other than
+/// `children`, and the slot must actually render — a layout that
+/// drops `{children}` would silently delete the page.
+/// Resolve and validate one layout file's default component: no
+/// `windowConfig`, no props beyond `children`, slot rendered.
+fn layout_component(
+    graph: &morph_parser::ModuleGraph,
+    file: &Path,
+) -> anyhow::Result<(PathBuf, morph_parser::MxComponent)> {
+    let target = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    let module_path = graph
+        .all_paths()
+        .find(|p| *p == &target || p.canonicalize().unwrap_or_else(|_| p.to_path_buf()) == target)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "layout `{}` is not in the module graph (build error)",
+                short_ns_path(graph.ns_base(), file)
+            )
+        })?
+        .clone();
+    let source = &graph.modules[&module_path].source;
+    let shown = short_ns_path(graph.ns_base(), &module_path);
+    if source.window_config.is_some() {
+        anyhow::bail!(
+            "layout `{shown}` must not export `windowConfig` — window chrome belongs to the route file it wraps"
+        );
+    }
+    let comp = source.components.iter().find(|c| c.is_default).ok_or_else(|| {
+        anyhow::anyhow!(
+            "layout `{shown}` has no default-export component (expected `export default function Layout({{ children }})`)"
+        )
+    })?;
+    for prop in &comp.props {
+        if prop.name != "children" {
+            anyhow::bail!(
+                "layout `{shown}` declares prop `{}` — layouts receive only `children`; route props stay on the page",
+                prop.name
+            );
+        }
+    }
+    if !morph_parser::jsx_contains_children(&comp.jsx) {
+        anyhow::bail!(
+            "layout `{shown}` never renders its `children` slot — the wrapped page would be dropped"
+        );
+    }
+    Ok((module_path, comp.clone()))
+}
+
+fn register_layouts(
+    graph: &morph_parser::ModuleGraph,
+    layout_files: &[PathBuf],
+    ctx: &mut BuilderCtx,
+) -> anyhow::Result<()> {
+    for (idx, file) in layout_files.iter().enumerate() {
+        let (module_path, comp) = layout_component(graph, file)?;
+        ctx.layout_registry.insert(format!("MorphLayout{idx}"), (module_path, comp.name.clone()));
+    }
+    Ok(())
+}
+
+/// Nest `root` inside the synthetic layout tags, outermost first, so
+/// one ordinary build expands the whole chain with the page frame as
+/// the slot's lexical parent at every level.
+fn wrap_layouts(root: &morph_parser::JsxNode, count: usize) -> morph_parser::JsxNode {
+    let mut node = root.clone();
+    for idx in (0..count).rev() {
+        node = morph_parser::JsxNode::Element {
+            tag: format!("MorphLayout{idx}"),
+            props: HashMap::new(),
+            children: vec![node],
+            self_closing: false,
+            line: 0,
+            col: 0,
+        };
+    }
+    node
+}
+
+/// Pages and entry components receive no children: a slot or a
+/// declared `children` prop there has nothing to render.
+fn reject_root_children_slot(
+    comp: &morph_parser::MxComponent,
+    kind: &str,
+    module: &Path,
+) -> anyhow::Result<()> {
+    if comp.prop("children").is_some() {
+        anyhow::bail!(
+            "mx-component-children: {kind} `{}` must not declare a `children` prop ({}); layouts receive the page as children, not the other way round",
+            comp.name,
+            module.display()
+        );
+    }
+    if morph_parser::jsx_contains_children(&comp.jsx) {
+        anyhow::bail!(
+            "mx-component-children: {kind} `{}` renders a `children` slot ({}), but {kind}s receive no children",
+            comp.name,
+            module.display()
+        );
     }
     Ok(())
 }
@@ -7162,11 +7721,7 @@ pub fn scan_inline_svg_usage(source: &morph_parser::MxSource) -> InlineSvgUsage 
     out
 }
 
-fn scan_jsx_svg_usage(
-    node: &morph_parser::JsxNode,
-    out: &mut InlineSvgUsage,
-    module: &str,
-) {
+fn scan_jsx_svg_usage(node: &morph_parser::JsxNode, out: &mut InlineSvgUsage, module: &str) {
     match node {
         morph_parser::JsxNode::Element { tag, props, children, line, .. } => {
             if tag == "img" {
@@ -7495,7 +8050,9 @@ fn jsx_svg_element(
             ));
             None
         }
-        morph_parser::JsxNode::Expression(_) => {
+        morph_parser::JsxNode::Expression(_)
+        | morph_parser::JsxNode::Children
+        | morph_parser::JsxNode::LayoutSlot => {
             diagnostics.push(format!(
                 "line {parent_line}: <{parent_tag}>: dynamic SVG children are not supported in the Phase 0 subset"
             ));
@@ -7826,7 +8383,9 @@ fn jsx_svg_element_with_css(
             ));
             None
         }
-        morph_parser::JsxNode::Expression(_) => {
+        morph_parser::JsxNode::Expression(_)
+        | morph_parser::JsxNode::Children
+        | morph_parser::JsxNode::LayoutSlot => {
             diagnostics.push(format!(
                 "line {parent_line}: <{parent_tag}>: dynamic SVG children are not supported"
             ));
@@ -8017,7 +8576,10 @@ fn load_svg_image_scene(
         )
     })?;
     let text = std::fs::read_to_string(&resolved).map_err(|e| {
-        anyhow::anyhow!("svg image `{}` (referenced by `<img src=\"{src}\">`): {e}", resolved.display())
+        anyhow::anyhow!(
+            "svg image `{}` (referenced by `<img src=\"{src}\">`): {e}",
+            resolved.display()
+        )
     })?;
     let parsed = morph_svg::parse_svg_str_as_image(&text);
     if !parsed.diagnostics.is_empty() {
@@ -8032,11 +8594,7 @@ fn load_svg_image_scene(
                 }
             })
             .collect();
-        anyhow::bail!(
-            "svg {} (referenced by <img>): {}",
-            resolved.display(),
-            details.join("; ")
-        );
+        anyhow::bail!("svg {} (referenced by <img>): {}", resolved.display(), details.join("; "));
     }
     Ok((parsed.scene, resolved))
 }
@@ -11499,6 +12057,22 @@ export function Badge(props: { text: number }) {
         IRBuilder::new().build_with_graph(&graph, &[], &HashMap::new()).expect("build_with_graph")
     }
 
+    fn find_node<'a>(node: &'a IRNode, node_type: &str) -> Option<&'a IRNode> {
+        if node.node_type == node_type {
+            return Some(node);
+        }
+        let nested = node
+            .children
+            .iter()
+            .chain(node.then_nodes.iter())
+            .chain(node.else_nodes.iter())
+            .find_map(|child| find_node(child, node_type));
+        nested.or_else(|| match &node.item_template {
+            Some(template) => find_node(template, node_type),
+            None => None,
+        })
+    }
+
     #[test]
     fn cpp_import_falls_back_to_project_root() {
         // Regression for docs/dev/bugs#3: `import { f } from 'cpp/x.cpp'`
@@ -11543,6 +12117,7 @@ export function Badge(props: { text: number }) {
             modal: false,
             role: String::new(),
             has_default_export: true,
+            layouts: Vec::new(),
         }
     }
 
@@ -12513,6 +13088,426 @@ export default function App() { return (<body><Store /><Store2 /></body>) }
     }
 
     #[test]
+    fn children_slot_renders_caller_jsx_with_caller_state() {
+        let root = scratch("childslot");
+        write_file(
+            &root,
+            "Wrap.mx",
+            r#"
+export default function Wrap({ children }: { children: MorphChildren }) {
+  return (<div className="wrap">{children}</div>)
+}
+"#,
+        );
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+import { morphState } from 'morph'
+import Wrap from './Wrap.mx'
+export default function App() {
+  const [label, setLabel] = morphState("hello")
+  return (
+    <body>
+      <Wrap><button onClick={() => setLabel("bye")}>{label}</button></Wrap>
+    </body>
+  )
+}
+"#,
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let css = vec![(
+            ".wrap".to_string(),
+            morph_parser::CssRule {
+                selector: ".wrap".to_string(),
+                properties: vec![("color".to_string(), "#ff0000".to_string())],
+                media: None,
+            },
+        )];
+        let win = &IRBuilder::new().build_with_graph(&graph, &css, &HashMap::new()).unwrap()[0];
+        let wrap = find_node(&win.nodes[0], "div").expect("wrap div");
+        assert_eq!(wrap.style.color, [1.0, 0.0, 0.0, 1.0]);
+        // The slot is transparent: the caller's button is a direct
+        // child of the wrapper, built against the caller's state.
+        let button = wrap.children.iter().find(|n| n.node_type == "button").expect("button");
+        let expr = button.children.iter().find(|n| n.node_type == "__expr__").expect("label");
+        assert!(expr.reactive_text.contains("label"), "{}", expr.reactive_text);
+        assert!(!button.events.is_empty(), "caller handler stays wired");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn children_forward_through_wrapper_components() {
+        let root = scratch("childforward");
+        write_file(
+            &root,
+            "Inner.mx",
+            r"
+export default function Inner({ children }: { children: MorphChildren }) {
+  return (<section>{children}</section>)
+}
+",
+        );
+        write_file(
+            &root,
+            "Outer.mx",
+            r"
+import Inner from './Inner.mx'
+export default function Outer(props: { children: MorphChildren }) {
+  return (<div><Inner>{props.children}</Inner></div>)
+}
+",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            r"
+import Outer from './Outer.mx'
+export default function App() {
+  return (<body><Outer><text>deep</text></Outer></body>)
+}
+",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let win = &IRBuilder::new().build_with_graph(&graph, &[], &HashMap::new()).unwrap()[0];
+        let section = find_node(&win.nodes[0], "section").expect("section");
+        assert_eq!(section.children.len(), 1, "{section:?}");
+        assert_eq!(section.children[0].text_content, "deep");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn children_gating_forms_become_conditionals() {
+        let root = scratch("childgate");
+        write_file(
+            &root,
+            "Gate.mx",
+            r"
+import { morphState } from 'morph'
+export default function Gate({ children }: { children: MorphChildren }) {
+  const [signedIn, setSignedIn] = morphState(true)
+  return (
+    <div>
+      {signedIn ? children : <span>login</span>}
+      {signedIn && children}
+    </div>
+  )
+}
+",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            r"
+import Gate from './Gate.mx'
+export default function App() {
+  return (<body><Gate><text>secret</text></Gate></body>)
+}
+",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let win = &IRBuilder::new().build_with_graph(&graph, &[], &HashMap::new()).unwrap()[0];
+        let gate_div = find_node(&win.nodes[0], "div").expect("gate div");
+        let conditionals: Vec<&IRNode> =
+            gate_div.children.iter().filter(|n| n.node_type == "__conditional__").collect();
+        assert_eq!(conditionals.len(), 2, "{gate_div:?}");
+        let ternary = conditionals[0];
+        assert_eq!(ternary.then_nodes[0].node_type, "__fragment__");
+        assert_eq!(ternary.then_nodes[0].children[0].text_content, "secret");
+        assert_eq!(ternary.else_nodes[0].node_type, "span");
+        let and_form = conditionals[1];
+        assert_eq!(and_form.then_nodes[0].children[0].text_content, "secret");
+        assert!(and_form.else_nodes.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn children_rejected_without_slot_and_as_values() {
+        let root = scratch("childreject");
+        write_file(&root, "Badge.mx", BADGE);
+        write_file(
+            &root,
+            "App.mx",
+            "import { Badge } from './Badge.mx'\nexport default function App() { return (<body><Badge text={1}>hi</Badge></body>) }",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new().build_with_graph(&graph, &[], &HashMap::new()).unwrap_err();
+        assert!(err.to_string().contains("mx-component-children"), "{err}");
+        assert!(err.to_string().contains("does not accept children"), "{err}");
+
+        // Reading the slot as a runtime value is rejected wherever it
+        // would otherwise become a dangling identifier.
+        write_file(
+            &root,
+            "Wrap.mx",
+            r"
+export default function Wrap({ children }: { children: MorphChildren }) {
+  return (<div>{children.length}</div>)
+}
+",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            r"
+import Wrap from './Wrap.mx'
+export default function App() {
+  return (<body><Wrap><text>hi</text></Wrap></body>)
+}
+",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new().build_with_graph(&graph, &[], &HashMap::new()).unwrap_err();
+        assert!(err.to_string().contains("compile-time children slot"), "{err}");
+
+        // The attribute spelling is not the slot.
+        write_file(
+            &root,
+            "Wrap.mx",
+            r"
+export default function Wrap({ children }: { children: MorphChildren }) {
+  return (<div>{children}</div>)
+}
+",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+import Wrap from './Wrap.mx'
+export default function App() {
+  return (<body><Wrap children="hi"></Wrap></body>)
+}
+"#,
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new().build_with_graph(&graph, &[], &HashMap::new()).unwrap_err();
+        assert!(err.to_string().contains("children=` attribute"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn layouts_wrap_a_route_page_outer_to_inner() {
+        let root = scratch("layoutwrap");
+        write_file(
+            &root,
+            "layout.mx",
+            r#"
+export default function RootLayout({ children }: { children: MorphChildren }) {
+  return (<div className="root">{children}</div>)
+}
+"#,
+        );
+        write_file(
+            &root,
+            "(public)/layout.mx",
+            r#"
+export default function PublicLayout(props: { children: MorphChildren }) {
+  return (<main className="public">{props.children}</main>)
+}
+"#,
+        );
+        write_file(
+            &root,
+            "(public)/dashboard/route.mx",
+            r#"
+import { morphState } from 'morph'
+export default function Page(props: { userId: number }) {
+  const [tab, setTab] = morphState("general")
+  return (<div className="page">{props.userId}:{tab}</div>)
+}
+"#,
+        );
+        let base = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let mut graph =
+            morph_parser::resolve_graph(&root.join("(public)/dashboard/route.mx"), &root).unwrap();
+        graph.set_ns_base(base.clone());
+        for layout in ["layout.mx", "(public)/layout.mx"] {
+            let mut layout_graph = morph_parser::resolve_graph(&root.join(layout), &root).unwrap();
+            layout_graph.set_ns_base(base.clone());
+            graph.merge(layout_graph);
+        }
+        let layouts = vec![root.join("layout.mx"), root.join("(public)/layout.mx")];
+        let rule = |selector: &str, value: &str| {
+            (
+                selector.to_string(),
+                morph_parser::CssRule {
+                    selector: selector.to_string(),
+                    properties: vec![("color".to_string(), value.to_string())],
+                    media: None,
+                },
+            )
+        };
+        let css =
+            vec![rule(".root", "#ff0000"), rule(".public", "#00ff00"), rule(".page", "#0000ff")];
+        let win = IRBuilder::new()
+            .build_route_with_layouts(
+                &graph,
+                &route_entry("/dashboard"),
+                &layouts,
+                &css,
+                &HashMap::new(),
+            )
+            .expect("wrapped route");
+        // Route props still belong to the page alone.
+        assert_eq!(win.route_props.len(), 1);
+        assert_eq!(win.route_props[0]["name"], "userId");
+        let root_node = &win.nodes[0];
+        assert_eq!(root_node.node_type, "div");
+        assert_eq!(root_node.style.color, [1.0, 0.0, 0.0, 1.0]);
+        let main = &root_node.children[0];
+        assert_eq!(main.node_type, "main");
+        assert_eq!(main.style.color, [0.0, 1.0, 0.0, 1.0]);
+        let page = &main.children[0];
+        assert_eq!(page.node_type, "div");
+        assert_eq!(page.style.color, [0.0, 0.0, 1.0, 1.0]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn layout_segments_split_page_and_scope_css() {
+        let root = scratch("layoutsegments");
+        write_file(
+            &root,
+            "layout.mx",
+            r#"
+export default function L({ children }: { children: MorphChildren }) {
+  return (<div className="shell"><span className="page">chrome</span>{children}</div>)
+}
+"#,
+        );
+        write_file(
+            &root,
+            "route.mx",
+            r#"
+export default function Page() {
+  return (<div className="page">body</div>)
+}
+"#,
+        );
+        let base = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let mut graph = morph_parser::resolve_graph(&root.join("route.mx"), &root).unwrap();
+        graph.set_ns_base(base.clone());
+        let mut layout_graph = morph_parser::resolve_graph(&root.join("layout.mx"), &root).unwrap();
+        layout_graph.set_ns_base(base.clone());
+        graph.merge(layout_graph);
+        let rule = |selector: &str, value: &str| {
+            (
+                selector.to_string(),
+                morph_parser::CssRule {
+                    selector: selector.to_string(),
+                    properties: vec![("color".to_string(), value.to_string())],
+                    media: None,
+                },
+            )
+        };
+        let layers = vec![vec![rule(".page", "#00ff00")], vec![rule(".page", "#0000ff")]];
+        let built = IRBuilder::new()
+            .build_route_with_layout_segments(
+                &graph,
+                &route_entry("/"),
+                &[root.join("layout.mx")],
+                &layers,
+                &HashMap::new(),
+            )
+            .expect("segments");
+        assert_eq!(built.layouts.len(), 1);
+        assert_eq!(built.layouts[0].id, "layout");
+        let layout_root = &built.layouts[0].window.nodes[0];
+        assert_eq!(layout_root.node_type, "div");
+        let chrome = &layout_root.children[0];
+        assert_eq!(chrome.node_type, "span");
+        // Page-layer blue must not reach into the layout segment.
+        assert_eq!(chrome.style.color, [0.0, 1.0, 0.0, 1.0]);
+        let slot = &layout_root.children[1];
+        assert_eq!(slot.node_type, "__layout_slot__");
+        // The page segment sees every layer; its own layer wins the tie.
+        let page = &built.page.nodes[0];
+        assert_eq!(page.node_type, "div");
+        assert_eq!(page.style.color, [0.0, 0.0, 1.0, 1.0]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn layout_contract_is_validated() {
+        let root = scratch("layoutcontract");
+        write_file(
+            &root,
+            "route.mx",
+            "export default function Page() { return (<div>page</div>) }",
+        );
+        let cases: [(&str, &str, &str); 4] = [
+            (
+                "windowconfig",
+                "export const windowConfig = { title: \"x\" }\nexport default function L({ children }: { children: MorphChildren }) { return (<div>{children}</div>) }",
+                "must not export `windowConfig`",
+            ),
+            (
+                "extraprop",
+                "export default function L(props: { children: MorphChildren, title: string }) { return (<div>{props.children}</div>) }",
+                "declares prop `title`",
+            ),
+            (
+                "noslot",
+                "export default function L() { return (<div>chrome</div>) }",
+                "never renders its `children` slot",
+            ),
+            (
+                "nodefault",
+                "export function L({ children }: { children: MorphChildren }) { return (<div>{children}</div>) }",
+                "no default-export component",
+            ),
+        ];
+        for (name, layout_src, expect) in cases {
+            let dir = root.join(name);
+            write_file(&dir, "layout.mx", layout_src);
+            write_file(
+                &dir,
+                "route.mx",
+                "export default function Page() { return (<div>page</div>) }",
+            );
+            let mut graph = morph_parser::resolve_graph(&dir.join("route.mx"), &dir).unwrap();
+            let base = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            graph.set_ns_base(base.clone());
+            let mut layout_graph =
+                morph_parser::resolve_graph(&dir.join("layout.mx"), &dir).unwrap();
+            layout_graph.set_ns_base(base);
+            graph.merge(layout_graph);
+            let err = IRBuilder::new()
+                .build_route_with_layouts(
+                    &graph,
+                    &route_entry("/x"),
+                    &[dir.join("layout.mx")],
+                    &[],
+                    &HashMap::new(),
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains(expect), "{name}: {err}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_page_must_not_declare_children() {
+        let root = scratch("pagechildren");
+        write_file(
+            &root,
+            "route.mx",
+            r"
+export default function Page(props: { children: MorphChildren }) {
+  return (<div>{props.children}</div>)
+}
+",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("route.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_route(&graph, &route_entry("/"), &[], &HashMap::new())
+            .unwrap_err();
+        assert!(err.to_string().contains("must not declare a `children` prop"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn inline_arrow_props_become_typed_adapters() {
         let root = scratch("adapter");
         write_file(
@@ -12878,6 +13873,8 @@ export default function App() {
             renames,
             prop_binds: HashMap::new(),
             namespace_aliases: HashMap::new(),
+            children_payload: None,
+            children_accessors: Vec::new(),
         };
         let out = capture_raw(r#"item.count + count + "count" + f(count)"#, &frame);
         assert_eq!(out, r#"item.count + inst0_count + "count" + f(inst0_count)"#);
@@ -12893,6 +13890,8 @@ export default function App() {
             renames: HashMap::new(),
             prop_binds: HashMap::new(),
             namespace_aliases: HashMap::new(),
+            children_payload: None,
+            children_accessors: Vec::new(),
         };
         assert_eq!(subst_props_refs("props.title + y.props.z", &frame2), "title + y.props.z");
     }
@@ -13415,7 +14414,12 @@ export default function App() {
         let win = &build_root(&root)[0];
         let imgs: Vec<&IRNode> =
             win.nodes[0].children.iter().filter(|n| n.node_type == "svg").collect();
-        assert_eq!(imgs.len(), 3, "all three static .svg sources bake: {:?}", win.nodes[0].children.iter().map(|n| n.node_type.as_str()).collect::<Vec<_>>());
+        assert_eq!(
+            imgs.len(),
+            3,
+            "all three static .svg sources bake: {:?}",
+            win.nodes[0].children.iter().map(|n| n.node_type.as_str()).collect::<Vec<_>>()
+        );
         let scene = imgs[0].svg_scene.as_ref().expect("baked scene");
         assert!(scene.image_context);
         assert_eq!(scene.width, Some(24.0));
@@ -13439,7 +14443,11 @@ export default function App() {
     #[test]
     fn svg_file_img_dynamic_src_stays_raster() {
         let root = scratch("svg_file_img_dynamic");
-        write_file(&root, "icon.svg", "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0 L24 24\" /></svg>\n");
+        write_file(
+            &root,
+            "icon.svg",
+            "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0 L24 24\" /></svg>\n",
+        );
         write_file(
             &root,
             "App.mx",

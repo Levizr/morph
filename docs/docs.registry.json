@@ -1938,13 +1938,13 @@
         "changefreq": "monthly"
       },
       {
-        "title": "mx-component-children — Component Children Not Supported",
+        "title": "mx-component-children — Invalid Component Children",
         "sidebarTitle": "mx-component-children",
         "slug": "errors/mx-component-children",
         "file": "errors/mx-component-children",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-component-children: Morph components have no implicit children slot in v1; pass content through typed props instead.",
+        "description": "Fix mx-component-children: declare a compile-time children slot (children: MorphChildren, rendered as {children}) to nest content in a component; the slot is never a runtime value.",
         "keywords": [
           "mx-component-children",
           "morph component children",
@@ -2525,11 +2525,13 @@
         "file": "errors/mx-naming",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-naming: lowercase namespace gates and normalized collisions in Morph module paths.",
+        "description": "Fix mx-naming: lowercase namespace gates, route-group folder names, and normalized collisions in Morph module paths.",
         "keywords": [
           "mx-naming",
           "morph module naming",
-          "morph namespace collision"
+          "morph namespace collision",
+          "morph route group naming",
+          "morph layout folder naming"
         ],
         "lastUpdated": "2026-09-29",
         "publishedAt": "2026-09-21",

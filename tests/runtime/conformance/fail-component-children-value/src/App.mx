@@ -1,0 +1,15 @@
+function Wrap({ children }: { children: MorphChildren }) {
+  return (
+    <div>
+      {children.length > 0 ? children : <text>empty</text>}
+    </div>
+  )
+}
+
+export default function App() {
+  return (
+    <body>
+      <Wrap><text>nested</text></Wrap>
+    </body>
+  )
+}

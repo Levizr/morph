@@ -78,6 +78,8 @@ The register records every public name that mirrors an external API, plus the Mo
 | `localStorage` | Web | `morphStorage` | different | Method-only, per-app file, no `storage` event, no origin scope (Shipped) |
 | `useState` | React | `morphState` | different | Native signals, no VDOM; setter and render behavior differ |
 | `useEffect` | React | `morphEffect` | different | Signal-tracked dependencies; no stale-closure model |
+| `ReactNode` / `children` | React | `MorphChildren` | different | Compile-time slot substituted at build time, not a runtime node value; member access, truthiness tests, and `children=` attributes are rejected (Shipped) |
+| `layout` file convention | Next.js | `layout.mx`, route groups `(name)` | native | Morph layouts wrap pages with no `<html>`/`<body>` ownership (native windows have neither); parenthesized groups are omitted from route ids (Shipped) |
 | `navigator.clipboard` | Web | `morphClipboard` | different | Synchronous OS text and HTML access, no permissions or Promises, no `ClipboardItem` MIME types (Shipped) |
 | `alert` / `confirm` / `prompt` | Web | `morphDialog` | different | Native OS dialogs with separate title/message options, synchronous blocking, and empty-string cancellation; not page-owned browser modals (Shipped) |
 | — | Morph-native | `morphShared`, `morphEvent`, `useWindow`, `Window`, `windowConfig` | native | No external counterpart; names are chosen freely |

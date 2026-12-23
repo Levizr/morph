@@ -27,7 +27,11 @@ fn emit_project(name: &str) -> String {
     let route_win = morph_ir::IRBuilder::new()
         .build_route(&graph, route, &css_rules, &css_keyframes)
         .expect("build root route IR");
-    let routes_ir = vec![(route.clone(), route_win)];
+    let routes_ir = vec![morph_codegen::cpp::RouteMountIR {
+        route: route.clone(),
+        page: route_win,
+        layouts: Vec::new(),
+    }];
 
     let out = std::env::temp_dir().join(format!("morph_entry_root_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);

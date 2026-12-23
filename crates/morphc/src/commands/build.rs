@@ -92,9 +92,15 @@ pub(crate) fn run(
     let source = std::fs::read_to_string(&entry_path)?;
     let _parsed = morph_parser::parse_mx_str(&source, &entry)?;
     // Transitive .mx component graph: missing imports are hard errors.
-    let graph = morph_parser::resolve_graph(&entry_path, &cwd).inspect_err(|_e| {
+    // Namespaces anchor at the project source root (`src/`), so an
+    // entry inside a route group keeps its group-inclusive namespace
+    // and can import shared siblings outside the group folder.
+    let src_root = morph_parser::routes::resolve_src_root(&cwd, &entry_path);
+    let canonical_src_root = src_root.canonicalize().unwrap_or_else(|_| src_root.clone());
+    let mut graph = morph_parser::resolve_graph(&entry_path, &cwd).inspect_err(|_e| {
         pb.finish_and_clear();
     })?;
+    graph.set_ns_base(canonical_src_root.clone());
     let entry_mod = graph.entry_module().ok_or_else(|| {
         pb.finish_and_clear();
         anyhow::anyhow!("component graph has no entry module")
@@ -119,6 +125,24 @@ pub(crate) fn run(
         }
     }
 
+    // Route manifest: index every route.mx under the source root
+    // (folder path → RID). Independent of the import graph — routes are
+    // resolved by id, never imported. The config entry is always the
+    // canonical `/` route so `navigate("/")` resolves regardless of the
+    // entry filename. Scanned before IR so entry/route builds share
+    // the layout chains and scoped-CSS layering below.
+    let mut routes = morph_parser::routes::scan_routes(&src_root);
+    let entry_root_route =
+        morph_parser::routes::ensure_entry_root_with_src(&mut routes, &entry_path, &src_root);
+    if entry_root_route {
+        crate::logger::log_dim("  Registered config entry as route /");
+    }
+    morph_parser::routes::validate_routes(&routes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if !routes.is_empty() {
+        crate::logger::log_key("Routes", &routes.len().to_string());
+    }
+    let entry_layouts = morph_parser::routes::layout_chain(&src_root, &entry_path);
+
     // Report what we found
     if let Some(ref wc) = parsed.window_config {
         crate::logger::log_key("Window", &format!("\"{}\" {}x{}", wc.title, wc.width, wc.height));
@@ -130,54 +154,6 @@ pub(crate) fn run(
 
     // ── Build IR (Phase 3: morph-ir builder) ──
     let pb = crate::logger::spinner("Building IR...");
-    // Collect CSS rules from every module in the component graph.
-    let mut css_rules: Vec<(String, morph_parser::CssRule)> = Vec::new();
-    let mut css_keyframes: std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>> =
-        std::collections::HashMap::new();
-    let mut remote_css: Vec<(String, String)> = Vec::new();
-    let css_fetcher = morph_build::css_fetch::CssFetcher::new(layout.css_cache_dir()).silent();
-    for mod_path in graph.all_paths() {
-        let Some(resolved) = graph.get(mod_path) else {
-            continue;
-        };
-        for imp in &resolved.source.imports {
-            if let morph_parser::MxImportKind::CssUrl { url } = &imp.kind {
-                // Remote stylesheets are fetched once into .morph/cache/css
-                // (fonts alongside them, URLs rewritten local); a failed fetch
-                // warns and continues without it, like a browser offline.
-                match css_fetcher.fetch_with_fonts(url) {
-                    Some(text) if !text.is_empty() => {
-                        if let Ok(data) = morph_parser::parse_css(&text) {
-                            css_rules.extend(data.rules);
-                            for (k, v) in data.keyframes {
-                                css_keyframes.entry(k).or_default().extend(v);
-                            }
-                            remote_css.push((url.clone(), text));
-                        }
-                    }
-                    _ => {
-                        crate::logger::log_dim(&format!("Remote CSS unavailable, skipping: {url}"))
-                    }
-                }
-            }
-            if let morph_parser::MxImportKind::CssLocal { path } = &imp.kind {
-                let candidates = [resolved.dir.join(path), cwd.join(path)];
-                for cand in &candidates {
-                    if cand.exists() {
-                        if let Ok(text) = std::fs::read_to_string(cand) {
-                            if let Ok(data) = morph_parser::parse_css(&text) {
-                                css_rules.extend(data.rules);
-                                for (k, v) in data.keyframes {
-                                    css_keyframes.entry(k).or_default().extend(v);
-                                }
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
     let builder = morph_ir::IRBuilder::new()
         .with_type_mode(type_mode)
         .with_project_root(cwd.clone())
@@ -191,10 +167,41 @@ pub(crate) fn run(
             config.renderer
         ));
     }
-    let windows =
-        builder.build_with_graph(&graph, &css_rules, &css_keyframes).inspect_err(|_e| {
+    // Entry window: the entry component wrapped in its layout chain,
+    // with CSS layered outermost layout → … → entry subtree. Layout
+    // graphs resolve from their own files, then merge into the entry
+    // graph so the builder sees one module world per window.
+    let css_cache_dir = layout.css_cache_dir();
+    let mut entry_layout_graphs = Vec::new();
+    for layout_file in &entry_layouts {
+        let mut layout_graph =
+            morph_parser::resolve_graph(layout_file, &cwd).inspect_err(|_e| {
+                pb.finish_and_clear();
+            })?;
+        layout_graph.set_ns_base(canonical_src_root.clone());
+        entry_layout_graphs.push(layout_graph);
+    }
+    let mut css_layers: Vec<CollectedCss> =
+        entry_layout_graphs.iter().map(|g| collect_graph_css(g, &cwd, &css_cache_dir)).collect();
+    css_layers.push(collect_graph_css(&graph, &cwd, &css_cache_dir));
+    let (css_rules, css_keyframes, mut remote_css) = merge_css_layers(css_layers);
+    let mut merged_entry_graph = graph;
+    for layout_graph in entry_layout_graphs {
+        merged_entry_graph.merge(layout_graph);
+    }
+    let windows = builder
+        .build_with_graph_and_layouts(
+            &merged_entry_graph,
+            &entry_layouts,
+            &css_rules,
+            &css_keyframes,
+        )
+        .inspect_err(|_e| {
             pb.finish_and_clear();
         })?;
+    // Feature defines scan every stylesheet that reaches any mount;
+    // route layers accumulate into this alongside the entry rules.
+    let mut feature_css_rules = css_rules.clone();
     pb.finish_and_clear();
     crate::logger::log_success(&format!("IR built — {} window(s)", windows.len()));
 
@@ -202,36 +209,37 @@ pub(crate) fn run(
     let gen_dir = layout.gen_dir();
     let gen_src_dir = layout.gen_src_dir();
     let pb = crate::logger::spinner("Generating C++...");
-    // Route manifest: index every route.mx under the entry's source root
-    // (folder path → RID). Independent of the import graph — routes are
-    // resolved by id, never imported. The config entry is always the
-    // canonical `/` route so `navigate("/")` resolves regardless of the
-    // entry filename.
-    let src_root = entry_path.parent().map(Path::to_path_buf).unwrap_or_else(|| cwd.clone());
-    let mut routes = morph_parser::routes::scan_routes(&src_root);
-    let entry_root_route = morph_parser::routes::ensure_entry_root(&mut routes, &entry_path);
-    if entry_root_route {
-        crate::logger::log_dim("  Registered config entry as route /");
-    }
-    if !routes.is_empty() {
-        crate::logger::log_key("Routes", &routes.len().to_string());
-    }
-    // Route files aren't in the import graph — lint them explicitly.
+    // Route and layout files aren't in the entry import graph — lint
+    // them explicitly below.
     {
         let mut lint_errors = 0;
+        // The synthesized `/` route is the config entry, already linted
+        // graph-aware above; a bare per-file pass here would lose imported
+        // class/namespace context and report false positives. Layouts
+        // join the same pass (entry layouts were linted with the entry
+        // graph when the entry file itself is inside their subtree —
+        // linting a layout file per-file is always safe, it has no
+        // route props context to lose).
+        let mut lint_targets: Vec<PathBuf> = Vec::new();
         for route in &routes {
-            // The synthesized `/` route is the config entry, already linted
-            // graph-aware above; a bare per-file pass here would lose imported
-            // class/namespace context and report false positives.
             if entry_root_route && route.id == "/" {
                 continue;
             }
-            let content = match std::fs::read_to_string(&route.file) {
+            lint_targets.push(route.file.clone());
+        }
+        let mut seen_layouts: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for layout_file in entry_layouts.iter().chain(routes.iter().flat_map(|r| r.layouts.iter()))
+        {
+            if seen_layouts.insert(layout_file.clone()) {
+                lint_targets.push(layout_file.clone());
+            }
+        }
+        for file in &lint_targets {
+            let content = match std::fs::read_to_string(file) {
                 Ok(content) => content,
-                Err(e) => anyhow::bail!("reading {}: {e}", route.file.display()),
+                Err(e) => anyhow::bail!("reading {}: {e}", file.display()),
             };
-            let mut errors =
-                morph_parser::linter::check(&content, &route.file.display().to_string());
+            let mut errors = morph_parser::linter::check(&content, &file.display().to_string());
             crate::lint_config::apply(&mut errors, &config.lint);
             for err in errors {
                 if err.severity == "error" {
@@ -240,7 +248,7 @@ pub(crate) fn run(
                         "{}: {}: {} ({}:{})",
                         err.code,
                         err.message,
-                        route.file.display(),
+                        file.display(),
                         err.line,
                         err.col
                     ));
@@ -265,18 +273,88 @@ pub(crate) fn run(
     }
     // Per-route IR for mount emission: one module graph rooted at each
     // route.mx (shared components compile into every mount that uses
-    // them — same rule as the entry build, no cross-route sharing).
+    // them — same rule as the entry build, no cross-route sharing),
+    // with the route's layout chain merged in and CSS scoped to the
+    // subtree: outermost layout → innermost layout → page/components.
+    // A page stylesheet therefore never reaches sibling routes.
     // Namespaces rebase to the source root so `src/add/route.mx` can
     // import shared `src/components/…` via `../components/…`.
-    let canonical_src_root = src_root.canonicalize().unwrap_or_else(|_| src_root.clone());
-    let mut routes_ir: Vec<(morph_parser::routes::RouteEntry, morph_ir::IRWindow)> = Vec::new();
+    let mut routes_ir: Vec<morph_codegen::cpp::RouteMountIR> = Vec::new();
+    let mut fingerprint_graphs: Vec<morph_parser::ModuleGraph> = Vec::new();
     for route in &routes {
         let mut route_graph = morph_parser::resolve_graph(&route.file, &cwd).inspect_err(|_e| {
             pb.finish_and_clear();
         })?;
         route_graph.set_ns_base(canonical_src_root.clone());
-        let route_win = match builder.build_route(&route_graph, route, &css_rules, &css_keyframes) {
-            Ok(win) => win,
+        let mut layout_graphs = Vec::new();
+        for layout_file in &route.layouts {
+            let mut layout_graph =
+                morph_parser::resolve_graph(layout_file, &cwd).inspect_err(|_e| {
+                    pb.finish_and_clear();
+                })?;
+            layout_graph.set_ns_base(canonical_src_root.clone());
+            layout_graphs.push(layout_graph);
+        }
+        let mut route_css_layers: Vec<CollectedCss> =
+            layout_graphs.iter().map(|g| collect_graph_css(g, &cwd, &css_cache_dir)).collect();
+        route_css_layers.push(collect_graph_css(&route_graph, &cwd, &css_cache_dir));
+        // Per-layer rules for the segmented build (each layout segment
+        // sees only the prefix up to its own layer); the merged lists
+        // feed feature scanning and the legacy layout-free build.
+        let layer_rules = layered_css_rules(&route_css_layers);
+        let (route_css_rules, route_css_keyframes, route_remote) =
+            merge_css_layers(route_css_layers);
+        feature_css_rules.extend(route_css_rules.iter().cloned());
+        for remote in route_remote {
+            if !remote_css.iter().any(|(url, _)| url == &remote.0) {
+                remote_css.push(remote);
+            }
+        }
+        let mut merged_route_graph = route_graph;
+        for layout_graph in layout_graphs {
+            merged_route_graph.merge(layout_graph);
+        }
+        // Routes with layouts build as persistent segments (shared
+        // layout instances survive navigation); layout-free routes keep
+        // the legacy single-mount build.
+        let built_mount = if route.layouts.is_empty() {
+            builder
+                .build_route_with_layouts(
+                    &merged_route_graph,
+                    route,
+                    &route.layouts,
+                    &route_css_rules,
+                    &route_css_keyframes,
+                )
+                .map(|page| morph_codegen::cpp::RouteMountIR {
+                    route: route.clone(),
+                    page,
+                    layouts: Vec::new(),
+                })
+        } else {
+            builder
+                .build_route_with_layout_segments(
+                    &merged_route_graph,
+                    route,
+                    &route.layouts,
+                    &layer_rules,
+                    &route_css_keyframes,
+                )
+                .map(|built| morph_codegen::cpp::RouteMountIR {
+                    route: route.clone(),
+                    layouts: built
+                        .layouts
+                        .into_iter()
+                        .map(|seg| morph_codegen::cpp::SegmentMountIR {
+                            id: seg.id,
+                            window: seg.window,
+                        })
+                        .collect(),
+                    page: built.page,
+                })
+        };
+        let route_mount = match built_mount {
+            Ok(mount) => mount,
             Err(e) => {
                 pb.finish_and_clear();
                 // Pinpoint which route failed; the message itself names the
@@ -299,11 +377,12 @@ pub(crate) fn run(
                 return Err(e);
             }
         };
-        routes_ir.push((route.clone(), route_win));
+        routes_ir.push(route_mount);
+        fingerprint_graphs.push(merged_route_graph);
     }
     // Companion TypeScript sources (raw contents feed the codegen
     // fingerprint below; translation + writing happens after emit).
-    let fragment_inputs = collect_typescript_sources(&cwd, &graph)?;
+    let fragment_inputs = collect_typescript_sources(&cwd, &merged_entry_graph)?;
     // `.svg` files baked into `<img>` scenes shape generated C++ just
     // like sources do, so their contents feed the fingerprint too.
     let svg_inputs = collect_svg_image_inputs(&windows, &routes_ir);
@@ -317,7 +396,8 @@ pub(crate) fn run(
         &runtime_dir,
         &config_path,
         &source,
-        &graph,
+        &merged_entry_graph,
+        &fingerprint_graphs,
         &routes,
         &remote_css,
         &fragment_inputs,
@@ -473,14 +553,15 @@ pub(crate) fn run(
     // Route trees enable features the entry never touches (input,
     // scroll, ownership, …) — defines must match the headers emit()
     // computes, so routes scan here too.
-    fs.scan(routes_ir.iter().map(|(_, w)| w));
+    fs.scan(routes_ir.iter().flat_map(|r| r.all_windows()));
     // Stylesheet declarations enable features even when their classes apply
     // dynamically at runtime (docs/dev/bugs#2): the IR static style never
     // sees a runtime class swap, so the rules are scanned directly.
-    for (_, rule) in &css_rules {
+    for (_, rule) in &feature_css_rules {
         fs.scan_css_pairs(&rule.properties);
     }
-    for (route, _) in &routes_ir {
+    for mount in &routes_ir {
+        let route = &mount.route;
         fs.note_route_ownership(&route.parent, route.modal, &route.role);
     }
     fs.note_app_ownership(
@@ -563,12 +644,144 @@ pub(crate) fn run(
     Ok(binary_path)
 }
 
+/// Stylesheets collected from one module graph, in graph order.
+pub(crate) struct CollectedCss {
+    pub rules: Vec<(String, morph_parser::CssRule)>,
+    pub keyframes: std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    pub remote: Vec<(String, String)>,
+}
+
+/// Collect local + remote CSS imported by every module in `graph`
+/// (mirrors the entry build: remote sheets fetch once into the cache,
+/// a failed fetch warns and continues like a browser offline).
+pub(crate) fn collect_graph_css(
+    graph: &morph_parser::ModuleGraph,
+    cwd: &Path,
+    css_cache_dir: &Path,
+) -> CollectedCss {
+    let mut rules = Vec::new();
+    let mut keyframes: std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>> =
+        std::collections::HashMap::new();
+    let mut remote = Vec::new();
+    let css_fetcher = morph_build::css_fetch::CssFetcher::new(css_cache_dir.to_path_buf()).silent();
+    for mod_path in graph.all_paths() {
+        let Some(resolved) = graph.get(mod_path) else { continue };
+        for imp in &resolved.source.imports {
+            if let morph_parser::MxImportKind::CssUrl { url } = &imp.kind {
+                match css_fetcher.fetch_with_fonts(url) {
+                    Some(text) if !text.is_empty() => {
+                        if let Ok(data) = morph_parser::parse_css(&text) {
+                            rules.extend(data.rules);
+                            for (k, v) in data.keyframes {
+                                keyframes.entry(k).or_default().extend(v);
+                            }
+                            remote.push((url.clone(), text));
+                        }
+                    }
+                    _ => {
+                        crate::logger::log_dim(&format!("Remote CSS unavailable, skipping: {url}"))
+                    }
+                }
+            }
+            if let morph_parser::MxImportKind::CssLocal { path } = &imp.kind {
+                let candidates = [resolved.dir.join(path), cwd.join(path)];
+                for cand in &candidates {
+                    if cand.exists() {
+                        if let Ok(text) = std::fs::read_to_string(cand) {
+                            if let Ok(data) = morph_parser::parse_css(&text) {
+                                rules.extend(data.rules);
+                                for (k, v) in data.keyframes {
+                                    keyframes.entry(k).or_default().extend(v);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    CollectedCss { rules, keyframes, remote }
+}
+
+fn css_rule_key(selector: &str, rule: &morph_parser::CssRule) -> String {
+    let decls =
+        rule.properties.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";");
+    format!("{selector}\n{decls}\n{:?}", rule.media)
+}
+
+/// Per-layer rules for the segmented build: layer *i* holds the rules
+/// unique to that layer (cumulative dedup against outer layers), so
+/// concatenating layers `..=i` yields exactly the ordered, deduped
+/// prefix a segment at depth *i* should see — the same list
+/// [`merge_css_layers`] would produce for those layers alone.
+pub(crate) fn layered_css_rules(
+    layers: &[CollectedCss],
+) -> Vec<Vec<(String, morph_parser::CssRule)>> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    layers
+        .iter()
+        .map(|layer| {
+            layer
+                .rules
+                .iter()
+                .filter(|(selector, rule)| seen.insert(css_rule_key(selector, rule)))
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
+/// Merge CSS layers outermost-first into one ordered rule list.
+///
+/// Order is the cascade's tie-breaker: normal specificity still wins
+/// first, then the later layer (inner layout over outer, page over
+/// layout, components over the page). Exact duplicates (a shared
+/// component stylesheet collected by two layers) keep their first
+/// position — identical declarations cannot change the winner.
+pub(crate) fn merge_css_layers(
+    layers: Vec<CollectedCss>,
+) -> (
+    Vec<(String, morph_parser::CssRule)>,
+    std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>>,
+    Vec<(String, String)>,
+) {
+    let mut rules: Vec<(String, morph_parser::CssRule)> = Vec::new();
+    let mut seen_rules: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut keyframes: std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>> =
+        std::collections::HashMap::new();
+    let mut remote: Vec<(String, String)> = Vec::new();
+    for layer in layers {
+        for (selector, rule) in layer.rules {
+            if seen_rules.insert(css_rule_key(&selector, &rule)) {
+                rules.push((selector, rule));
+            }
+        }
+        for (name, kfs) in layer.keyframes {
+            let entry = keyframes.entry(name).or_default();
+            for kf in kfs {
+                let duplicate =
+                    entry.iter().any(|e| e.offset == kf.offset && e.properties == kf.properties);
+                if !duplicate {
+                    entry.push(kf);
+                }
+            }
+        }
+        for item in layer.remote {
+            if !remote.iter().any(|(url, _)| url == &item.0) {
+                remote.push(item);
+            }
+        }
+    }
+    (rules, keyframes, remote)
+}
+
 /// Contents of every `.svg` file baked into an `<img>` scene, keyed by
 /// the resolved path the IR builder recorded (`__svg_src`). Editing one
 /// must regenerate C++ even though no Morph source changed.
 fn collect_svg_image_inputs(
     windows: &[morph_ir::IRWindow],
-    routes_ir: &[(morph_parser::routes::RouteEntry, morph_ir::IRWindow)],
+    routes_ir: &[morph_codegen::cpp::RouteMountIR],
 ) -> Vec<(String, String)> {
     fn walk(
         node: &morph_ir::IRNode,
@@ -583,11 +796,8 @@ fn collect_svg_image_inputs(
                 }
             }
         }
-        for child in node
-            .children
-            .iter()
-            .chain(node.then_nodes.iter())
-            .chain(node.else_nodes.iter())
+        for child in
+            node.children.iter().chain(node.then_nodes.iter()).chain(node.else_nodes.iter())
         {
             walk(child, acc, seen);
         }
@@ -597,7 +807,7 @@ fn collect_svg_image_inputs(
     }
     let mut acc = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for window in windows.iter().map(|w| w).chain(routes_ir.iter().map(|(_, w)| w)) {
+    for window in windows.iter().map(|w| w).chain(routes_ir.iter().flat_map(|r| r.all_windows())) {
         for node in &window.nodes {
             walk(node, &mut acc, &mut seen);
         }
@@ -618,6 +828,7 @@ fn codegen_fingerprint(
     config_path: &Path,
     entry_source: &str,
     graph: &morph_parser::ModuleGraph,
+    extra_graphs: &[morph_parser::ModuleGraph],
     routes: &[morph_parser::routes::RouteEntry],
     remote_css: &[(String, String)],
     fragment_inputs: &[(PathBuf, String)],
@@ -638,24 +849,42 @@ fn codegen_fingerprint(
         // Bumped when the generated source layout changes so stale
         // `.morph/cache/codegen.fingerprint` files cannot keep an old
         // entry-only tree alive after the compiler updates.
-        ("generated_layout".to_string(), "src/app.cpp-v2".to_string()),
+        ("generated_layout".to_string(), "src/app.cpp-v4".to_string()),
     ];
-    // All transitive modules in the component graph.
-    for module_path in graph.all_paths() {
+    // All transitive modules in the entry graph plus every route graph
+    // (layouts and page-only imports ride along in the latter).
+    let mut seen_modules: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for module_path in graph.all_paths().chain(extra_graphs.iter().flat_map(|g| g.all_paths())) {
+        if !seen_modules.insert(module_path.clone()) {
+            continue;
+        }
         let text = std::fs::read_to_string(module_path).unwrap_or_default();
         owned.push((module_path.display().to_string(), text));
     }
-    // Route files aren't in the import graph but shape generated mounts.
+    // Route files aren't in the import graph but shape generated mounts,
+    // and adding/removing a layout changes the wrap without touching
+    // any single file's text — fingerprint the chain itself too.
     for route in routes {
         let text = std::fs::read_to_string(&route.file).unwrap_or_default();
         owned.push((format!("route:{}", route.file.display()), text));
+        let chain =
+            route.layouts.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("|");
+        owned.push((format!("layouts:{}", route.id), chain));
     }
     // Local CSS / C++ imports referenced from any graph module (a style
     // change must regenerate just like a code change).
-    for mod_path in graph.all_paths() {
-        let Some(resolved) = graph.get(mod_path) else {
-            continue;
-        };
+    let mut css_modules: Vec<&morph_parser::ResolvedModule> = Vec::new();
+    let mut seen_css_modules: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+    for g in std::iter::once(graph).chain(extra_graphs.iter()) {
+        for mod_path in g.all_paths() {
+            if seen_css_modules.insert(mod_path.as_path()) {
+                if let Some(resolved) = g.get(mod_path) {
+                    css_modules.push(resolved);
+                }
+            }
+        }
+    }
+    for resolved in css_modules {
         for imp in &resolved.source.imports {
             // Module sources are already fingerprinted above; skip to avoid dupes.
             if imp.kind.is_module_source() {
