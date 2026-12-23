@@ -50,6 +50,7 @@ The missing italic, monospace, underline, strikethrough, and baseline effects de
 | `<textarea>` | Multi-line text field with soft wrapping, caret/selection/undo/clipboard, wheel and scrollbar scrolling, and `morphRef()` scroll metrics. |
 | `<select>` | Dropdown list. Add `<option>` children; the selection opens a native popup with keyboard navigation. |
 | `<img>` | Image display (PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC, and `.svg` files — see [Images](#images)). |
+| `<svg>` | Inline SVG shapes, gradients, clips, masks, patterns, and text (see [SVG](svg.md)). |
 
 ### `<input>` Attributes
 
@@ -192,14 +193,16 @@ Because the scene is baked, `reloadKey` does not apply to `.svg` sources
 (edit the file and rebuild; `morph dev` watches `.svg` files). A
 state-bound source (`src={url}`) stays a raster image: if the state
 resolves to an `.svg` path at runtime it will not decode, so keep `.svg`
-sources static.
+sources static. See [SVG](svg.md) for the full picture — inline `<svg>`
+elements, `currentColor` theming, CSS animation, and how the engine works.
 
 ## Implementation Notes
 
 - All elements are implemented as C++ classes in `runtime/cpp/ui/` and `runtime/cpp/widgets/`
 - `<button>` → `ButtonNode`, `<input>`/`<textarea>` → `InputNode`, `<select>` → `SelectNode`,
   `<label>` → `LabelNode`, `<li>` → `ListItemNode`, `<br>` → `LineBreakNode`,
-  `<img>` → `ImageNode`, `<div>`/`<span>`/`<body>` → `RectNode` + `TextNode`
+  `<img>` → `ImageNode` (`.svg` sources → `SvgNode`, sealed image context),
+  `<svg>` → `SvgNode`, `<div>`/`<span>`/`<body>` → `RectNode` + `TextNode`
 - Unsupported tags are caught by the linter (`mx-tag` error) with suggestions via string similarity
 - Scroll handles are lazy: `MORPH_FEATURE_REF` and the textarea/select/list/label/line-break flags
   are only linked when the app uses them

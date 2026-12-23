@@ -446,6 +446,31 @@
         "publishedAt": "2026-09-15",
         "priority": 0.8,
         "changefreq": "weekly"
+      },
+      {
+        "title": "How SVG Works in Morph",
+        "sidebarTitle": "SVG",
+        "slug": "elements/svg",
+        "file": "elements/svg",
+        "status": "production",
+        "author": "PIYUSH",
+        "description": "How SVG works in Morph: inline <svg> elements (shapes, gradients, clips, masks, patterns, text, currentColor theming, and CSS animation of paint attributes) and .svg files in <img> (static sources baked at build time into sealed image-context scenes), plus how the shared morph-svg engine lowers both frontends to one canonical scene that codegen emits and the runtime rasterizes per size.",
+        "keywords": [
+          "morph svg",
+          "morph inline svg element",
+          "morph svg img src",
+          "morph svg file import",
+          "morph svg currentColor",
+          "morph svg viewBox",
+          "morph svg animation",
+          "morph svg gradient clip mask pattern",
+          "morph svg-as-image",
+          "svg icons morph"
+        ],
+        "lastUpdated": "2026-12-23",
+        "publishedAt": "2026-12-23",
+        "priority": 0.8,
+        "changefreq": "weekly"
       }
     ]
   },
