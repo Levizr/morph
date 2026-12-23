@@ -304,6 +304,9 @@ pub(crate) fn run(
     // Companion TypeScript sources (raw contents feed the codegen
     // fingerprint below; translation + writing happens after emit).
     let fragment_inputs = collect_typescript_sources(&cwd, &graph)?;
+    // `.svg` files baked into `<img>` scenes shape generated C++ just
+    // like sources do, so their contents feed the fingerprint too.
+    let svg_inputs = collect_svg_image_inputs(&windows, &routes_ir);
     // ── Regenerate C++ only when inputs changed ──
     // Hand-edited files under the generated dir (entry.cpp, src/app.cpp, headers, *.ts.cpp)
     // survive rebuilds while every Morph source is unchanged; the compile
@@ -318,6 +321,7 @@ pub(crate) fn run(
         &routes,
         &remote_css,
         &fragment_inputs,
+        &svg_inputs,
         static_,
         &type_mode,
         self_test,
@@ -559,6 +563,48 @@ pub(crate) fn run(
     Ok(binary_path)
 }
 
+/// Contents of every `.svg` file baked into an `<img>` scene, keyed by
+/// the resolved path the IR builder recorded (`__svg_src`). Editing one
+/// must regenerate C++ even though no Morph source changed.
+fn collect_svg_image_inputs(
+    windows: &[morph_ir::IRWindow],
+    routes_ir: &[(morph_parser::routes::RouteEntry, morph_ir::IRWindow)],
+) -> Vec<(String, String)> {
+    fn walk(
+        node: &morph_ir::IRNode,
+        acc: &mut Vec<(String, String)>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        if node.node_type == "svg" {
+            if let Some(path) = node.attrs.get("__svg_src") {
+                if seen.insert(path.clone()) {
+                    let text = std::fs::read_to_string(path).unwrap_or_default();
+                    acc.push((path.clone(), text));
+                }
+            }
+        }
+        for child in node
+            .children
+            .iter()
+            .chain(node.then_nodes.iter())
+            .chain(node.else_nodes.iter())
+        {
+            walk(child, acc, seen);
+        }
+        if let Some(template) = &node.item_template {
+            walk(template, acc, seen);
+        }
+    }
+    let mut acc = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for window in windows.iter().map(|w| w).chain(routes_ir.iter().map(|(_, w)| w)) {
+        for node in &window.nodes {
+            walk(node, &mut acc, &mut seen);
+        }
+    }
+    acc
+}
+
 /// Hash of every input that determines generated C++: config, entry +
 /// transitive modules, route files, CSS (local imports + remote), raw TS
 /// sources, the runtime tree, and flags that alter output (static, type
@@ -575,6 +621,7 @@ fn codegen_fingerprint(
     routes: &[morph_parser::routes::RouteEntry],
     remote_css: &[(String, String)],
     fragment_inputs: &[(PathBuf, String)],
+    svg_inputs: &[(String, String)],
     static_: bool,
     type_mode: &morpher::TypeMode,
     self_test: bool,
@@ -633,6 +680,9 @@ fn codegen_fingerprint(
     }
     for (url, text) in remote_css {
         owned.push((format!("css:{url}"), text.clone()));
+    }
+    for (path, text) in svg_inputs {
+        owned.push((format!("svg:{path}"), text.clone()));
     }
     let refs: Vec<(&str, &str)> = owned.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
     morph_cache::fingerprint_inputs(&refs)

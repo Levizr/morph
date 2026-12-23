@@ -49,7 +49,7 @@ The missing italic, monospace, underline, strikethrough, and baseline effects de
 | `<input>` | Single-line text field with caret, selection, undo/redo, and clipboard support. |
 | `<textarea>` | Multi-line text field with soft wrapping, caret/selection/undo/clipboard, wheel and scrollbar scrolling, and `morphRef()` scroll metrics. |
 | `<select>` | Dropdown list. Add `<option>` children; the selection opens a native popup with keyboard navigation. |
-| `<img>` | Image display (PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC). |
+| `<img>` | Image display (PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC, and `.svg` files — see [Images](#images)). |
 
 ### `<input>` Attributes
 
@@ -165,6 +165,34 @@ file lookup but remain part of the cache identity.
 
 Supported formats: PNG, JPEG, WebP, GIF, BMP, TGA, PSD, HDR, PNM, PIC.
 `border-radius` clipping works on images via stencil buffers.
+
+### SVG files
+
+```tsx
+<img src="./assets/logo.svg" alt="Logo" />
+```
+
+A static `.svg` source (a string literal, or a literal template/prop) is
+parsed once at build time by the same engine as inline `<svg>` and baked
+into the binary — the file is not read at runtime. Sizing follows the
+document's intrinsic size (root `width`/`height`, else the `viewBox`),
+with one declared dimension deriving the other from the intrinsic ratio,
+exactly like a raster image.
+
+SVG-as-image follows the browser rules: the document is sealed from the
+host page. It cannot inherit `currentColor` or page CSS, it does not
+animate or respond to pointer events, it runs no scripts, and it may not
+load external subresources (a nested raster `<image>` must be a data
+URI). Anything outside the supported SVG subset — an unknown element or
+attribute, a script, an external reference — is a hard build error naming
+the `.svg` file, the element, and the line. Use inline `<svg>` when you
+need theming (`currentColor`) or CSS animation.
+
+Because the scene is baked, `reloadKey` does not apply to `.svg` sources
+(edit the file and rebuild; `morph dev` watches `.svg` files). A
+state-bound source (`src={url}`) stays a raster image: if the state
+resolves to an `.svg` path at runtime it will not decode, so keep `.svg`
+sources static.
 
 ## Implementation Notes
 

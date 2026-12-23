@@ -1,6 +1,6 @@
 # SVG Engine — Own Renderer, Chrome-Look Parity, Pay-for-What-You-Use Math
 
-**Status:** Phase 0 and Phase 1 shipped for inline `<svg>` (`.svg` file import next) · **Priority:** medium · **Depends on:** [Icons & SVG](icons-svg.md) (subset + icon system), [Graphics APIs](../rendering/graphics-apis.md) (GPU path choice), [Animations](../css/animations.md) (choreography for later JS-driven animation)
+**Status:** Phase 0/1 shipped for inline `<svg>`; `.svg` file import shipped (static `<img src="…svg">` bakes a sealed image-context scene); Phase 2 shipped · **Priority:** medium · **Depends on:** [Icons & SVG](icons-svg.md) (subset + icon system), [Graphics APIs](../rendering/graphics-apis.md) (GPU path choice), [Animations](../css/animations.md) (choreography for later JS-driven animation)
 
 > **Note:** This is a future plan, not a commitment. The syntax and API shown here are proposals — they can be completely different when actually implemented.
 
@@ -36,7 +36,7 @@ In short: SVG is the only format that is simultaneously scalable, small, themeab
 | Piece | State |
 |---|---|
 | Raster image decode (`stbi_load` → texture upload on compositor) | ✅ Shipped (`render/gl_renderer.h:529`, `ui/image.h:20`) |
-| SVG parsing, DOM, rendering | ✅ Phase 0 inline `<svg>`: `crates/morph-svg` lowers JSX/XML trees to a canonical `SvgScene`; `runtime/cpp/ui/svg.h` rasterizes/caches it. The XML frontend (`morph-svg::parse_svg_str`) shares the same scene builder and is ready for `.svg` file import |
+| SVG parsing, DOM, rendering | ✅ Phase 0 inline `<svg>`: `crates/morph-svg` lowers JSX/XML trees to a canonical `SvgScene`; `runtime/cpp/ui/svg.h` rasterizes/caches it. The XML frontend (`morph-svg::parse_svg_str`, plus the sealed `parse_svg_str_as_image`) shares the same scene builder for `.svg` file import |
 | `<svg>` subset (path/rect/circle/ellipse/line/polyline/polygon/g/use/symbol/defs, `viewBox`, `preserveAspectRatio`, `currentColor`, transforms, fill/stroke basics, opacity, `fill-rule`, all path commands + arcs) | ✅ Shipped for inline `<svg>` (Phase 0) |
 | `morph-icons` / `morph icons:add` | ❌ Planned in [Icons & SVG](icons-svg.md) |
 
@@ -226,7 +226,7 @@ Roughly: the path/fill core is amortized once (KB-scale), then each icon adds it
 |---|---|
 | Raster image decode (`stbi_load`) | ✅ Shipped |
 | Inline `<svg>` Phase 0 (`crates/morph-svg` frontend-neutral scene builder + `runtime/cpp/ui/svg.h` rasterizer/cache) | ✅ Shipped |
-| `.svg` file import (`<img src="...svg">` / image context) | ❌ Next — `morph-svg::parse_svg_str` XML frontend already shares `SvgElement → build_scene` |
+| `.svg` file import (`<img src="...svg">` / image context) | ✅ Shipped: static literal sources bake via `morph_svg::parse_svg_str_as_image` into a sealed `image_context` scene (no inherited `currentColor`, no element CSS animation or interaction, raster `<image>` data-URIs only, external references are hard diagnostics); intrinsic size from root `width`/`height`/`viewBox` with aspect derivation; feature defines + `morph check` attribution include linked files; `morph dev` watches `.svg`. Dynamic state-bound sources remain raster-only |
 | Full-fidelity static set: gradients, clip, mask, pattern, extended strokes, `<text>`, nested `<svg>`, `<image>` (Phase 1) | ✅ Shipped: linear/radial gradients, clipPath, luminance/alpha mask, static pattern tiling, extended strokes, single-run LTR `<text>` (HarfBuzz/FreeType, `textLength`, anchors, font fallback identical to UI text), full `preserveAspectRatio`, nested `<svg>`, raster `<image>` (data URI + local path) |
 | Parity corpus + Chrome screenshot gating (§9) | ✅ `tests/runtime/check-svg-parity.py`, corpus under `tests/runtime/parity/svg-corpus`, 1x gate + 2x references, divergences in `svg-divergences.md` (Phase 1 cases for gradients, clips, masks, patterns, strokes, nested svg, text, images) |
 | Per-capability `MORPH_FEATURE_SVG_*` elimination (§11) | ✅ `svg`/`svg_path`/`svg_arc`/`svg_stroke`/`svg_use`/`svg_gradient`/`svg_clip`/`svg_mask`/`svg_pattern`/`svg_text`/`svg_image`/`svg_nested`/`svg_animate_css` defines emitted per scene features; runtime math gated per capability; `morph check` prints per-capability file attribution |

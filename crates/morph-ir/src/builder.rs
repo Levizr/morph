@@ -409,6 +409,14 @@ impl IRBuilder {
             keyframes: self.convert_keyframes(css_keyframes),
         };
         window.nodes = nodes;
+        // Legacy infallible path: bake `.svg` images best-effort (the
+        // graph/route builds below surface the same failures as errors).
+        let module_dirs: Vec<PathBuf> = Path::new(&source.filename)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| vec![d.to_path_buf()])
+            .unwrap_or_default();
+        let _ = bake_svg_images(&mut window, &module_dirs, self.project_root.as_deref());
         windows.push(window);
         windows
     }
@@ -804,6 +812,8 @@ impl IRBuilder {
             cpp_imports,
             keyframes: self.convert_keyframes(css_keyframes),
         };
+        let mut window = window;
+        bake_svg_images(&mut window, &graph_module_dirs(graph), self.project_root.as_deref())?;
         reject_unsupported_ir(&window, &entry_mod.path.display().to_string())?;
         Ok(vec![window])
     }
@@ -1027,6 +1037,8 @@ impl IRBuilder {
             cpp_imports,
             keyframes: self.convert_keyframes(css_keyframes),
         };
+        let mut window = window;
+        bake_svg_images(&mut window, &graph_module_dirs(graph), self.project_root.as_deref())?;
         reject_unsupported_ir(&window, &format!("route `{}`", route.id))?;
         Ok(window)
     }
@@ -7145,14 +7157,51 @@ impl InlineSvgUsage {
 pub fn scan_inline_svg_usage(source: &morph_parser::MxSource) -> InlineSvgUsage {
     let mut out = InlineSvgUsage::default();
     for comp in &source.components {
-        scan_jsx_svg_usage(&comp.jsx, &mut out);
+        scan_jsx_svg_usage(&comp.jsx, &mut out, &source.filename);
     }
     out
 }
 
-fn scan_jsx_svg_usage(node: &morph_parser::JsxNode, out: &mut InlineSvgUsage) {
+fn scan_jsx_svg_usage(
+    node: &morph_parser::JsxNode,
+    out: &mut InlineSvgUsage,
+    module: &str,
+) {
     match node {
         morph_parser::JsxNode::Element { tag, props, children, line, .. } => {
+            if tag == "img" {
+                // Linked `.svg` files attribute their capabilities exactly
+                // like inline scenes. Missing/invalid files attribute
+                // nothing here; the builder's hard diagnostic covers them.
+                if let Some(morph_parser::JsxPropValue::String(src)) = props.get("src") {
+                    if let Some(path_part) = svg_image_file_candidate(src) {
+                        let rel = Path::new(&path_part);
+                        let mut candidates = Vec::new();
+                        if rel.is_absolute() {
+                            candidates.push(rel.to_path_buf());
+                        } else {
+                            if let Some(dir) = Path::new(module).parent() {
+                                if !dir.as_os_str().is_empty() {
+                                    candidates.push(dir.join(rel));
+                                }
+                            }
+                            candidates.push(rel.to_path_buf());
+                        }
+                        if let Some(text) = candidates
+                            .iter()
+                            .find(|c| c.is_file())
+                            .and_then(|p| std::fs::read_to_string(p).ok())
+                        {
+                            let parsed = morph_svg::parse_svg_str_as_image(&text);
+                            if parsed.diagnostics.is_empty() {
+                                for feature in &parsed.scene.features {
+                                    out.add(feature, &capability_default_label(feature));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if tag == "svg" {
                 let mut diagnostics = Vec::new();
                 let mut attrs = Vec::new();
@@ -7232,21 +7281,21 @@ fn scan_jsx_svg_usage(node: &morph_parser::JsxNode, out: &mut InlineSvgUsage) {
                 return;
             }
             for child in children {
-                scan_jsx_svg_usage(child, out);
+                scan_jsx_svg_usage(child, out, module);
             }
         }
         morph_parser::JsxNode::Fragment { children, .. } => {
             for child in children {
-                scan_jsx_svg_usage(child, out);
+                scan_jsx_svg_usage(child, out, module);
             }
         }
         morph_parser::JsxNode::Conditional { then_branch, else_branch, .. } => {
             for child in then_branch.iter().chain(else_branch.iter()) {
-                scan_jsx_svg_usage(child, out);
+                scan_jsx_svg_usage(child, out, module);
             }
         }
         morph_parser::JsxNode::List { item_template, .. } => {
-            scan_jsx_svg_usage(item_template, out);
+            scan_jsx_svg_usage(item_template, out, module);
         }
         _ => {}
     }
@@ -7816,6 +7865,206 @@ fn apply_svg_default_size(node: &mut IRNode, scene: &morph_svg::SvgScene) {
             node.style.width = w;
             node.style.height = h;
         }
+    }
+}
+
+/// The local file path behind an `<img>` source when it names an `.svg`
+/// file (query/fragment suffixes stripped, like the raster texture cache).
+/// `data:` sources are not files and stay on the raster path.
+fn svg_image_file_candidate(src: &str) -> Option<String> {
+    let src = src.trim();
+    if src.is_empty() || src.to_ascii_lowercase().starts_with("data:") {
+        return None;
+    }
+    let path = src.split(['?', '#']).next().unwrap_or(src);
+    path.to_ascii_lowercase().ends_with(".svg").then(|| path.to_string())
+}
+
+/// Module directories in resolution order for `.svg` file lookup: the
+/// entry module first, then every other graph module (component files
+/// reference their assets relative to themselves).
+fn graph_module_dirs(graph: &morph_parser::ModuleGraph) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push = |dir: &Path| {
+        let dir = dir.to_path_buf();
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(entry) = graph.entry_module() {
+        push(&entry.dir);
+    }
+    for path in graph.all_paths() {
+        if let Some(module) = graph.get(path) {
+            push(&module.dir);
+        }
+    }
+    dirs
+}
+
+/// Post-pass: bake every `<img>` whose source is a `.svg` file into an
+/// `SvgNode` with a sealed image-context scene.
+///
+/// Runs once per finished window, outside the recursive node builder
+/// (whose stack frame is load-bearing). A provably static literal source
+/// (direct string, or a literal captured into the reactive attr at build)
+/// is parsed once through the shared XML frontend and becomes the same
+/// `SvgScene` the inline engine emits; the node's style, width/height
+/// hints, events, and refs were already computed by the normal pipeline.
+/// Dynamic sources stay raster `ImageNode`s — a runtime-chosen path
+/// cannot be baked, and `reloadKey` has no effect on a baked scene (the
+/// dev watcher reloads on `.svg` edits instead).
+fn bake_svg_images(
+    window: &mut IRWindow,
+    module_dirs: &[PathBuf],
+    project_root: Option<&Path>,
+) -> anyhow::Result<()> {
+    fn walk(
+        node: &mut IRNode,
+        module_dirs: &[PathBuf],
+        project_root: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        if node.node_type == "img" {
+            bake_svg_image_node(node, module_dirs, project_root)?;
+        }
+        for child in &mut node.children {
+            walk(child, module_dirs, project_root)?;
+        }
+        for child in &mut node.then_nodes {
+            walk(child, module_dirs, project_root)?;
+        }
+        for child in &mut node.else_nodes {
+            walk(child, module_dirs, project_root)?;
+        }
+        if let Some(template) = &mut node.item_template {
+            walk(template, module_dirs, project_root)?;
+        }
+        Ok(())
+    }
+    for node in &mut window.nodes {
+        walk(node, module_dirs, project_root)?;
+    }
+    Ok(())
+}
+
+fn bake_svg_image_node(
+    node: &mut IRNode,
+    module_dirs: &[PathBuf],
+    project_root: Option<&Path>,
+) -> anyhow::Result<()> {
+    // Static literal sources only: the `src` attr (string prop) or a
+    // reactive attr that captured as a plain string literal. State-bound
+    // expressions capture as signal reads and never match.
+    let static_src = node
+        .attrs
+        .get("src")
+        .cloned()
+        .or_else(|| node.reactive_attrs.get("src").and_then(|raw| static_class_literal(raw)));
+    let Some(src) = static_src else { return Ok(()) };
+    if svg_image_file_candidate(&src).is_none() {
+        return Ok(());
+    }
+    let (scene, resolved) = load_svg_image_scene(&src, module_dirs, project_root)?;
+    node.attrs.insert("src".into(), src);
+    // Build-cache identity for the fingerprint: changing the .svg file
+    // must regenerate C++.
+    node.attrs.insert("__svg_src".into(), resolved.display().to_string());
+    node.reactive_attrs.remove("src");
+    node.reactive_attrs.remove("reloadKey");
+    apply_svg_image_size(node, &scene);
+    node.node_type = "svg".into();
+    node.svg_scene = Some(Box::new(scene));
+    Ok(())
+}
+
+/// Parse a referenced `.svg` file in image context. Resolution mirrors
+/// local stylesheet imports: relative to a referencing module directory
+/// first, then the project root, then the working directory. Every
+/// failure names the SVG file; scene diagnostics also name the offending
+/// element + line inside the file.
+fn load_svg_image_scene(
+    src: &str,
+    module_dirs: &[PathBuf],
+    project_root: Option<&Path>,
+) -> anyhow::Result<(morph_svg::SvgScene, PathBuf)> {
+    let path_part = svg_image_file_candidate(src)
+        .ok_or_else(|| anyhow::anyhow!("not a .svg file source: `{src}`"))?;
+    let lower = path_part.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || path_part.starts_with("//")
+    {
+        anyhow::bail!(
+            "svg image `{src}`: remote SVG sources are not supported in `<img>`; use a local `.svg` file"
+        );
+    }
+    let rel = Path::new(&path_part);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if rel.is_absolute() {
+        candidates.push(rel.to_path_buf());
+    } else {
+        for dir in module_dirs {
+            candidates.push(dir.join(rel));
+        }
+        if let Some(root) = project_root {
+            candidates.push(root.join(rel));
+        }
+        candidates.push(rel.to_path_buf());
+    }
+    candidates.dedup();
+    let resolved = candidates.iter().find(|c| c.is_file()).cloned().ok_or_else(|| {
+        anyhow::anyhow!(
+            "svg image `{src}` not found; looked in {}",
+            candidates.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ")
+        )
+    })?;
+    let text = std::fs::read_to_string(&resolved).map_err(|e| {
+        anyhow::anyhow!("svg image `{}` (referenced by `<img src=\"{src}\">`): {e}", resolved.display())
+    })?;
+    let parsed = morph_svg::parse_svg_str_as_image(&text);
+    if !parsed.diagnostics.is_empty() {
+        let details: Vec<String> = parsed
+            .diagnostics
+            .iter()
+            .map(|d| {
+                if d.element.is_empty() {
+                    format!("line {}: {}", d.line, d.message)
+                } else {
+                    format!("line {}: <{}>: {}", d.line, d.element, d.message)
+                }
+            })
+            .collect();
+        anyhow::bail!(
+            "svg {} (referenced by <img>): {}",
+            resolved.display(),
+            details.join("; ")
+        );
+    }
+    Ok((parsed.scene, resolved))
+}
+
+/// Intrinsic sizing for an `<img>` whose source is a baked SVG scene,
+/// mirroring `ImageNode`'s aspect derivation: unset dimensions come from
+/// the document's intrinsic size; one absolute dimension derives the other
+/// from the intrinsic ratio. Percentage/em dimensions are left unset —
+/// the runtime `SvgNode` derives the missing side from its intrinsic size
+/// after layout resolves the declared side.
+fn apply_svg_image_size(node: &mut IRNode, scene: &morph_svg::SvgScene) {
+    let intrinsic = scene.intrinsic_size();
+    let ratio = intrinsic.filter(|[w, h]| *w > 0.0 && *h > 0.0).map(|[w, h]| w / h);
+    match (node.style.width, node.style.height) {
+        (None, None) => {
+            let [w, h] = intrinsic.unwrap_or([300.0, 150.0]);
+            node.style.width = Some(Length::Px(w));
+            node.style.height = Some(Length::Px(h));
+        }
+        (Some(Length::Px(w)), None) => {
+            let h = ratio.map_or(150.0, |r| w / r);
+            node.style.height = Some(Length::Px(h));
+        }
+        (None, Some(Length::Px(h))) => {
+            let w = ratio.map_or(300.0, |r| h * r);
+            node.style.width = Some(Length::Px(w));
+        }
+        _ => {}
     }
 }
 
@@ -13137,6 +13386,147 @@ export default function App() {
         assert!(msg.contains("image"), "{msg}");
         assert!(msg.contains("line 5"), "{msg}");
         assert!(msg.contains("network image references"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn svg_file_img_bakes_image_context_scene_with_intrinsic_size() {
+        let root = scratch("svg_file_img");
+        write_file(
+            &root,
+            "icon.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\">\n  <path fill=\"currentColor\" stroke=\"#112233\" d=\"M0 0 L24 0 L24 24 Z\" />\n</svg>\n",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+export default function App() {
+  return (
+    <body>
+      <img src="./icon.svg" alt="mark" />
+      <img src="./icon.svg" width="48" />
+      <img src={"./icon.svg"} height="12" />
+    </body>
+  )
+}
+"#,
+        );
+        let win = &build_root(&root)[0];
+        let imgs: Vec<&IRNode> =
+            win.nodes[0].children.iter().filter(|n| n.node_type == "svg").collect();
+        assert_eq!(imgs.len(), 3, "all three static .svg sources bake: {:?}", win.nodes[0].children.iter().map(|n| n.node_type.as_str()).collect::<Vec<_>>());
+        let scene = imgs[0].svg_scene.as_ref().expect("baked scene");
+        assert!(scene.image_context);
+        assert_eq!(scene.width, Some(24.0));
+        assert_eq!(scene.intrinsic_size(), Some([24.0, 24.0]));
+        assert_eq!(imgs[0].style.width, Some(Length::Px(24.0)));
+        assert_eq!(imgs[0].style.height, Some(Length::Px(24.0)));
+        assert_eq!(imgs[0].attrs.get("src").map(String::as_str), Some("./icon.svg"));
+        assert!(imgs[0].attrs.contains_key("__svg_src"));
+        assert!(imgs[0].reactive_attrs.is_empty(), "{:?}", imgs[0].reactive_attrs);
+        // One declared dimension derives the other from the intrinsic ratio.
+        assert_eq!(imgs[1].style.width, Some(Length::Px(48.0)));
+        assert_eq!(imgs[1].style.height, Some(Length::Px(48.0)));
+        assert_eq!(imgs[2].style.height, Some(Length::Px(12.0)));
+        assert_eq!(imgs[2].style.width, Some(Length::Px(12.0)));
+        // currentColor stays symbolic in the baked scene (sealed at runtime).
+        assert!(scene.shapes.iter().any(|s| s.fill == morph_svg::SvgPaint::CurrentColor));
+        assert!(scene.shapes.iter().any(|s| matches!(s.stroke, morph_svg::SvgPaint::Color { r, g, b, a } if (r - 17.0 / 255.0).abs() < 1e-4 && (g - 34.0 / 255.0).abs() < 1e-4 && (b - 51.0 / 255.0).abs() < 1e-4 && (a - 1.0).abs() < 1e-4)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn svg_file_img_dynamic_src_stays_raster() {
+        let root = scratch("svg_file_img_dynamic");
+        write_file(&root, "icon.svg", "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0 L24 24\" /></svg>\n");
+        write_file(
+            &root,
+            "App.mx",
+            r#"
+import { morphState } from 'morph'
+export default function App() {
+  const [src, setSrc] = morphState("./icon.svg")
+  return (<body><img src={src} reloadKey={src} /></body>)
+}
+"#,
+        );
+        let win = &build_root(&root)[0];
+        let img = win.nodes[0]
+            .children
+            .iter()
+            .find(|n| n.node_type == "img")
+            .expect("dynamic source stays a raster img");
+        assert!(img.svg_scene.is_none());
+        assert!(img.reactive_attrs.contains_key("src"), "{:?}", img.reactive_attrs);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn svg_file_img_missing_file_is_hard_error() {
+        let root = scratch("svg_file_img_missing");
+        write_file(
+            &root,
+            "App.mx",
+            "export default function App() { return (<body><img src=\"./missing.svg\" /></body>) }\n",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &[], &HashMap::new())
+            .expect_err("missing .svg must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("missing.svg"), "{msg}");
+        assert!(msg.contains("not found"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn svg_file_img_unsupported_is_hard_error_with_element_and_line() {
+        let root = scratch("svg_file_img_bad");
+        write_file(
+            &root,
+            "icon.svg",
+            "<svg viewBox=\"0 0 10 10\">\n  <path d=\"M0 0 L1 1\" filter=\"url(#f)\" />\n</svg>\n",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            "export default function App() { return (<body><img src=\"./icon.svg\" /></body>) }\n",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &[], &HashMap::new())
+            .expect_err("unsupported attribute must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("icon.svg"), "{msg}");
+        assert!(msg.contains("<path>"), "{msg}");
+        assert!(msg.contains("line 2"), "{msg}");
+        assert!(msg.contains("filter"), "{msg}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn svg_file_img_external_subresource_is_hard_error() {
+        let root = scratch("svg_file_img_ext");
+        write_file(
+            &root,
+            "icon.svg",
+            "<svg viewBox=\"0 0 10 10\">\n  <image href=\"photo.png\" width=\"4\" height=\"4\" />\n</svg>\n",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            "export default function App() { return (<body><img src=\"./icon.svg\" /></body>) }\n",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let err = IRBuilder::new()
+            .build_with_graph(&graph, &[], &HashMap::new())
+            .expect_err("external subresource must fail the build");
+        let msg = err.to_string();
+        assert!(msg.contains("icon.svg"), "{msg}");
+        assert!(msg.contains("<image>"), "{msg}");
+        assert!(msg.contains("line 2"), "{msg}");
+        assert!(msg.contains("external subresources"), "{msg}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

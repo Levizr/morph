@@ -27,7 +27,10 @@ The value must be a string/template literal or an expression that can produce
 one at runtime. `src={null}`, `{undefined}`, `{NaN}`, `{Infinity}`, objects,
 arrays, and inline function literals are rejected — none of them can name an
 asset. A call that returns a path (`src={getSrc()}`) is allowed. Morph decodes
-local image files; remote URLs are not supported yet.
+local image files; remote URLs are not supported yet. A static `.svg` source
+is parsed at build time by the SVG engine (sealed image context — see
+[Images](../elements/overview.md#svg-files)); a missing or invalid `.svg`
+file is a hard build error naming the file, element, and line.
 
 ## Example that triggers it
 

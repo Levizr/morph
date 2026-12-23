@@ -600,6 +600,20 @@ pub struct SvgClipShape {
 pub struct SvgScene {
     /// `[x, y, width, height]`; `None` means user units map 1:1 to px.
     pub view_box: Option<[f32; 4]>,
+    /// Root `width` attribute in user units, when it is an absolute length.
+    /// `None` for percentage/auto roots (inline JSX sizing rides the node
+    /// style instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// Root `height` attribute in user units (see [`SvgScene::width`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+    /// True when this scene is an SVG-as-image document (`<img src="…svg">`):
+    /// sealed from the host page — no inherited `currentColor`, no element
+    /// CSS animation, no interaction. Set by the file frontend's image
+    /// context entry point, never by inline `<svg>`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub image_context: bool,
     pub preserve_aspect_ratio: PreserveAspectRatio,
     pub shapes: Vec<SvgShape>,
     /// Gradient paint servers referenced by shapes.
@@ -629,9 +643,29 @@ pub struct SvgScene {
     pub features: Vec<String>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl SvgScene {
     pub fn has_feature(&self, name: &str) -> bool {
         self.features.iter().any(|f| f == name)
+    }
+
+    /// Intrinsic size `[width, height]` in user units for replaced-element
+    /// sizing: root `width`/`height` attributes win, a single dimension
+    /// derives from the viewBox ratio, and a bare viewBox supplies both
+    /// dimensions. `None` when the document declares no size at all.
+    pub fn intrinsic_size(&self) -> Option<[f32; 2]> {
+        let w = self.width.filter(|v| *v > 0.0);
+        let h = self.height.filter(|v| *v > 0.0);
+        let vb = self.view_box.filter(|vb| vb[2] > 0.0 && vb[3] > 0.0);
+        match (w, h) {
+            (Some(w), Some(h)) => Some([w, h]),
+            (Some(w), None) => Some([w, vb.map_or(150.0, |vb| w * vb[3] / vb[2])]),
+            (None, Some(h)) => Some([vb.map_or(300.0, |vb| h * vb[2] / vb[3]), h]),
+            (None, None) => vb.map(|vb| [vb[2], vb[3]]),
+        }
     }
 }
 

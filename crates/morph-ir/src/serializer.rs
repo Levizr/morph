@@ -886,6 +886,9 @@ mod tests {
         mask_shape.fill_rule = FillRule::EvenOdd;
         let scene = SvgScene {
             view_box: Some([0.0, 0.0, 24.0, 24.0]),
+            width: Some(24.0),
+            height: Some(24.0),
+            image_context: true,
             preserve_aspect_ratio: PreserveAspectRatio {
                 align: PreserveAlign::XMinYMax,
                 slice: true,

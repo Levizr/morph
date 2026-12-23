@@ -64,3 +64,58 @@ fn dynamic_image_source_and_reload_key_emit_identity_effects() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const SVG_APP: &str = r#"
+export default function App() {
+  return (
+    <body>
+      <img src="./icon.svg" alt="mark" />
+    </body>
+  )
+}
+"#;
+
+#[test]
+fn svg_file_img_bakes_svgnode_with_sealed_image_context() {
+    let root = std::env::temp_dir().join(format!("morph_svg_file_img_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let src_dir = root.join("src");
+    std::fs::create_dir_all(&src_dir).expect("mkdir src");
+    std::fs::write(src_dir.join("App.mx"), SVG_APP.trim_start()).expect("write App.mx");
+    std::fs::write(
+        src_dir.join("icon.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\">\n  <path fill=\"currentColor\" d=\"M0 0 L24 0 L24 24 Z\" />\n  <linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#f00\" /><stop offset=\"1\" stop-color=\"#00f\" /></linearGradient>\n  <rect width=\"4\" height=\"4\" fill=\"url(#g)\" />\n</svg>\n",
+    )
+    .expect("write icon.svg");
+
+    let entry = src_dir.join("App.mx");
+    let graph = morph_parser::resolve_graph(&entry, &root).expect("resolve graph");
+    let windows = morph_ir::IRBuilder::new()
+        .build_with_graph(&graph, &[], &HashMap::new())
+        .expect("build IR");
+
+    // Feature defines propagate from the linked file's scene: gradient
+    // math is linked because the file uses it, arc math is not.
+    let mut fs = morph_codegen::feature_set::FeatureSet::new();
+    fs.scan(&windows);
+    let defines = fs.required_defines();
+    for want in ["MORPH_FEATURE_SVG", "MORPH_FEATURE_SVG_PATH", "MORPH_FEATURE_SVG_GRADIENT"] {
+        assert!(defines.contains(&want.to_string()), "{want} should be defined: {defines:?}");
+    }
+    assert!(!defines.contains(&"MORPH_FEATURE_SVG_ARC".to_string()), "{defines:?}");
+    assert!(!defines.contains(&"MORPH_FEATURE_SVG_ANIMATE_CSS".to_string()), "{defines:?}");
+    assert!(fs.required_headers().contains(&"ui/svg.h".to_string()));
+
+    let out_dir = root.join("out");
+    morph_codegen::CppEmitter::new(&windows).emit(&out_dir).expect("emit C++");
+    let app_cpp = std::fs::read_to_string(out_dir.join(morph_codegen::cpp::paths::APP_CPP))
+        .expect("read app.cpp");
+    assert!(app_cpp.contains("SvgNode*"), "{app_cpp}");
+    assert!(app_cpp.contains("->imageContext = true;"), "{app_cpp}");
+    assert!(app_cpp.contains("->intrinsicW = 24.0f;"), "{app_cpp}");
+    assert!(app_cpp.contains("->intrinsicH = 24.0f;"), "{app_cpp}");
+    assert!(app_cpp.contains("SvgPaint::currentColor()"), "{app_cpp}");
+    assert!(!app_cpp.contains("ImageNode"), "{app_cpp}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

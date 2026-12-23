@@ -739,6 +739,16 @@ fn emit_svg_scene(
         scene.preserve_aspect_ratio.align.index(),
         if scene.preserve_aspect_ratio.slice { "true" } else { "false" }
     ));
+    if scene.image_context {
+        // SVG-as-image context: sealed from host-page inheritance and
+        // interaction (see SvgNode::imageContext). Intrinsic size drives
+        // replaced-element aspect derivation at layout time.
+        lines.push(format!("{indent}{node_id}->imageContext = true;"));
+        if let Some([iw, ih]) = scene.intrinsic_size() {
+            lines.push(format!("{indent}{node_id}->intrinsicW = {};", fmt_precise(iw)));
+            lines.push(format!("{indent}{node_id}->intrinsicH = {};", fmt_precise(ih)));
+        }
+    }
     for g in &scene.gradients {
         lines.push(format!("{indent}{{"));
         lines.push(format!("{indent}    SvgGradient g;"));
@@ -5036,6 +5046,9 @@ mod tests {
         use morph_svg::{FillRule, PathCmd, PreserveAspectRatio, SvgPaint, SvgScene, SvgShape};
         let scene = SvgScene {
             view_box: Some([0.0, 0.0, 24.0, 24.0]),
+            width: None,
+            height: None,
+            image_context: false,
             preserve_aspect_ratio: PreserveAspectRatio::default(),
             shapes: vec![SvShapeHelper::make(PathCmd::M(1.0, 2.5), SvgPaint::CurrentColor)],
             gradients: Vec::new(),

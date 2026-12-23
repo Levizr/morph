@@ -345,8 +345,20 @@ pub fn build_scene(root: &SvgElement) -> ParsedSvg {
         if scene_uses_css_animation(&order) {
             features.push("animate_css".into());
         }
+        // Intrinsic root size: absolute `width`/`height` attributes only
+        // (percentages resolve against an unknown host viewport, so they
+        // stay unset and the viewBox/default sizing takes over).
+        let root_size = |name: &str| -> Option<f32> {
+            attr_map(&attrs)
+                .get(name)
+                .and_then(|v| parse_length(v).ok())
+                .filter(|v| *v > 0.0)
+        };
         let scene = SvgScene {
             view_box,
+            width: root_size("width"),
+            height: root_size("height"),
+            image_context: false,
             preserve_aspect_ratio: preserve,
             shapes: std::mem::take(&mut state.shapes),
             gradients: std::mem::take(&mut state.gradients),
@@ -363,6 +375,9 @@ pub fn build_scene(root: &SvgElement) -> ParsedSvg {
     ParsedSvg {
         scene: SvgScene {
             view_box: None,
+            width: None,
+            height: None,
+            image_context: false,
             preserve_aspect_ratio: PreserveAspectRatio::default(),
             shapes: Vec::new(),
             gradients: Vec::new(),
@@ -2802,6 +2817,15 @@ fn validate_image_href(href: &str) -> Result<(), String> {
     }
     if h.starts_with('#') {
         return Err("fragment image references are not supported on `<image>`".into());
+    }
+    // A local `.svg` source would need a second scene bake inside the
+    // rasterizer's stb path; reference the file from `<img>` instead.
+    let path_part = h.split(['?', '#']).next().unwrap_or(h).to_ascii_lowercase();
+    if path_part.ends_with(".svg") {
+        return Err(
+            "SVG images inside `<image>` are not supported (raster formats only); use the `.svg` file as an `<img>` source instead"
+                .into(),
+        );
     }
     if lower.starts_with("data:") {
         let Some(rest) = h.get(5..) else {

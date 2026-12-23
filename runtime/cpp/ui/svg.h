@@ -2,6 +2,7 @@
 #include "../core/node.h"
 #include "../svg/svg_types.h"
 #include "../svg/svg_raster.h"
+#include "radius.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -15,6 +16,12 @@
 // the rasterized RGBA texture cache and composites it as one `TextureQuad`.
 // Layout, CSS sizing, opacity, and transforms ride the standard MorphNode
 // pipeline, and `currentColor` is resolved through `effectiveColor()`.
+//
+// The same node also renders SVG-as-image (`<img src="…svg">`) when
+// `imageContext` is set: the document is sealed from the host page —
+// `currentColor` resolves to the initial color instead of the inherited
+// one, hover/animation sampling never engages, and intrinsic size drives
+// replaced-element aspect derivation at layout.
 class SvgNode : public MorphNode {
 public:
     bool hasViewBox = false;
@@ -30,6 +37,14 @@ public:
     // Phase-2 per-element CSS animation metadata (index-aligned with the
     // chain entries' `element` fields). Empty for static scenes.
     std::vector<SvgElementAnim> elements;
+    // SVG-as-image (`<img src="…svg">`) context: sealed document (see the
+    // class comment). Set by codegen/the dev deserializer for baked file
+    // scenes; inline `<svg>` scenes leave it false.
+    bool imageContext = false;
+    // Intrinsic size from the source document (root width/height or
+    // viewBox), used for aspect derivation when only one dimension is
+    // declared. Zero for inline scenes without a baked intrinsic size.
+    float intrinsicW = 0.0f, intrinsicH = 0.0f;
 
     // Texture cache keyed by rounded layout size + resolved effective color
     // + the sampled-animation hash (0 when no element animation applies).
@@ -116,7 +131,10 @@ public:
         const int kMaxDim = 8192;
         if (rw > kMaxDim) rw = kMaxDim;
         if (rh > kMaxDim) rh = kMaxDim;
-        const float* color = effectiveColor();
+        // Image context is sealed: `currentColor` resolves to the initial
+        // color value, never the host page's inherited text color.
+        static const float kSealedColor[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const float* color = imageContext ? kSealedColor : effectiveColor();
         const uint64_t animHash = svgEffActive ? svgEffHash : 0;
         if (svgCacheValid && svgTexW == rw && svgTexH == rh &&
             svgCachedAnimHash == animHash &&
@@ -529,6 +547,11 @@ public:
     }
 
     void updateSvgHover(float ex, float ey, const float* accInv) {
+        // SVG-as-image documents are not interactive: no per-element hover.
+        if (imageContext) {
+            svgHoveredShape = -1;
+            return;
+        }
         float lx = ex - x, ly = ey - y;
 #ifdef MORPH_FEATURE_TRANSFORM
         if (accInv) {
@@ -933,6 +956,30 @@ public:
     }
 #endif
 
+    // Replaced-element aspect derivation from the baked intrinsic size,
+    // mirroring ImageNode: one declared dimension derives the other;
+    // neither declared falls back to the intrinsic size. Inline scenes
+    // always carry build-time style dimensions, so this is a no-op there.
+    void layout(float px, float py, float parentW, float parentH,
+                Renderer* r = nullptr, bool applyMargins = true) override {
+        MorphNode::layout(px, py, parentW, parentH, r, applyMargins);
+        if (intrinsicW > 0.0f && intrinsicH > 0.0f) {
+            float aspect = intrinsicW / intrinsicH;
+            bool hasExplicitW = style.explicitWidth.isSet();
+            bool hasExplicitH = style.explicitHeight.isSet();
+            if (hasExplicitW && !hasExplicitH) {
+                h = w / aspect;
+            } else if (!hasExplicitW && hasExplicitH) {
+                w = h * aspect;
+            } else if (!hasExplicitW && !hasExplicitH) {
+                w = intrinsicW;
+                h = intrinsicH;
+            }
+        }
+        for (auto* c : children)
+            c->layout(x, y, w, h, r);
+    }
+
     void recordDisplayList(Renderer& r) override {
         m_displayList.clear();
         ensureSvgTexture(r);
@@ -977,6 +1024,20 @@ public:
             m_displayList.push_back(tex);
         }
 
+#ifdef MORPH_FEATURE_BORDER
+        if (resolvedBorderWidth() > 0.0f && style.borderStyle == CSS::BorderStyle::Solid &&
+            sw > 0.0f && sh > 0.0f) {
+            float bw0 = resolvedBorderWidth();
+            float bw = m_isTransitioning ? bw0 : snapBorderWidth(bw0);
+            float radii[4];
+            resolvedRadii(radii, !m_isTransitioning);
+            DrawOp brr;
+            brr.setBordered(sx, sy, sw, sh, radii, style.bgColor, bw, style.borderColor);
+            brr.type = DrawOp::BorderRing;
+            m_displayList.push_back(brr);
+        }
+#endif
+
 #ifdef MORPH_FEATURE_RADIUS
         if (rounded && sw > 0.0f && sh > 0.0f) {
             DrawOp ec;
@@ -1016,6 +1077,7 @@ public:
                 case DrawOp::TextureQuad:
                     r.drawTexture(op.texId, op.x, op.y, op.w, op.h, &op.r);
                     break;
+                case DrawOp::BorderRing: r.drawBorderRing(op.x, op.y, op.w, op.h, op.radii, op.data[1], &op.br); break;
                 default:
                     break;
             }

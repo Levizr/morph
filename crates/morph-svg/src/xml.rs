@@ -7,27 +7,130 @@
 //! retained on the element for `<text>` lowering (other elements ignore it).
 
 use crate::build::build_scene;
-use crate::scene::{ParsedSvg, SvgDiagnostic, SvgElement};
+use crate::scene::{ParsedSvg, SvgDiagnostic, SvgElement, SvgScene, SvgShape};
 
 /// Parse an `.svg` document into the canonical scene.
 pub fn parse_svg_str(src: &str) -> ParsedSvg {
     match parse_elements(src) {
         Ok(root) => build_scene(&root),
         Err(diag) => ParsedSvg {
-            scene: crate::scene::SvgScene {
-                view_box: None,
-                preserve_aspect_ratio: crate::scene::PreserveAspectRatio::default(),
-                shapes: Vec::new(),
-                gradients: Vec::new(),
-                clips: Vec::new(),
-                masks: Vec::new(),
-                patterns: Vec::new(),
-                images: Vec::new(),
-                elements: Vec::new(),
-                features: vec!["path".into()],
-            },
+            scene: empty_scene(false),
             diagnostics: vec![diag],
         },
+    }
+}
+
+fn empty_scene(image_context: bool) -> SvgScene {
+    SvgScene {
+        view_box: None,
+        width: None,
+        height: None,
+        image_context,
+        preserve_aspect_ratio: crate::scene::PreserveAspectRatio::default(),
+        shapes: Vec::new(),
+        gradients: Vec::new(),
+        clips: Vec::new(),
+        masks: Vec::new(),
+        patterns: Vec::new(),
+        images: Vec::new(),
+        elements: Vec::new(),
+        features: vec!["path".into()],
+    }
+}
+
+/// Parse an `.svg` document in **image context** (`<img src="…svg">`), the
+/// Chrome SVG-as-image rules: the document is sealed from the host page —
+/// no scripts, no interaction, no external subresources, no inherited
+/// `currentColor`, and no CSS animation of its internals.
+///
+/// Everything the shared scene builder already rejects (unsupported
+/// elements/attributes, external `<use>`/gradient/pattern references)
+/// stays a hard diagnostic; this entry point adds the image-only rules
+/// (raster `<image>` sources must be data URIs, `animation`/`transition`
+/// style declarations are rejected) and strips any Phase-2 animation
+/// metadata so the runtime can never sample host CSS into the picture.
+pub fn parse_svg_str_as_image(src: &str) -> ParsedSvg {
+    match parse_elements(src) {
+        Ok(root) => {
+            let mut diagnostics = Vec::new();
+            image_context_diagnostics(&root, &mut diagnostics);
+            let mut parsed = build_scene(&root);
+            parsed.scene.image_context = true;
+            seal_image_context(&mut parsed.scene);
+            diagnostics.extend(parsed.diagnostics);
+            parsed.diagnostics = diagnostics;
+            parsed
+        }
+        Err(diag) => ParsedSvg { scene: empty_scene(true), diagnostics: vec![diag] },
+    }
+}
+
+/// Image-context-only rejections the shared builder does not know about.
+/// Diagnostics name the offending element and its source line, like every
+/// other entry in the subset contract.
+fn image_context_diagnostics(el: &SvgElement, out: &mut Vec<SvgDiagnostic>) {
+    if el.tag == "image" {
+        if let Some(href) = el.attr("href").or_else(|| el.attr("xlink:href")) {
+            let href = href.trim();
+            if !href.to_ascii_lowercase().starts_with("data:") {
+                out.push(SvgDiagnostic {
+                    line: el.line,
+                    element: el.tag.clone(),
+                    message: format!(
+                        "external subresources are not allowed in SVG-as-image context (`<image href=\"{href}\">`); embed a raster data URI instead"
+                    ),
+                });
+            }
+        }
+    }
+    if let Some(style) = el.attr("style") {
+        for decl in style.split(';') {
+            let Some((prop, _)) = decl.split_once(':') else { continue };
+            let prop = prop.trim().to_ascii_lowercase();
+            if prop == "animation"
+                || prop.starts_with("animation-")
+                || prop == "transition"
+                || prop.starts_with("transition-")
+            {
+                out.push(SvgDiagnostic {
+                    line: el.line,
+                    element: el.tag.clone(),
+                    message: format!(
+                        "`{prop}` CSS animation is not supported in SVG-as-image context; use an inline `<svg>` for animated content"
+                    ),
+                });
+                break;
+            }
+        }
+    }
+    for child in &el.children {
+        image_context_diagnostics(child, out);
+    }
+}
+
+/// Remove every Phase-2 animation hook from a lowered scene: the runtime
+/// sampler keys off `elements`, so a sealed scene can never animate, and
+/// the `animate_css` capability (and its math) is never linked for it.
+fn seal_image_context(scene: &mut SvgScene) {
+    scene.features.retain(|f| f != "animate_css");
+    for el in &mut scene.elements {
+        el.animations.clear();
+        el.transition_duration = 0.0;
+        el.transition_easing.clear();
+        el.hover = Default::default();
+        el.active = Default::default();
+    }
+    fn clear_chains(shapes: &mut [SvgShape]) {
+        for shape in shapes {
+            shape.chain.clear();
+        }
+    }
+    clear_chains(&mut scene.shapes);
+    for pattern in &mut scene.patterns {
+        clear_chains(&mut pattern.shapes);
+    }
+    for mask in &mut scene.masks {
+        clear_chains(&mut mask.shapes);
     }
 }
 

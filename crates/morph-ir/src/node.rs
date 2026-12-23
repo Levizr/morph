@@ -85,10 +85,11 @@ pub struct IRNode {
     /// Rest-parameter constructor shapes visible at this node.
     #[serde(default)]
     pub rest_constructors: HashMap<String, usize>,
-    /// Phase-0 inline SVG scene for `node_type == "svg"`: normalized shapes,
-    /// resolved paint/stroke styles, viewBox, and used capabilities. Present
-    /// only on SVG root nodes; produced by the JSX frontend (and later the
-    /// `.svg` XML frontend) and emitted by codegen into `SvgNode`.
+    /// SVG scene for `node_type == "svg"`: normalized shapes, resolved
+    /// paint/stroke styles, viewBox, and used capabilities. Present only
+    /// on SVG root nodes; produced by the JSX frontend for inline `<svg>`
+    /// and by the XML frontend for `<img src="…svg">` (sealed
+    /// `image_context` scenes), and emitted by codegen into `SvgNode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub svg_scene: Option<Box<morph_svg::SvgScene>>,
 }

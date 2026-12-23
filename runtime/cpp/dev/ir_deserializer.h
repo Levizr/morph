@@ -1029,6 +1029,31 @@ static void applySvgScene(SvgNode* node, const JsonValue& scene) {
         bool slice = par.has("slice") && !par["slice"].isNull() && par["slice"].asBool();
         node->setPreserveAspectRatio(align, slice);
     }
+    if (scene.has("image_context") && scene["image_context"].type() == JsonType::Bool &&
+        scene["image_context"].asBool()) {
+        // SVG-as-image: sealed document (no inherited currentColor, no
+        // interaction). Intrinsic size mirrors SvgScene::intrinsic_size.
+        node->imageContext = true;
+        float iw = (scene.has("width") && !scene["width"].isNull()) ? scene["width"].asFloat() : 0.0f;
+        float ih = (scene.has("height") && !scene["height"].isNull()) ? scene["height"].asFloat() : 0.0f;
+        float vbw = 0.0f, vbh = 0.0f;
+        if (scene.has("view_box") && !scene["view_box"].isNull() &&
+            scene["view_box"].type() == JsonType::Array && scene["view_box"].size() >= 4) {
+            vbw = scene["view_box"][2].asFloat();
+            vbh = scene["view_box"][3].asFloat();
+        }
+        float w = iw, h = ih;
+        if (w > 0.0f && !(h > 0.0f))
+            h = (vbw > 0.0f && vbh > 0.0f) ? w * vbh / vbw : 150.0f;
+        else if (h > 0.0f && !(w > 0.0f))
+            w = (vbw > 0.0f && vbh > 0.0f) ? h * vbw / vbh : 300.0f;
+        else if (!(w > 0.0f) && !(h > 0.0f)) {
+            w = vbw;
+            h = vbh;
+        }
+        node->intrinsicW = w;
+        node->intrinsicH = h;
+    }
     if (scene.has("gradients") && scene["gradients"].type() == JsonType::Array) {
         const JsonValue& gs = scene["gradients"];
         for (size_t i = 0; i < gs.size(); ++i) {

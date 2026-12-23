@@ -20,4 +20,4 @@ pub use scene::{
     SvgElementAnim, SvgGradient, SvgGradientKind, SvgGradientStop, SvgImage, SvgMask, SvgPaint,
     SvgPattern, SvgScene, SvgShape, SvgSpread, SvgStateStyle, SvgText, SvgTransformBox, TextAnchor,
 };
-pub use xml::parse_svg_str;
+pub use xml::{parse_svg_str, parse_svg_str_as_image};

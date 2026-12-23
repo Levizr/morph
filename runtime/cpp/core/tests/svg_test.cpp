@@ -362,6 +362,47 @@ int main() {
               r.drawTint[2] == 1.0f && r.drawTint[3] == 1.0f);
     }
 
+    // 10b. SVG-as-image context: currentColor is sealed from the host
+    // page (initial color, no cache invalidation on host color change),
+    // and intrinsic size derives the missing layout dimension.
+    {
+        FakeRenderer r;
+        SvgNode sealed;
+        sealed.imageContext = true;
+        sealed.x = 0; sealed.y = 0; sealed.w = 10; sealed.h = 10;
+        sealed.setViewBox(0, 0, 10, 10);
+        sealed.shapes.push_back(rectShape(0, 0, 10, 10, SvgPaint::currentColor()));
+        sealed.style.color[0] = 0.0f; sealed.style.color[1] = 0.0f;
+        sealed.style.color[2] = 1.0f; sealed.style.color[3] = 1.0f; // host blue
+        sealed.recordDisplayList(r);
+        CHECK(r.createCalls == 1);
+        px(r.lastPixels, 10, 5, 5, p);
+        CHECK(near(p[0], 0) && near(p[1], 0) && near(p[2], 0) && near(p[3], 255));
+        // Host color changes cannot repaint a sealed document.
+        sealed.style.color[0] = 1.0f; sealed.style.color[2] = 0.0f;
+        sealed.recordDisplayList(r);
+        CHECK(r.createCalls == 1);
+
+        // Intrinsic sizing: neither dimension -> intrinsic box.
+        SvgNode sized;
+        sized.imageContext = true;
+        sized.intrinsicW = 24.0f;
+        sized.intrinsicH = 12.0f;
+        sized.layout(0, 0, 800, 600, &r);
+        CHECK(near((int)std::lround(sized.w), 24));
+        CHECK(near((int)std::lround(sized.h), 12));
+        // One declared dimension -> aspect-derived counterpart.
+        SvgNode half;
+        half.imageContext = true;
+        half.intrinsicW = 24.0f;
+        half.intrinsicH = 12.0f;
+        half.style.explicitWidth.value = 48.0f;
+        half.style.explicitWidth.unit = LengthUnit::Px;
+        half.layout(0, 0, 800, 600, &r);
+        CHECK(near((int)std::lround(half.w), 48));
+        CHECK(near((int)std::lround(half.h), 24));
+    }
+
     // 11. Masks: luminance, alpha, and region clipping.
     {
         auto rectCmds = [](float x, float y, float w, float h) {

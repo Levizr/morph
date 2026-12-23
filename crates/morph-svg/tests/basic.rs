@@ -1,5 +1,8 @@
 use morph_svg::path::{ellipse_path, parse_path_data, parse_transform};
-use morph_svg::{build_scene, parse_svg_str, FillRule, Matrix, PathCmd, SvgElement, SvgPaint};
+use morph_svg::{
+    build_scene, parse_svg_str, parse_svg_str_as_image, FillRule, Matrix, PathCmd, SvgElement,
+    SvgPaint,
+};
 
 fn el(tag: &str, attrs: &[(&str, &str)], children: Vec<SvgElement>) -> SvgElement {
     SvgElement {
@@ -737,6 +740,98 @@ fn xml_frontend_matches_element_tree() {
 fn xml_malformed_reports_diagnostic() {
     let parsed = parse_svg_str("<svg><path d='M0 0'></svg>");
     assert!(!parsed.diagnostics.is_empty());
+}
+
+#[test]
+fn image_context_seals_animation_and_marks_scene() {
+    let src = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path fill="currentColor" d="M0 0 L24 0 L24 24 Z" style="animation: spin 1s" />
+</svg>"#;
+    // Inline context reports the branch but keeps the scene; image context
+    // rejects the animation declaration and seals the metadata.
+    let parsed = parse_svg_str_as_image(src);
+    assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
+    let diag = &parsed.diagnostics[0];
+    assert_eq!(diag.element, "path");
+    assert_eq!(diag.line, 2);
+    assert!(diag.message.contains("not supported in SVG-as-image context"), "{diag}");
+    let scene = parsed.scene;
+    assert!(scene.image_context);
+    assert!(!scene.has_feature("animate_css"), "{:?}", scene.features);
+    assert!(scene.elements.iter().all(|e| e.animations.is_empty()));
+    assert!(scene.shapes.iter().all(|s| s.chain.is_empty()));
+    // currentColor stays symbolic in the scene; the runtime seals it.
+    assert_eq!(scene.shapes[0].fill, SvgPaint::CurrentColor);
+    assert_eq!(scene.intrinsic_size(), Some([24.0, 24.0]));
+}
+
+#[test]
+fn image_context_rejects_external_image_and_script() {
+    let src = "<svg viewBox=\"0 0 10 10\">\n  <image href=\"photo.png\" width=\"4\" height=\"4\" />\n  <script>alert(1)</script>\n</svg>";
+    let parsed = parse_svg_str_as_image(src);
+    assert!(parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.element == "image" && d.line == 2 && d.message.contains("external subresources")),
+        "{:?}", parsed.diagnostics);
+    assert!(parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.element == "script" && d.message.contains("unsupported SVG element")),
+        "{:?}", parsed.diagnostics);
+    assert!(parsed.scene.image_context);
+}
+
+#[test]
+fn image_context_allows_data_uri_raster_and_same_document_use() {
+    let src = r##"<svg viewBox="0 0 10 10">
+  <defs><rect id="r" width="4" height="4" /></defs>
+  <use href="#r" />
+  <image href="data:image/png;base64,AAAA" width="4" height="4" />
+</svg>"##;
+    let parsed = parse_svg_str_as_image(src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert!(parsed.scene.has_feature("use"));
+    assert!(parsed.scene.has_feature("image"));
+}
+
+#[test]
+fn intrinsic_size_prefers_root_attrs_then_viewbox_ratio() {
+    let both = parse_svg_str(r#"<svg width="48" height="32" viewBox="0 0 24 24"></svg>"#);
+    assert_eq!(both.scene.intrinsic_size(), Some([48.0, 32.0]));
+    assert_eq!(both.scene.width, Some(48.0));
+
+    let width_only = parse_svg_str(r#"<svg width="48" viewBox="0 0 24 12"></svg>"#);
+    assert_eq!(width_only.scene.intrinsic_size(), Some([48.0, 24.0]));
+
+    let viewbox_only = parse_svg_str(r#"<svg viewBox="0 0 24 12"></svg>"#);
+    assert_eq!(viewbox_only.scene.intrinsic_size(), Some([24.0, 12.0]));
+
+    let percentage = parse_svg_str(r#"<svg width="100%" height="100%" viewBox="0 0 24 12"></svg>"#);
+    assert_eq!(percentage.scene.width, None);
+    assert_eq!(percentage.scene.intrinsic_size(), Some([24.0, 12.0]));
+
+    let bare = parse_svg_str("<svg></svg>");
+    assert_eq!(bare.scene.intrinsic_size(), None);
+}
+
+#[test]
+fn local_svg_file_inside_image_element_is_rejected() {
+    let root = el(
+        "svg",
+        &[("viewBox", "0 0 10 10")],
+        vec![el(
+            "image",
+            &[("width", "10"), ("height", "10"), ("href", "icon.svg?v=2")],
+            vec![],
+        )],
+    );
+    let parsed = build_scene(&root);
+    assert!(parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.element == "image" && d.message.contains("SVG images inside `<image>`")),
+        "{:?}", parsed.diagnostics);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use morph_parser::{resolve_graph, ModuleGraph};
 
 /// Watched extensions: strict Morph/TS sources plus markup/style assets.
 /// JS-family files are intentionally excluded.
-const WATCH_EXTS: &[&str] = &["mx", "ts", "tsx", "html", "css"];
+const WATCH_EXTS: &[&str] = &["mx", "ts", "tsx", "html", "css", "svg"];
 /// Trailing-edge debounce: fire once the editor goes quiet this long.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Settle wait: file content hash stable across polls (mirrors `_wait_settle`).

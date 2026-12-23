@@ -1266,6 +1266,9 @@ mod tests {
         };
         let mut scene = morph_svg::SvgScene {
             view_box: Some([0.0, 0.0, 10.0, 10.0]),
+            width: None,
+            height: None,
+            image_context: true,
             preserve_aspect_ratio: Default::default(),
             shapes: Vec::new(),
             gradients: Vec::new(),
