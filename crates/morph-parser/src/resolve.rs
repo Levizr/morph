@@ -1208,13 +1208,28 @@ export default function Base() {
             module_ns_segments_from_base(&base, &base.join("public/x.mx")).unwrap()
         );
         // Parentheses are the only special characters allowed, and
-        // only as one balanced pair around a clean inner name.
-        for seg in ["(foo-bar)", "()", "((foo))", "(foo.bar)", "(foo", "foo)", "(foo bar)"] {
+        // only as one balanced pair around a lowercase inner name.
+        for seg in [
+            "(foo-bar)",
+            "()",
+            "((foo))",
+            "(foo.bar)",
+            "(foo",
+            "foo)",
+            "(foo bar)",
+            "(Public)",
+            "(fooBar2)",
+        ] {
             let err =
                 module_ns_segments_from_base(&base, &base.join(seg).join("route.mx")).unwrap_err();
             assert!(err.contains("not a valid route group"), "{seg}: {err}");
             assert!(err.contains("mx-naming"), "{seg}: {err}");
         }
+        // Lowercase letters, digits, and underscores are accepted.
+        assert_eq!(
+            module_ns_segments_from_base(&base, &base.join("(group2)/(a_b)/route.mx")).unwrap(),
+            vec!["group2", "a_b", "route"]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

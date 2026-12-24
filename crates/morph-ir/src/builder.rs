@@ -1052,11 +1052,12 @@ impl IRBuilder {
                 // across cache detach/restore). The mount prologue assigns
                 // each member from `__props` before building nodes.
                 let member = format!("ctx->{}", prop.name);
-                frame.vars.insert(prop.name.clone(), member.clone());
+                let local = prop.local_name().to_string();
+                frame.vars.insert(local.clone(), member.clone());
                 if !class.is_empty() {
-                    frame.types.insert(prop.name.clone(), class.clone());
+                    frame.types.insert(local.clone(), class.clone());
                 }
-                frame.prop_binds.insert(prop.name.clone(), format!("({member})"));
+                frame.prop_binds.insert(local, format!("({member})"));
                 let mut m = HashMap::new();
                 m.insert("name".into(), prop.name.clone());
                 m.insert("class".into(), class);
@@ -3390,6 +3391,9 @@ impl IRBuilder {
             if prop.name == "children" {
                 continue;
             }
+            // The body reads a renamed destructure by its local name
+            // (`{ title: t }` reads `t`); bind under that name.
+            let local = prop.local_name().to_string();
             match call.get(&prop.name) {
                 Some(value) => {
                     let expr = self.translate_call_prop(
@@ -3403,20 +3407,20 @@ impl IRBuilder {
                         line,
                         col,
                     )?;
-                    frame.vars.insert(prop.name.clone(), expr.clone());
+                    frame.vars.insert(local.clone(), expr.clone());
                     if !prop.is_function() {
                         let class = ts_type_class(&prop.prop_type);
                         if !class.is_empty() {
-                            frame.types.insert(prop.name.clone(), class);
+                            frame.types.insert(local.clone(), class);
                         }
                     }
-                    frame.prop_binds.insert(prop.name.clone(), format!("({expr})"));
+                    frame.prop_binds.insert(local.clone(), format!("({expr})"));
                 }
                 None if prop.optional => match prop_zero_value(prop) {
                     Some((expr, class)) => {
-                        frame.vars.insert(prop.name.clone(), expr.clone());
-                        frame.types.insert(prop.name.clone(), class);
-                        frame.prop_binds.insert(prop.name.clone(), format!("({expr})"));
+                        frame.vars.insert(local.clone(), expr.clone());
+                        frame.types.insert(local.clone(), class);
+                        frame.prop_binds.insert(local.clone(), format!("({expr})"));
                     }
                     None => {
                         anyhow::bail!(
@@ -6262,6 +6266,117 @@ fn reject_children_value(src: &str, frame: &InstanceFrame) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Collect every expression-bearing string of a component (JSX
+/// expressions/conditions/keys, prop values, consts, body statements,
+/// state/effect sources) for textual prop-read scans.
+fn collect_component_sources(comp: &morph_parser::MxComponent) -> Vec<String> {
+    fn prop_value(v: &morph_parser::JsxPropValue, out: &mut Vec<String>) {
+        match v {
+            morph_parser::JsxPropValue::Expr(s)
+            | morph_parser::JsxPropValue::Ref(s)
+            | morph_parser::JsxPropValue::Fn(s)
+            | morph_parser::JsxPropValue::Template(s) => out.push(s.clone()),
+            morph_parser::JsxPropValue::Style(map) => {
+                for val in map.values() {
+                    if let morph_parser::StyleValue::Expr(s) = val {
+                        out.push(s.clone());
+                    }
+                }
+            }
+            morph_parser::JsxPropValue::String(_) | morph_parser::JsxPropValue::Bool => {}
+        }
+    }
+    fn jsx(node: &morph_parser::JsxNode, out: &mut Vec<String>) {
+        match node {
+            morph_parser::JsxNode::Element { props, children, .. }
+            | morph_parser::JsxNode::Fragment { props, children, .. } => {
+                for v in props.values() {
+                    prop_value(v, out);
+                }
+                for child in children {
+                    jsx(child, out);
+                }
+            }
+            morph_parser::JsxNode::Expression(e) => out.push(e.clone()),
+            morph_parser::JsxNode::Conditional { condition, then_branch, else_branch, .. } => {
+                out.push(condition.clone());
+                then_branch.iter().chain(else_branch).for_each(|n| jsx(n, out));
+            }
+            morph_parser::JsxNode::List { array_expr, key_expr, item_template, .. } => {
+                out.push(array_expr.clone());
+                out.push(key_expr.clone());
+                jsx(item_template, out);
+            }
+            morph_parser::JsxNode::Text(_)
+            | morph_parser::JsxNode::Children
+            | morph_parser::JsxNode::LayoutSlot => {}
+        }
+    }
+    let mut out = Vec::new();
+    jsx(&comp.jsx, &mut out);
+    out.extend(comp.consts.iter().map(|c| c.rhs.clone()));
+    out.extend(comp.body_stmts.iter().cloned());
+    out.extend(comp.mutable_locals.iter().map(|m| m.init.clone()));
+    out.extend(comp.state_vars.iter().map(|s| s.init.clone()));
+    for e in &comp.effects {
+        out.push(e.callback.clone());
+        out.push(e.deps.clone());
+    }
+    out.extend(comp.inner_functions.iter().map(|f| f.source.clone()));
+    out.extend(comp.console_logs.iter().cloned());
+    out
+}
+
+/// First read of a layout's props parameter other than the `children`
+/// slot (`props.title`, `props["title"]`, or the whole `props` object),
+/// rendered for the error message. Layouts receive only `children`, so
+/// any other read would dangle at C++ time once the segment frame
+/// (which binds no props) rewrites it.
+fn layout_extra_prop_read(comp: &morph_parser::MxComponent) -> Option<String> {
+    let param = comp.props_param.as_str();
+    if param.is_empty() {
+        return None;
+    }
+    let param_chars: Vec<char> = param.chars().collect();
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    for src in collect_component_sources(comp) {
+        let code = code_without_literals(&src);
+        let chars: Vec<char> = code.chars().collect();
+        if chars.len() < param_chars.len() {
+            continue;
+        }
+        for start in 0..=chars.len() - param_chars.len() {
+            if chars[start..start + param_chars.len()] != param_chars[..] {
+                continue;
+            }
+            let before_ok = start == 0 || (!is_ident(chars[start - 1]) && chars[start - 1] != '.');
+            if !before_ok {
+                continue;
+            }
+            let after = start + param_chars.len();
+            match chars.get(after) {
+                Some('.') => {
+                    let mut end = after + 1;
+                    while end < chars.len() && is_ident(chars[end]) {
+                        end += 1;
+                    }
+                    let member: String = chars[after + 1..end].iter().collect();
+                    if member == "children" {
+                        continue;
+                    }
+                    if member.is_empty() {
+                        return Some(param.to_string());
+                    }
+                    return Some(format!("{param}.{member}"));
+                }
+                Some('[') => return Some(format!("{param}[...]")),
+                _ => return Some(param.to_string()),
+            }
+        }
+    }
+    None
+}
+
 /// Register and validate the layout chain for a wrapped build.
 ///
 /// Layouts are ordinary components with three extra rules: no
@@ -6302,6 +6417,29 @@ fn layout_component(
             anyhow::bail!(
                 "layout `{shown}` declares prop `{}` — layouts receive only `children`; route props stay on the page",
                 prop.name
+            );
+        }
+    }
+    if let Some(rest) = &comp.rest_prop {
+        anyhow::bail!(
+            "layout `{shown}` declares rest props `...{rest}` — layouts receive only `children`; route props stay on the page"
+        );
+    }
+    // Identifier-form layouts can read props they never declared
+    // (`props.title` in JSX, consts, handlers…): catch those here
+    // instead of emitting dangling identifiers into the segment.
+    if let Some(read) = layout_extra_prop_read(comp) {
+        anyhow::bail!(
+            "layout `{shown}` reads `{read}` — layouts receive only `children`; route props stay on the page"
+        );
+    }
+    // Reading the slot itself as a value (`kids.length`,
+    // `props.children.length`) is a slot misuse, not a missing slot.
+    let accessors = comp.children_accessors();
+    for src in collect_component_sources(comp) {
+        if let Some(acc) = find_children_accessor(&src, &accessors) {
+            anyhow::bail!(
+                "mx-component-children: layout `{shown}` reads `{acc}` as a runtime value — the children slot is compile-time only; render it directly as JSX or gate it"
             );
         }
     }
@@ -11412,6 +11550,7 @@ mod tests {
                 is_default: true,
                 props_param: String::new(),
                 props: Vec::new(),
+                rest_prop: None,
                 params: Vec::new(),
                 jsx: morph_parser::JsxNode::Text("hi".to_string()),
                 state_vars: vec![StateVar {
@@ -11810,6 +11949,7 @@ mod tests {
                 is_default: true,
                 props_param: String::new(),
                 props: Vec::new(),
+                rest_prop: None,
                 params: Vec::new(),
                 jsx: morph_parser::JsxNode::Element {
                     tag: "div".to_string(),
@@ -13436,7 +13576,7 @@ export default function Page() {
             "route.mx",
             "export default function Page() { return (<div>page</div>) }",
         );
-        let cases: [(&str, &str, &str); 4] = [
+        let cases: [(&str, &str, &str); 7] = [
             (
                 "windowconfig",
                 "export const windowConfig = { title: \"x\" }\nexport default function L({ children }: { children: MorphChildren }) { return (<div>{children}</div>) }",
@@ -13456,6 +13596,21 @@ export default function Page() {
                 "nodefault",
                 "export function L({ children }: { children: MorphChildren }) { return (<div>{children}</div>) }",
                 "no default-export component",
+            ),
+            (
+                "untypedidextra",
+                "export default function L(props) { return (<div>{props.title}{props.children}</div>) }",
+                "reads `props.title`",
+            ),
+            (
+                "typedidextra",
+                "export default function L(props: { children: MorphChildren }) { return (<div>{props.title}{props.children}</div>) }",
+                "reads `props.title`",
+            ),
+            (
+                "restprop",
+                "export default function L({ children, ...rest }: { children: MorphChildren }) { return (<div>{children}</div>) }",
+                "declares rest props `...rest`",
             ),
         ];
         for (name, layout_src, expect) in cases {
@@ -13484,6 +13639,102 @@ export default function Page() {
                 .unwrap_err();
             assert!(err.to_string().contains(expect), "{name}: {err}");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn layout_renamed_children_slot() {
+        let root = scratch("layoutrenamed");
+        // Typed and untyped renamed destructures both spell the slot.
+        for (name, layout_src) in [
+            (
+                "typed",
+                "export default function L({ children: kids }: { children: MorphChildren }) { return (<div className=\"shell\">{kids}</div>) }",
+            ),
+            (
+                "untyped",
+                "export default function L({ children: kids }) { return (<div className=\"shell\">{kids}</div>) }",
+            ),
+        ] {
+            let dir = root.join(name);
+            write_file(&dir, "layout.mx", layout_src);
+            write_file(
+                &dir,
+                "route.mx",
+                "export default function Page() { return (<div>pagebody</div>) }",
+            );
+            let mut graph = morph_parser::resolve_graph(&dir.join("route.mx"), &dir).unwrap();
+            let base = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            graph.set_ns_base(base.clone());
+            let mut layout_graph =
+                morph_parser::resolve_graph(&dir.join("layout.mx"), &dir).unwrap();
+            layout_graph.set_ns_base(base);
+            graph.merge(layout_graph);
+            let win = IRBuilder::new()
+                .build_route_with_layouts(
+                    &graph,
+                    &route_entry("/x"),
+                    &[dir.join("layout.mx")],
+                    &[],
+                    &HashMap::new(),
+                )
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let shell = &win.nodes[0];
+            assert_eq!(shell.node_type, "div", "{name}");
+            let page = &shell.children[0];
+            assert_eq!(page.node_type, "div", "{name}");
+            assert_eq!(page.children[0].text_content, "pagebody", "{name}");
+        }
+        // Materializing the renamed slot as a value is rejected as a
+        // slot misuse (not as a missing slot or a phantom prop).
+        let dir = root.join("misuse");
+        write_file(
+            &dir,
+            "layout.mx",
+            "export default function L({ children: kids }: { children: MorphChildren }) { return (<div>{kids.length}</div>) }",
+        );
+        write_file(
+            &dir,
+            "route.mx",
+            "export default function Page() { return (<div>pagebody</div>) }",
+        );
+        let mut graph = morph_parser::resolve_graph(&dir.join("route.mx"), &dir).unwrap();
+        let base = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        graph.set_ns_base(base.clone());
+        let mut layout_graph = morph_parser::resolve_graph(&dir.join("layout.mx"), &dir).unwrap();
+        layout_graph.set_ns_base(base);
+        graph.merge(layout_graph);
+        let err = IRBuilder::new()
+            .build_route_with_layouts(
+                &graph,
+                &route_entry("/x"),
+                &[dir.join("layout.mx")],
+                &[],
+                &HashMap::new(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("compile-time"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renamed_destructured_prop_binds_by_local_name() {
+        let root = scratch("renamedprop");
+        write_file(
+            &root,
+            "Card.mx",
+            "export default function Card({ title: t }: { title: string }) { return (<span>{t}</span>) }",
+        );
+        write_file(
+            &root,
+            "App.mx",
+            "import Card from './Card.mx'\nexport default function App() { return (<body><Card title=\"hi\" /></body>) }",
+        );
+        let graph = morph_parser::resolve_graph(&root.join("App.mx"), &root).unwrap();
+        let win = &IRBuilder::new().build_with_graph(&graph, &[], &HashMap::new()).unwrap()[0];
+        let span = find_node(&win.nodes[0], "span").expect("span");
+        let text = &span.children[0];
+        assert!(text.text_content == "hi" || text.reactive_text.contains("hi"), "{text:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -42,13 +42,14 @@ pub struct RouteEntry {
 /// Inner name of a valid route-group segment (`(security)` → `security`).
 ///
 /// A group is exactly `(inner)` where the inner name is nonempty
-/// `[A-Za-z0-9_]` with at least one alphanumeric. Parentheses are the
-/// only special characters allowed; anything else (`()`, `(foo-bar)`,
-/// `((foo))`, `(foo`, `foo)`) is not a group and fails validation.
+/// lowercase `[a-z0-9_]` with at least one alphanumeric. Parentheses are
+/// the only special characters allowed; anything else (`()`, `(foo-bar)`,
+/// `((foo))`, `(foo`, `foo)`, `(Public)`) is not a group and fails
+/// validation.
 pub fn route_group_inner(name: &str) -> Option<&str> {
     let inner = name.strip_prefix('(')?.strip_suffix(')')?;
     if inner.is_empty()
-        || !inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || !inner.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         || !inner.chars().any(|c| c.is_ascii_alphanumeric())
     {
         return None;
@@ -474,12 +475,36 @@ mod tests {
     }
 
     #[test]
+    fn route_group_names_and_invalid_segments() {
+        // Lowercase `[a-z0-9_]`, at least one alphanumeric; one balanced pair.
+        for valid in ["(public)", "(security2)", "(a_b)", "(123)"] {
+            assert!(route_group_inner(valid).is_some(), "{valid} should be a valid group");
+        }
+        for invalid in [
+            "(Public)",
+            "(PublicGroup)",
+            "(fooBar)",
+            "(_)",
+            "()",
+            "(foo-bar)",
+            "((foo))",
+            "(foo)(bar)",
+            "(foo",
+            "foo)",
+        ] {
+            assert!(route_group_inner(invalid).is_none(), "{invalid} must be rejected");
+        }
+    }
+
+    #[test]
     fn invalid_group_segments_are_an_error() {
         for (name, seg) in [
             ("bad-group-dash", "(foo-bar)"),
             ("bad-group-empty", "()"),
             ("bad-group-nested", "((foo))"),
             ("bad-group-dot", "(foo.bar)"),
+            ("bad-group-uppercase", "(Public)"),
+            ("bad-group-mixed-case", "(dashBoard2)"),
         ] {
             let root = write_tree(name, &[&format!("{seg}/route.mx")]);
             let routes = scan_routes(&root);

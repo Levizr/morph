@@ -710,24 +710,27 @@ fn css_rule_key(selector: &str, rule: &morph_parser::CssRule) -> String {
     format!("{selector}\n{decls}\n{:?}", rule.media)
 }
 
-/// Per-layer rules for the segmented build: layer *i* holds the rules
-/// unique to that layer (cumulative dedup against outer layers), so
-/// concatenating layers `..=i` yields exactly the ordered, deduped
-/// prefix a segment at depth *i* should see — the same list
-/// [`merge_css_layers`] would produce for those layers alone.
+/// Per-layer rules for the segmented build: each segment at depth *i*
+/// builds from the concatenation of layers `..=i`. Exact duplicates
+/// within one layer keep their last position; duplicates across layers
+/// must stay in both layers — an outer segment still needs the outer
+/// copy, while the inner segment needs the duplicate at its later
+/// cascade position so equal-specificity rules after it do not win.
 pub(crate) fn layered_css_rules(
     layers: &[CollectedCss],
 ) -> Vec<Vec<(String, morph_parser::CssRule)>> {
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     layers
         .iter()
         .map(|layer| {
-            layer
-                .rules
-                .iter()
-                .filter(|(selector, rule)| seen.insert(css_rule_key(selector, rule)))
-                .cloned()
-                .collect()
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut kept: Vec<(String, morph_parser::CssRule)> = Vec::new();
+            for (selector, rule) in layer.rules.iter().rev() {
+                if seen.insert(css_rule_key(selector, rule)) {
+                    kept.push((selector.clone(), rule.clone()));
+                }
+            }
+            kept.reverse();
+            kept
         })
         .collect()
 }
@@ -736,9 +739,10 @@ pub(crate) fn layered_css_rules(
 ///
 /// Order is the cascade's tie-breaker: normal specificity still wins
 /// first, then the later layer (inner layout over outer, page over
-/// layout, components over the page). Exact duplicates (a shared
-/// component stylesheet collected by two layers) keep their first
-/// position — identical declarations cannot change the winner.
+/// layout, components over the page). Exact duplicates keep their
+/// *last* occurrence: identical declarations at a later position must
+/// retain that later cascade position (an inner copy dropped in favor
+/// of the outer position would lose ties to rules emitted between them).
 pub(crate) fn merge_css_layers(
     layers: Vec<CollectedCss>,
 ) -> (
@@ -746,17 +750,12 @@ pub(crate) fn merge_css_layers(
     std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>>,
     Vec<(String, String)>,
 ) {
-    let mut rules: Vec<(String, morph_parser::CssRule)> = Vec::new();
-    let mut seen_rules: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut all_rules: Vec<(String, morph_parser::CssRule)> = Vec::new();
     let mut keyframes: std::collections::HashMap<String, Vec<morph_parser::CssKeyframe>> =
         std::collections::HashMap::new();
     let mut remote: Vec<(String, String)> = Vec::new();
     for layer in layers {
-        for (selector, rule) in layer.rules {
-            if seen_rules.insert(css_rule_key(&selector, &rule)) {
-                rules.push((selector, rule));
-            }
-        }
+        all_rules.extend(layer.rules);
         for (name, kfs) in layer.keyframes {
             let entry = keyframes.entry(name).or_default();
             for kf in kfs {
@@ -773,6 +772,14 @@ pub(crate) fn merge_css_layers(
             }
         }
     }
+    let mut seen_rules: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut rules: Vec<(String, morph_parser::CssRule)> = Vec::with_capacity(all_rules.len());
+    for (selector, rule) in all_rules.into_iter().rev() {
+        if seen_rules.insert(css_rule_key(&selector, &rule)) {
+            rules.push((selector, rule));
+        }
+    }
+    rules.reverse();
     (rules, keyframes, remote)
 }
 
@@ -1117,6 +1124,79 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["util.ts".to_string(), "widget.tsx".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn css_layers_keep_last_duplicate_for_cascade_ties() {
+        fn layer(rules: &[(&str, &str, &str)]) -> CollectedCss {
+            CollectedCss {
+                rules: rules
+                    .iter()
+                    .map(|(selector, prop, val)| {
+                        (
+                            (*selector).to_string(),
+                            morph_parser::CssRule {
+                                selector: (*selector).to_string(),
+                                properties: vec![((*prop).to_string(), (*val).to_string())],
+                                media: None,
+                            },
+                        )
+                    })
+                    .collect(),
+                keyframes: std::collections::HashMap::new(),
+                remote: Vec::new(),
+            }
+        }
+        fn winning_color(rules: &[(String, morph_parser::CssRule)]) -> Option<String> {
+            let mut winner = None;
+            for (selector, rule) in rules {
+                if selector == ".a" || selector == ".b" {
+                    for (prop, val) in &rule.properties {
+                        if prop == "color" {
+                            winner = Some(val.clone());
+                        }
+                    }
+                }
+            }
+            winner
+        }
+        // Outer `.a{red}` then `.b{green}`; inner `.b{blue}` then the
+        // same `.a{red}`. On `.a.b` the inner duplicate is emitted after
+        // `.b{blue}` and must win; dropping it at the outer position
+        // would leave blue as the last equal-specificity declaration.
+        let outer = layer(&[(".a", "color", "red"), (".b", "color", "green")]);
+        let inner = layer(&[(".b", "color", "blue"), (".a", "color", "red")]);
+
+        let (merged, _, _) = merge_css_layers(vec![
+            CollectedCss {
+                rules: outer.rules.clone(),
+                keyframes: std::collections::HashMap::new(),
+                remote: Vec::new(),
+            },
+            CollectedCss {
+                rules: inner.rules.clone(),
+                keyframes: std::collections::HashMap::new(),
+                remote: Vec::new(),
+            },
+        ]);
+        assert_eq!(winning_color(&merged).as_deref(), Some("red"), "{merged:?}");
+        assert_eq!(merged.len(), 3, "{merged:?}");
+
+        let layers = layered_css_rules(&[outer, inner]);
+        let prefix: Vec<(String, morph_parser::CssRule)> =
+            layers.iter().flat_map(|l| l.iter().cloned()).collect();
+        assert_eq!(prefix.len(), 4, "{prefix:?}");
+        assert_eq!(winning_color(&prefix).as_deref(), Some("red"), "{prefix:?}");
+
+        // Within one layer, an earlier duplicate is dropped in favor of
+        // its last occurrence so intervening rules keep their order.
+        let within = layered_css_rules(&[layer(&[
+            (".a", "color", "red"),
+            (".b", "color", "blue"),
+            (".a", "color", "red"),
+        ])]);
+        assert_eq!(within[0].len(), 2, "{within:?}");
+        assert_eq!(within[0].last().unwrap().0, ".a", "{within:?}");
     }
 
     #[test]

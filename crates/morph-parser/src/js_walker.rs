@@ -310,7 +310,12 @@ fn parse_props_annotation(ann: &str) -> Vec<ComponentProp> {
         let (optional, rest) =
             rest.strip_prefix('?').map_or((false, rest), |r| (true, r.trim_start()));
         let Some(ty) = rest.strip_prefix(':') else { continue };
-        props.push(ComponentProp { name, prop_type: ty.trim().to_string(), optional });
+        props.push(ComponentProp {
+            name: name.clone(),
+            local: name,
+            prop_type: ty.trim().to_string(),
+            optional,
+        });
     }
     props
 }
@@ -1386,7 +1391,7 @@ impl<'src> MxWalker<'src> {
             return;
         }
 
-        let (props_param, props) = self.component_props(&func.params);
+        let (props_param, props, rest_prop) = self.component_props(&func.params);
         let params: Vec<String> = props.iter().map(|p| p.name.clone()).collect();
 
         let state_vars = self.state_vars_from_body(body);
@@ -1421,6 +1426,7 @@ impl<'src> MxWalker<'src> {
             is_default,
             props_param,
             props,
+            rest_prop,
             params,
             jsx,
             state_vars,
@@ -1485,7 +1491,7 @@ impl<'src> MxWalker<'src> {
         if name.is_empty() {
             return;
         }
-        let (props_param, props) = self.component_props(&arrow.params);
+        let (props_param, props, rest_prop) = self.component_props(&arrow.params);
         let body = arrow.body.as_function_body();
         let previous = self.spread_scope.replace(self.spread_scope_for(
             &name,
@@ -1566,6 +1572,7 @@ impl<'src> MxWalker<'src> {
             is_default,
             props_param,
             props,
+            rest_prop,
             params,
             jsx,
             state_vars,
@@ -1599,39 +1606,58 @@ impl<'src> MxWalker<'src> {
         }
     }
 
-    /// Declared props from a component's first parameter.
-    fn component_props(&self, params: &FormalParameters) -> (String, Vec<ComponentProp>) {
+    /// Declared props from a component's first parameter: the props
+    /// parameter name (identifier form), the declared props, and the
+    /// local name of a destructured `...rest` binding when present.
+    /// A renamed destructure (`{ title: t }`) declares prop `title`
+    /// bound to local `t`.
+    fn component_props(
+        &self,
+        params: &FormalParameters,
+    ) -> (String, Vec<ComponentProp>, Option<String>) {
         let Some(first) = params.items.first() else {
-            return (String::new(), Vec::new());
+            return (String::new(), Vec::new(), None);
         };
         let ann_src = first.type_annotation.as_ref().map(|t| self.span_text(t.span).to_string());
         match &first.pattern {
             BindingPattern::BindingIdentifier(id) => {
                 let name = id.name.to_string();
                 let props = ann_src.map(|s| parse_props_annotation(&s)).unwrap_or_default();
-                (name, props)
+                (name, props, None)
             }
             BindingPattern::ObjectPattern(obj) => {
-                let pattern_names: Vec<String> = obj
+                // (prop name, local binding name) per pattern property.
+                let pattern_props: Vec<(String, String)> = obj
                     .properties
                     .iter()
                     .filter_map(|prop| {
-                        if let BindingPattern::BindingIdentifier(id) = &prop.value {
-                            Some(id.name.to_string())
-                        } else {
-                            None
-                        }
+                        let BindingPattern::BindingIdentifier(id) = &prop.value else {
+                            return None;
+                        };
+                        let local = id.name.to_string();
+                        let key_name = match &prop.key {
+                            PropertyKey::StaticIdentifier(k) => Some(k.name.to_string()),
+                            PropertyKey::Identifier(k) => Some(k.name.to_string()),
+                            PropertyKey::StringLiteral(k) => Some(k.value.to_string()),
+                            _ => None,
+                        };
+                        Some((key_name.unwrap_or_else(|| local.clone()), local))
                     })
                     .collect();
                 let ann_props = ann_src.map(|s| parse_props_annotation(&s)).unwrap_or_default();
-                let mut props: Vec<ComponentProp> = pattern_names
+                let mut props: Vec<ComponentProp> = pattern_props
                     .iter()
-                    .map(|n| {
-                        ann_props.iter().find(|a| &a.name == n).cloned().unwrap_or(ComponentProp {
-                            name: n.clone(),
-                            prop_type: String::new(),
-                            optional: false,
-                        })
+                    .map(|(name, local)| {
+                        ann_props
+                            .iter()
+                            .find(|a| &a.name == name)
+                            .map(|a| ComponentProp { local: local.clone(), ..a.clone() })
+                            .unwrap_or(ComponentProp {
+                                name: name.clone(),
+                                local: local.clone(),
+                                prop_type: String::new(),
+                                optional: false,
+                            })
                     })
                     .collect();
                 for a in ann_props {
@@ -1639,9 +1665,16 @@ impl<'src> MxWalker<'src> {
                         props.push(a);
                     }
                 }
-                (String::new(), props)
+                let rest_prop = obj.rest.as_ref().and_then(|rest| {
+                    if let BindingPattern::BindingIdentifier(id) = &rest.argument {
+                        Some(id.name.to_string())
+                    } else {
+                        None
+                    }
+                });
+                (String::new(), props, rest_prop)
             }
-            _ => (String::new(), Vec::new()),
+            _ => (String::new(), Vec::new(), None),
         }
     }
 
@@ -3746,6 +3779,39 @@ mod walker_tests {
     }
 
     #[test]
+    fn renamed_destructured_props_keep_prop_name_and_local() {
+        // `{ title: t }` declares prop `title` bound to local `t`;
+        // recording the local as the prop name broke call-site
+        // matching (and layout `children` validation) outright.
+        let s = parse(
+            "export function C({ title: t, children: kids }: { title: string, children: MorphChildren }) { return (<div>{t}{kids}</div>) }",
+        );
+        let c = &s.components[0];
+        assert_eq!(c.params, vec!["title", "children"], "{c:?}");
+        assert_eq!(c.props[0].name, "title");
+        assert_eq!(c.props[0].local_name(), "t");
+        assert_eq!(c.props[0].prop_type, "string");
+        assert_eq!(c.props[1].name, "children");
+        assert_eq!(c.props[1].local_name(), "kids");
+        assert!(c.children_accessors().iter().any(|a| a == "kids"), "{:?}", c.children_accessors());
+        assert!(crate::ast_types::jsx_contains_children(&c.jsx), "{:?}", c.jsx);
+
+        // Untyped renamed destructure declares the same prop/local pair.
+        let s = parse("export function C({ children: kids }) { return (<div>{kids}</div>) }");
+        let c = &s.components[0];
+        assert_eq!(c.props.len(), 1, "{c:?}");
+        assert_eq!(c.props[0].name, "children");
+        assert_eq!(c.props[0].local_name(), "kids");
+
+        // A rest binding is recorded instead of silently dropped.
+        let s = parse(
+            "export function C({ children, ...rest }: { children: MorphChildren }) { return (<div>{children}</div>) }",
+        );
+        let c = &s.components[0];
+        assert_eq!(c.rest_prop.as_deref(), Some("rest"), "{c:?}");
+    }
+
+    #[test]
     fn untyped_and_empty_params() {
         let s = parse(
             "export function A(props) { return (<div/>) }\nexport function B() { return (<span/>) }",
@@ -3872,7 +3938,13 @@ mod walker_tests {
     #[test]
     fn prop_fn_type_detection() {
         let f = |t: &str| {
-            ComponentProp { name: "p".into(), prop_type: t.into(), optional: false }.is_function()
+            ComponentProp {
+                name: "p".into(),
+                local: String::new(),
+                prop_type: t.into(),
+                optional: false,
+            }
+            .is_function()
         };
         assert!(f("(v: number) => void"));
         assert!(f("() => void"));

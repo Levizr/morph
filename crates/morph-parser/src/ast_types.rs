@@ -175,11 +175,23 @@ pub struct CppImport {
 #[derive(Debug, Clone)]
 pub struct ComponentProp {
     pub name: String,
+    /// Local binding name for a destructured prop (`{ title: t }` binds
+    /// `t`); empty means the local is `name` itself.
+    pub local: String,
     pub prop_type: String,
     pub optional: bool,
 }
 
 impl ComponentProp {
+    /// Name the component body reads this prop by.
+    pub fn local_name(&self) -> &str {
+        if self.local.is_empty() {
+            &self.name
+        } else {
+            &self.local
+        }
+    }
+
     /// Best-effort check for callable prop types.
     pub fn is_function(&self) -> bool {
         let t = self.prop_type.trim();
@@ -217,6 +229,9 @@ pub struct MxComponent {
     pub props_param: String,
     /// Declared props; empty when the component takes no props or is untyped.
     pub props: Vec<ComponentProp>,
+    /// Local name of a destructured `...rest` props binding
+    /// (`{ children, ...rest }`); `None` when the pattern has no rest.
+    pub rest_prop: Option<String>,
     /// Declared prop names, derived from `props`.
     pub params: Vec<String>,
     pub jsx: JsxNode,
@@ -257,11 +272,17 @@ impl MxComponent {
     /// slot (it is substituted at compile time, never a JS value).
     pub fn children_accessors(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        if self.prop("children").is_some() {
+        if let Some(children) = self.prop("children") {
             if !self.props_param.is_empty() {
                 out.push(format!("{}.children", self.props_param));
             }
             out.push("children".to_string());
+            // Renamed destructure (`{ children: kids }`): the local
+            // name is the slot accessor the body reads.
+            let local = children.local_name();
+            if local != "children" && !out.iter().any(|a| a == local) {
+                out.push(local.to_string());
+            }
         } else if !self.props_param.is_empty() && self.props.is_empty() {
             // Untyped `props` parameter: `props.children` is the slot.
             out.push(format!("{}.children", self.props_param));

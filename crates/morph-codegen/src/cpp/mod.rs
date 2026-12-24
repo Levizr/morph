@@ -3183,7 +3183,7 @@ static void __morph_teardown_stack(WID wid) {
     if (!win) return false;
     if (!__g_morph_seg_close.count(wid)) {
         __g_morph_seg_close.insert(wid);
-        wm.onClose(wid, [wid]() { __morph_teardown_stack(wid); });
+        wm.onClose(wid, [wid]() { __g_morph_seg_close.erase(wid); __morph_teardown_stack(wid); });
     }
     if (__g_morph_segments.find(wid) == __g_morph_segments.end()) {
         if (kMorphPageCache != 0) {
@@ -3390,6 +3390,16 @@ pub fn generate_window_helpers(
                 .to_string(),
         );
         out.push("        __g_morph_segments.erase(wid);".to_string());
+        // The parked page segment's MountHandle is still in the WM slot
+        // with its teardown guard cleared; drop it (no-op teardown) so a
+        // restored cached layout-free page installs its own handle
+        // cleanly. Restore before mounting fresh so page state survives
+        // seg → nonseg round trips too.
+        out.push("        wm.clearMount(wid);".to_string());
+        out.push(
+            "        if (kMorphPageCache != 0 && wm.restorePage(wid, rid, props)) return true;"
+                .to_string(),
+        );
         out.push("        return __morph_mount_into(win.get(), wid, rid, props);".to_string());
         out.push("    }".to_string());
     }
@@ -5395,6 +5405,15 @@ mod tests {
         assert!(
             helpers.contains("if (page.alive) *page.alive = true;"),
             "restored cached page re-arms the mount-handle teardown guard: {helpers}"
+        );
+        assert!(
+            helpers.contains("__g_morph_seg_close.erase(wid);")
+                && helpers.contains("wm.onClose(wid, [wid]()"),
+            "close handler clears the WID marker and tears down the stack: {helpers}"
+        );
+        assert!(
+            helpers.contains("kMorphPageCache != 0 && wm.restorePage(wid, rid, props)"),
+            "segmented → layout-free navigation restores cached pages: {helpers}"
         );
     }
 
