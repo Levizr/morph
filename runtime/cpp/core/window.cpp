@@ -826,14 +826,131 @@ void MorphWindow::show()
     m_visible = true;
     m_pendingRender = true;
     if (m_handle)
+    {
+        // Pair for `hide()`: leaving the dock (iconified) needs an
+        // explicit de-iconify before the window can be mapped again.
+        // On X11, `glfwRestoreWindow` can block indefinitely when
+        // called during rapid iconify/de-iconify cycling (observed
+        // frozen main thread inside it after rapid hide/show
+        // toggles); mapping the window de-iconifies it just the
+        // same. Wayland has no map-deiconifies equivalent, so it
+        // still goes through the restore request there.
+        if (glfwGetWindowAttrib(m_handle, GLFW_ICONIFIED)
+            && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND)
+            glfwRestoreWindow(m_handle);
         glfwShowWindow(m_handle);
+    }
 }
 
 void MorphWindow::hide()
 {
-    m_visible = false;
+    // Morph's `win.hide()` is dock-preserving: instead of unmapping
+    // the window entirely (which removes its taskbar/dock entry and
+    // strands it — nothing left for the user to click to get it
+    // back), it iconifies like `minimize()`. The window stays in the
+    // dock/taskbar and `show()` de-iconifies it. A window created
+    // hidden (`visible: false`) is already withdrawn and stays so.
+    // `m_visible` intentionally stays true while iconified: the
+    // window is shown, just minimized (`isMinimized()` distinguishes).
+    if (!m_visible)
+        return;
+    if (m_handle && glfwGetWindowAttrib(m_handle, GLFW_ICONIFIED))
+        return;
     if (m_handle)
-        glfwHideWindow(m_handle);
+        glfwIconifyWindow(m_handle);
+}
+
+// Electron-style placement controls. All are handle-guarded no-ops for
+// headless windows (no GLFW handle yet); state queries then read false.
+void MorphWindow::maximize()
+{
+    if (m_handle)
+        glfwMaximizeWindow(m_handle);
+}
+
+void MorphWindow::unmaximize()
+{
+    // GLFW has no separate un-maximize: restore exits maximized (and
+    // minimized) the same way, which is what callers want here.
+    if (m_handle)
+        glfwRestoreWindow(m_handle);
+}
+
+void MorphWindow::minimize()
+{
+    if (m_handle)
+        glfwIconifyWindow(m_handle);
+}
+
+void MorphWindow::restore()
+{
+    if (m_handle)
+    {
+        // Exiting the maximized state needs the restore request on
+        // every platform; de-iconifying shares `show()`'s path (see
+        // the X11 note there — a bare restore request during rapid
+        // iconify cycling can block the main thread).
+        if (glfwGetWindowAttrib(m_handle, GLFW_MAXIMIZED)
+            || glfwGetPlatform() == GLFW_PLATFORM_WAYLAND)
+            glfwRestoreWindow(m_handle);
+        show();
+    }
+}
+
+void MorphWindow::focus()
+{
+    if (m_handle)
+        glfwFocusWindow(m_handle);
+}
+
+bool MorphWindow::isMaximized() const
+{
+    return m_handle && glfwGetWindowAttrib(m_handle, GLFW_MAXIMIZED);
+}
+
+bool MorphWindow::isMinimized() const
+{
+    return m_handle && glfwGetWindowAttrib(m_handle, GLFW_ICONIFIED);
+}
+
+bool MorphWindow::isFocused() const
+{
+    return m_handle && glfwGetWindowAttrib(m_handle, GLFW_FOCUSED);
+}
+
+void MorphWindow::setFullScreen(bool fullScreen)
+{
+    if (!m_handle)
+    {
+        m_fullScreen = fullScreen;
+        return;
+    }
+    if (fullScreen == m_fullScreen)
+        return;
+    if (fullScreen)
+    {
+        int x = 0, y = 0;
+        position(x, y);
+        m_savedX = x;
+        m_savedY = y;
+        m_savedW = m_width;
+        m_savedH = m_height;
+        GLFWmonitor *monitor = glfwGetWindowMonitor(m_handle);
+        if (!monitor)
+            monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+        if (mode)
+            glfwSetWindowMonitor(m_handle, monitor, 0, 0, mode->width, mode->height,
+                                 mode->refreshRate);
+        m_fullScreen = true;
+    }
+    else
+    {
+        glfwSetWindowMonitor(m_handle, nullptr, m_savedX, m_savedY,
+                             m_savedW > 0 ? m_savedW : m_width,
+                             m_savedH > 0 ? m_savedH : m_height, 0);
+        m_fullScreen = false;
+    }
 }
 
 // Dirty-tree helpers are declared in window.h and shared with the flash renderer.

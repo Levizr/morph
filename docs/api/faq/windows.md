@@ -107,7 +107,7 @@ Yes: `win.title = "New title"`, and read it with `win.title`.
 
 ## Can I call `win.focus()`, `win.resize()`, or use `win["title"]`?
 
-No. The member set is closed. Unsupported members, computed access, and unknown events fail `morph check` with `mx-window-member`.
+`win.focus()` (plus `maximize()`, `minimize()`, `setFullScreen()`, and the `is*()` state queries) is supported — see the [Window API](../windows.md#handle-api). `win.resize()` and computed access like `win["title"]` are not: the member set is closed, and unsupported members, computed access, and unknown events fail `morph check` with `mx-window-member`.
 
 ## How do I navigate inside a window?
 

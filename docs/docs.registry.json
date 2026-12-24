@@ -1172,7 +1172,7 @@
         "file": "api/windows",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Window API: new Window with route config and data props, useWindow handle access, late-assigned handles, navigate/close/show/hide/closed/title/on-close, persistent layout segments during navigation, lifecycle safety, and scope rules.",
+        "description": "Window API: new Window with route config and data props, useWindow handle access, late-assigned handles, navigate/close/show/hide/minimize/maximize/fullscreen/focus/closed/title/on-close, persistent layout segments during navigation, lifecycle safety, and scope rules.",
         "keywords": [
           "morph Window",
           "morph useWindow",
@@ -2038,7 +2038,7 @@
         "file": "errors/mx-window-member",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Fix mx-window-member: unsupported members on Window handles, late-assigned `let win` bindings, supported navigate/close/show/hide/on/title/closed API, and native fallbacks.",
+        "description": "Fix mx-window-member: unsupported members on Window handles, late-assigned `let win` bindings, supported navigate/close/show/hide/maximize/minimize/restore/focus/setFullScreen/on/title/closed API, and native fallbacks.",
         "keywords": [
           "mx-window-member",
           "morph window handle member",

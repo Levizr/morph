@@ -30,6 +30,7 @@ settings.show()
 | `config.title` | `string` | Same fallback chain as size. |
 | `config.id` | `string` | Optional explicit id (`a-z 0-9 - _`, must not start with a digit). Addressable via `useWindow(id)`. |
 | `config.data` | `object` | Delivered to the page component as `props`. |
+| `config.fullscreen` | `boolean` | Open fullscreen on the window's monitor; `win.setFullScreen(false)` later restores the previous size/position. |
 | `config.parent` | `handle` / `string` | Owner window: a handle (`parent: main`), an explicit id (`parent: "win1"`), a route (`parent: "/a"` → focused window on it), `"auto"` (focused window), or omitted/`null` (independent top-level — survives other closes). |
 | `config.modal` | `boolean` | `true` blocks every other window's close while open (requires a resolvable parent — hard error otherwise). |
 | `config.role` | `string` | Presentation hint only (`"default"`, `"dialog"`, `"popup"`); never gates behavior. Unknown roles fail the build. |
@@ -122,12 +123,20 @@ be created in an event handler or only after some condition becomes true.
 |---|---|
 | `win.navigate("/settings", { theme: "dark" })` | Swap this window's page. Returns `false` if closed. By default the old page's state is destroyed (fresh mount); with [`navigation.cache`](../guides/windows-and-routing.md#page-cache) the old page is detached and restores on return. Shared [`layout.mx` segments](../guides/layouts.md#persistent-state) stay mounted across the navigation while divergent layout suffixes unmount. The window itself (size, position, id) is untouched. |
 | `win.close()` | Destroy the window. Safe no-op if already closed. |
-| `win.show()` / `win.hide()` | Visibility without destroying. |
+| `win.show()` / `win.hide()` | Visibility without destroying: `hide()` sends the window to the dock/taskbar (iconified — it keeps its dock entry, so clicking it there brings it back), `show()` restores it. The window and its state survive either way. |
+| `win.minimize()` / `win.restore()` | Same dock behavior with explicit names: iconify to the dock/taskbar, and restore from minimized (or maximized) state. |
+| `win.maximize()` / `win.unmaximize()` | Maximize to the monitor work area / return to the previous size. |
+| `win.focus()` | Raise and give keyboard focus to the window. |
+| `win.setFullScreen(true/false)` | Enter fullscreen on the window's monitor / exit back to the saved size and position. Also `new Window(route, { fullscreen: true })`. |
+| `win.isVisible()` | `false` only for closed windows (and windows created hidden that were never shown); minimized/hidden-to-dock windows still read `true` — query `isMinimized()` for that state. |
+| `win.isMaximized()` / `win.isMinimized()` / `win.isFocused()` / `win.isFullScreen()` | Live placement/focus state. All read `false` on closed windows. |
 | `win.closed` | `true` once closed — by you **or** by the user (X button, task manager). |
 | `win.title` / `win.title = "…"` | Live title read + write. |
 | `win.on('close', () => { … })` | Fires for **any** close, including user-initiated. Only `'close'` is supported. |
 
-The member set is closed. Anything else — `win.focus()`, `win.ready()`, computed access like `win["title"]` — fails `morph check` with [`mx-window-member`](../errors/mx-window-member.md) instead of emitting invalid C++.
+> **Hide vs. minimize:** in Morph both send the window to the dock/taskbar (iconified) and keep its entry there — one-click restore from the dock, and `show()`/`restore()` do the same job programmatically. (Electron's `hide()` instead unmaps the window entirely; Morph deliberately does not, because a hidden window with no dock entry and no tray API is unreachable.)
+
+The member set is closed. Anything else — `win.ready()`, computed access like `win["title"]` — fails `morph check` with [`mx-window-member`](../errors/mx-window-member.md) instead of emitting invalid C++.
 
 ```tsx
 const win = useWindow()
@@ -160,4 +169,4 @@ Windows are owned by the **registry, not by your handle**. The user can always d
 
 ## What's next
 
-`Window.ready()`, `resize`/`focus` events, and `App.quit()` are planned — see [Q: Windows?](../faq/q-windows.md). Page keep-alive is available today via [`navigation.cache`](../guides/windows-and-routing.md#page-cache).
+`Window.ready()`, `resize`/`focus`/`move` events, and `App.quit()` are planned — see [Q: Windows?](../faq/q-windows.md). Page keep-alive is available today via [`navigation.cache`](../guides/windows-and-routing.md#page-cache).

@@ -433,6 +433,18 @@ impl<'a> CppEmitter<'a> {
             // so the {var} local below is setup-only — it is reset() at
             // the end of this window's block.
             code.push_str(&format!("wm.registerWindow({wid}, {var});\n"));
+            // The entry window (wid 0, route "/") mounts its static tree
+            // here instead of through `mount_kRoot`, so nothing else
+            // registers its MountHandle — without this, route lookup
+            // (`widForRoute`) cannot resolve the entry window at all
+            // and `useWindow("/").show()` no-ops on it. Segmented
+            // entries skip the static tree and get their mount from the
+            // layout-stack startup instead.
+            if wid == 0 && !suppress_static {
+                code.push_str(
+                    "wm.setMount(0, MountHandle{0, nullptr, []{}, JsObject{}});\n",
+                );
+            }
             code.push_str(&format!(
                 "wm.registerAlias(\"{}\", {wid});\n",
                 win.window_id.replace('\\', "\\\\").replace('"', "\\\"")
@@ -3371,6 +3383,10 @@ pub fn generate_window_helpers(
     out.push("        return kInvalidWid;".to_string());
     out.push("    }".to_string());
     out.push("    wm.open(wid);".to_string());
+    out.push(
+        "    if (opts.has(\"fullscreen\") && opts.get(\"fullscreen\").as_bool()) win->setFullScreen(true);"
+            .to_string(),
+    );
     out.push("    return wid;".to_string());
     out.push("}".to_string());
     out.push("bool __morph_navigate_window(WID wid, int rid, const JsObject& props) {".to_string());
@@ -3429,6 +3445,7 @@ pub fn generate_window_helpers(
         "    if (cfg.parent != kInvalidWid) opts.set(\"parent\", JsValue(cfg.parent));".to_string(),
     );
     out.push("    if (cfg.modal) opts.set(\"modal\", JsValue(true));".to_string());
+    out.push("    if (cfg.fullscreen) opts.set(\"fullscreen\", JsValue(true));".to_string());
     out.push("    if (cfg.role != 0) opts.set(\"role\", JsValue(cfg.role));".to_string());
     out.push("    return __morph_create_window(rid, opts);".to_string());
     out.push("}".to_string());
@@ -3909,6 +3926,46 @@ fn generate_self_test(windows: &[IRWindow], routes: &[RouteEntry]) -> String {
         lines.push("    __wm.noteFollowMoved(906);".to_string());
         lines.push(
             "    check(__wm.exists(905) && __wm.exists(906), \"own:follow-noop-headless\");"
+                .to_string(),
+        );
+        // Placement controls (maximize/minimize/focus/fullscreen): all
+        // handle-guarded headless no-ops; the fullscreen flag and the
+        // show/hide flag still round-trip, and queries on missing
+        // windows read false instead of crashing.
+        lines.push("    __wm.open(905);".to_string());
+        lines.push("    check(__wm.isVisible(905), \"window:open-visible\");".to_string());
+        lines.push("    __wm.hide(905);".to_string());
+        // `hide()` iconifies (dock-preserving) rather than destroying
+        // or withdrawing: headless it is a handle-guarded no-op, so
+        // the window survives and still reads visible.
+        lines.push("    check(__wm.exists(905) && __wm.isVisible(905), \"window:hide-keeps-window\");".to_string());
+        lines.push("    __wm.open(905);".to_string());
+        lines.push("    __wm.maximize(905); __wm.unmaximize(905);".to_string());
+        lines.push("    __wm.minimize(905); __wm.restore(905); __wm.focus(905);".to_string());
+        lines.push(
+            "    check(!__wm.isMaximized(905) && !__wm.isMinimized(905) && !__wm.isFocused(905), \"window:headless-state-queries\");"
+                .to_string(),
+        );
+        lines.push("    __wm.setFullScreen(905, true);".to_string());
+        lines.push("    check(__wm.isFullScreen(905), \"window:fullscreen-on\");".to_string());
+        lines.push("    __wm.setFullScreen(905, false);".to_string());
+        lines.push("    check(!__wm.isFullScreen(905), \"window:fullscreen-off\");".to_string());
+        lines.push("    __wm.maximize(999); __wm.minimize(999); __wm.focus(999);".to_string());
+        lines.push("    __wm.setFullScreen(999, true);".to_string());
+        lines.push(
+            "    check(!__wm.isMaximized(999) && !__wm.isFullScreen(999) && !__wm.isVisible(999), \"window:missing-window-queries\");"
+                .to_string(),
+        );
+        // Route lookup must resolve a live mounted window that never
+        // received a focus event (entry windows on desktops that do
+        // not autofocus new windows) — the focus-order scan alone
+        // returned kInvalidWid there and `useWindow(route).show()`
+        // silently no-opped on hidden windows.
+        lines.push(
+            "    __wm.setMount(906, MountHandle{5, nullptr, []{}, JsObject{}});".to_string(),
+        );
+        lines.push(
+            "    check(__wm.widForRoute(5) == 906, \"window:route-fallback-unfocused\");"
                 .to_string(),
         );
         lines.push("    check(__wm.close(905), \"own:owner-close-cascades\");".to_string());

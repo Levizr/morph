@@ -17,7 +17,15 @@ void Compositor::start() {
 
 void Compositor::stop() {
     m_running.store(false);
-    if (m_channel) m_channel->frameCv.notify_all();
+    if (m_channel) {
+        // Lock before notifying (see FrameChannel::notifyFramePending):
+        // an unlocked notify can land between the wait predicate check
+        // and the park, stranding `join()` below forever.
+        {
+            std::lock_guard<std::mutex> lock(m_channel->wakeMutex);
+        }
+        m_channel->frameCv.notify_all();
+    }
     if (m_thread.joinable()) m_thread.join();
 }
 
@@ -91,8 +99,12 @@ void Compositor::run() {
 
         // Publish completion even for a null front frame: a presenter that
         // committed before the first flatten must never park forever.
+        // Store + notify under `wakeMutex` (same lost-wakeup guard as
+        // `notifyFramePending`): the presenter evaluates its predicate
+        // under this lock. The lock is re-acquired here and stays held
+        // into the next wait, matching the loop invariant.
+        lock.lock();
         m_channel->frameInterpolated.store(true, std::memory_order_release);
         m_channel->interpolatedCv.notify_one();
-        lock.lock();
     }
 }

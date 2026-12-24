@@ -5,7 +5,7 @@ export const windowConfig = { title: "fail-window-member", width: 640, height: 4
 export default function App() {
   return (
     <body>
-      <button onClick={() => { useWindow().focus() }}>focus</button>
+      <button onClick={() => { useWindow().ready() }}>ready</button>
     </body>
   )
 }

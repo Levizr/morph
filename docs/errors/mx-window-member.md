@@ -13,8 +13,8 @@
 You access a member on a `Window` handle that Morph does not lower:
 
 ```
-error : mx-window-member : Unsupported Window member `.focus` — no native lowering
-  hint: Window handles support navigate(), close(), show(), hide(), on('close'), title, and closed
+error : mx-window-member : Unsupported Window member `.ready` — no native lowering
+  hint: Window handles support navigate(), close(), show(), hide(), maximize(), unmaximize(), minimize(), restore(), focus(), setFullScreen(), isMaximized(), isMinimized(), isFocused(), isFullScreen(), isVisible(), on('close'), title, and closed
   Learn more: https://morph.levizr.com/docs/errors/mx-window-member
 ```
 
@@ -29,11 +29,16 @@ members has a registry call behind it:
 | `win.navigate(route, props?)` | `__morph_navigate_window(...)` |
 | `win.close()` | `WindowManager::get().close(wid)` |
 | `win.show()` / `win.hide()` | `WindowManager::get().open/hide(wid)` |
+| `win.maximize()` / `win.unmaximize()` | `WindowManager::get().maximize/unmaximize(wid)` |
+| `win.minimize()` / `win.restore()` | `WindowManager::get().minimize/restore(wid)` |
+| `win.focus()` | `WindowManager::get().focus(wid)` |
+| `win.setFullScreen(bool)` | `WindowManager::get().setFullScreen(wid, bool)` |
+| `win.isMaximized()` / `win.isMinimized()` / `win.isFocused()` / `win.isFullScreen()` / `win.isVisible()` | matching `WindowManager::get().is*(wid)` queries |
 | `win.on('close', fn)` | `WindowManager::get().onClose(wid, fn)` |
 | `win.title` / `win.title = "…"` | `WindowManager::get().title/setTitle(...)` |
 | `win.closed` | `WindowManager::get().closed(wid)` |
 
-Anything else (`win.focus()`, `win.ready()`, `win["title"]`, a mistyped
+Anything else (`win.ready()`, `win["title"]`, a mistyped
 member) has no call to emit. Passing it through would print a C++ type error
 against `WID` far from the source, so `morph check` rejects it first.
 
@@ -44,8 +49,8 @@ import { useWindow } from 'morph';
 
 export default function App() {
   const win = useWindow();
-  // ❌ `.focus()` is not part of the handle API — mx-window-member
-  win.focus();
+  // ❌ `.ready()` is not part of the handle API — mx-window-member
+  win.ready();
   return <div>Hello</div>;
 }
 ```
@@ -54,9 +59,9 @@ The same rule applies through helpers — annotate the parameter and the
 checker follows the handle:
 
 ```tsx
-// ❌ reports at `w.focus` — the `Window` annotation opts into handle checking
-function focusIt(w: Window) {
-  w.focus();
+// ❌ reports at `w.ready` — the `Window` annotation opts into handle checking
+function readyIt(w: Window) {
+  w.ready();
 }
 ```
 
@@ -67,7 +72,7 @@ than only the declaration:
 let win;
 win = useWindow();
 // ❌ reported — `win` is a handle from the assignment onward
-win.focus();
+win.ready();
 ```
 
 ## How to fix

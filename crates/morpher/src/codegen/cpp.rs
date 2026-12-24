@@ -13397,6 +13397,21 @@ impl<'a> CppTranslator<'a> {
             "close" => Some(format!("WindowManager::get().close({obj})")),
             "show" => Some(format!("WindowManager::get().open({obj})")),
             "hide" => Some(format!("WindowManager::get().hide({obj})")),
+            "maximize" => Some(format!("WindowManager::get().maximize({obj})")),
+            "unmaximize" => Some(format!("WindowManager::get().unmaximize({obj})")),
+            "minimize" => Some(format!("WindowManager::get().minimize({obj})")),
+            "restore" => Some(format!("WindowManager::get().restore({obj})")),
+            "focus" => Some(format!("WindowManager::get().focus({obj})")),
+            "setFullScreen" => {
+                let flag =
+                    call.arguments.first().map(|a| self.emit_argument(a)).unwrap_or_default();
+                Some(format!("WindowManager::get().setFullScreen({obj}, {flag})"))
+            }
+            "isMaximized" => Some(format!("WindowManager::get().isMaximized({obj})")),
+            "isMinimized" => Some(format!("WindowManager::get().isMinimized({obj})")),
+            "isFocused" => Some(format!("WindowManager::get().isFocused({obj})")),
+            "isFullScreen" => Some(format!("WindowManager::get().isFullScreen({obj})")),
+            "isVisible" => Some(format!("WindowManager::get().isVisible({obj})")),
             "on" => {
                 let event =
                     call.arguments.first().map(|a| self.emit_argument(a)).unwrap_or_default();

@@ -26,6 +26,7 @@ struct OpenConfig {
     WID parent = kInvalidWid;
     bool modal = false;
     int role = 0;
+    bool fullscreen = false;
 };
 
 inline bool close(WID wid)
@@ -41,6 +42,61 @@ inline void show(WID wid)
 inline void hide(WID wid)
 {
     WindowManager::get().hide(wid);
+}
+
+inline void maximize(WID wid)
+{
+    WindowManager::get().maximize(wid);
+}
+
+inline void unmaximize(WID wid)
+{
+    WindowManager::get().unmaximize(wid);
+}
+
+inline void minimize(WID wid)
+{
+    WindowManager::get().minimize(wid);
+}
+
+inline void restore(WID wid)
+{
+    WindowManager::get().restore(wid);
+}
+
+inline void focus(WID wid)
+{
+    WindowManager::get().focus(wid);
+}
+
+inline void set_fullscreen(WID wid, bool fullScreen)
+{
+    WindowManager::get().setFullScreen(wid, fullScreen);
+}
+
+inline bool is_maximized(WID wid)
+{
+    return WindowManager::get().isMaximized(wid);
+}
+
+inline bool is_minimized(WID wid)
+{
+    return WindowManager::get().isMinimized(wid);
+}
+
+inline bool is_focused(WID wid)
+{
+    return WindowManager::get().isFocused(wid);
+}
+
+inline bool is_fullscreen(WID wid)
+{
+    return WindowManager::get().isFullScreen(wid);
+}
+
+inline bool is_visible(WID wid)
+{
+    return WindowManager::get().isVisible(wid);
 }
 
 inline void set_title(WID wid, const std::string& title)

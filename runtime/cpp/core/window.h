@@ -24,6 +24,10 @@ class MorphWindow
     std::string m_title;
     int m_width, m_height;
     bool m_visible;
+    // Fullscreen state owned by `setFullScreen` (GLFW has no getter
+    // for it); the saved rect is where the window returns on exit.
+    bool m_fullScreen = false;
+    int m_savedX = 0, m_savedY = 0, m_savedW = 0, m_savedH = 0;
     bool m_vsync = true;
     GLFWwindow *m_handle = nullptr;
     MorphNode *m_root = nullptr;
@@ -105,6 +109,20 @@ public:
     void setTitle(const std::string &title);
     void show();
     void hide();
+    void maximize();
+    void unmaximize();
+    void minimize();
+    void restore();
+    void focus();
+    void setFullScreen(bool fullScreen);
+    bool isMaximized() const;
+    bool isMinimized() const;
+    bool isFocused() const;
+    bool isFullScreen() const { return m_fullScreen; }
+    // Show/hide flag only (Electron `isVisible` basis): unlike
+    // `isVisible()` this does not require a live GLFW handle, so it
+    // also reads correctly for registered headless windows.
+    bool visibleFlag() const { return m_visible; }
     const std::string &title() const { return m_title; }
     void setSize(int width, int height);
     void setPosition(int x, int y);

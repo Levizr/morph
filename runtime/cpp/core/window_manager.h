@@ -308,6 +308,79 @@ public:
         }
     }
 
+    // Electron-style placement controls (see `win.maximize()` etc. in
+    // the JS API). Every one is a safe no-op on a missing window, and
+    // the `is*` queries read false there — the same closed-handle
+    // contract as `closed()`/`title()`.
+    void maximize(WID wid)
+    {
+        if (auto w = get(wid))
+            w->maximize();
+    }
+
+    void unmaximize(WID wid)
+    {
+        if (auto w = get(wid))
+            w->unmaximize();
+    }
+
+    void minimize(WID wid)
+    {
+        if (auto w = get(wid))
+            w->minimize();
+    }
+
+    void restore(WID wid)
+    {
+        if (auto w = get(wid))
+            w->restore();
+    }
+
+    void focus(WID wid)
+    {
+        if (auto w = get(wid))
+            w->focus();
+    }
+
+    void setFullScreen(WID wid, bool fullScreen)
+    {
+        if (auto w = get(wid))
+            w->setFullScreen(fullScreen);
+    }
+
+    bool isMaximized(WID wid) const
+    {
+        auto w = get(wid);
+        return w && w->isMaximized();
+    }
+
+    bool isMinimized(WID wid) const
+    {
+        auto w = get(wid);
+        return w && w->isMinimized();
+    }
+
+    bool isFocused(WID wid) const
+    {
+        auto w = get(wid);
+        return w && w->isFocused();
+    }
+
+    bool isFullScreen(WID wid) const
+    {
+        auto w = get(wid);
+        return w && w->isFullScreen();
+    }
+
+    // Show/hide flag (`win.isVisible()`): false for hidden and for
+    // missing windows. Minimized windows still read true here — they
+    // are shown, just iconified (query `isMinimized` for that).
+    bool isVisible(WID wid) const
+    {
+        auto w = get(wid);
+        return w && w->visibleFlag();
+    }
+
     // Live title (empty when the window doesn't exist).
     std::string title(WID wid) const
     {
@@ -731,7 +804,18 @@ public:
             if (it != m_mounts.end() && it->second.rid == rid && exists(wid))
                 return wid;
         }
-        return kInvalidWid;
+        // Fallback: a live window on the route that never received a
+        // focus event (e.g. an entry window the desktop never focused)
+        // must still resolve — otherwise `useWindow("/route").show()`
+        // silently no-ops on a hidden window. Among duplicates the
+        // smallest WID wins, which is deterministic.
+        WID best = kInvalidWid;
+        for (const auto& [wid, mount] : m_mounts)
+        {
+            if (mount.rid == rid && exists(wid) && (best == kInvalidWid || wid < best))
+                best = wid;
+        }
+        return best;
     }
 
     // Open an external URL in the OS browser (never a Morph window).

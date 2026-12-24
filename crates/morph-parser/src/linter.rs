@@ -10523,7 +10523,26 @@ fn check_js_method_calls(
 /// Members a `Window` handle lowers natively (mirrors
 /// `window_handle_expr` / `emit_window_method` in the translator):
 /// methods plus the `title` / `closed` properties.
-const WINDOW_MEMBERS: &[&str] = &["navigate", "close", "show", "hide", "on", "title", "closed"];
+const WINDOW_MEMBERS: &[&str] = &[
+    "navigate",
+    "close",
+    "show",
+    "hide",
+    "maximize",
+    "unmaximize",
+    "minimize",
+    "restore",
+    "focus",
+    "setFullScreen",
+    "isMaximized",
+    "isMinimized",
+    "isFocused",
+    "isFullScreen",
+    "isVisible",
+    "on",
+    "title",
+    "closed",
+];
 
 /// `Window` annotations mark helper params and typed locals as handles.
 fn is_window_type(ty: &TSType<'_>) -> bool {
@@ -18939,12 +18958,12 @@ export default function App() {
 
     #[test]
     fn unsupported_window_members_report_window_member() {
-        let content = "import { useWindow } from 'morph'\nexport default function App() {\n  const win = useWindow()\n  const bad = win.focus()\n  const size = win.size\n  const indexed = win[0]\n  return (<div>{bad}{size}{indexed}</div>)\n}\n";
+        let content = "import { useWindow } from 'morph'\nexport default function App() {\n  const win = useWindow()\n  const bad = win.ready()\n  const size = win.size\n  const indexed = win[0]\n  return (<div>{bad}{size}{indexed}</div>)\n}\n";
         let errs = check(content, "App.mx");
         let window_errs: Vec<_> = errs.iter().filter(|e| e.code == "mx-window-member").collect();
         assert_eq!(window_errs.len(), 3, "{errs:?}");
         assert!(window_errs.iter().all(|e| e.severity == "error"), "{window_errs:?}");
-        assert!(window_errs.iter().any(|e| e.message.contains(".focus")), "{window_errs:?}");
+        assert!(window_errs.iter().any(|e| e.message.contains(".ready")), "{window_errs:?}");
         assert!(window_errs.iter().any(|e| e.message.contains(".size")), "{window_errs:?}");
         assert!(
             window_errs.iter().any(|e| e.message.contains("Computed member")),
@@ -18955,20 +18974,20 @@ export default function App() {
 
     #[test]
     fn direct_window_calls_are_checked_without_a_local() {
-        let content = "import { useWindow } from 'morph'\nexport default function App() {\n  return (<div>{useWindow().title}{useWindow().focus()}</div>)\n}\n";
+        let content = "import { useWindow } from 'morph'\nexport default function App() {\n  return (<div>{useWindow().title}{useWindow().ready()}</div>)\n}\n";
         let errs = check(content, "App.mx");
         let window_errs: Vec<_> = errs.iter().filter(|e| e.code == "mx-window-member").collect();
         assert_eq!(window_errs.len(), 1, "{errs:?}");
-        assert!(window_errs[0].message.contains(".focus"), "{window_errs:?}");
+        assert!(window_errs[0].message.contains(".ready"), "{window_errs:?}");
     }
 
     #[test]
     fn late_window_assignments_mark_the_declared_binding() {
-        let content = "import { useWindow } from 'morph'\nexport default function App() {\n  let win;\n  win = useWindow();\n  const bad = win.focus()\n  return (<div>{bad}</div>)\n}\n";
+        let content = "import { useWindow } from 'morph'\nexport default function App() {\n  let win;\n  win = useWindow();\n  const bad = win.ready()\n  return (<div>{bad}</div>)\n}\n";
         let errs = check(content, "App.mx");
         let window_errs: Vec<_> = errs.iter().filter(|e| e.code == "mx-window-member").collect();
         assert_eq!(window_errs.len(), 1, "{errs:?}");
-        assert!(window_errs[0].message.contains(".focus"), "{window_errs:?}");
+        assert!(window_errs[0].message.contains(".ready"), "{window_errs:?}");
 
         let ok = "import { useWindow } from 'morph'\nexport default function App() {\n  let win = null;\n  win = useWindow();\n  win.title = \"ready\"\n  return (<div>{win.title}</div>)\n}\n";
         let errs = check(ok, "App.mx");
@@ -18984,7 +19003,7 @@ export default function App() {
 
     #[test]
     fn supported_window_members_stay_quiet() {
-        let content = "import { Window, useWindow } from 'morph'\nfunction retitle(w: Window, title: string) {\n  w.title = title\n  w.navigate(\"/settings\")\n  w.close()\n  w.show()\n  w.hide()\n  w.on('close', () => {})\n  return w.closed\n}\nexport default function App() {\n  const win = useWindow()\n  const typed: Window = useWindow(\"main\")\n  const open = retitle(win, \"hi\") && retitle(typed, \"bye\")\n  return (<div>{win.title}{open}</div>)\n}\n";
+        let content = "import { Window, useWindow } from 'morph'\nfunction retitle(w: Window, title: string) {\n  w.title = title\n  w.navigate(\"/settings\")\n  w.close()\n  w.show()\n  w.hide()\n  w.maximize()\n  w.unmaximize()\n  w.minimize()\n  w.restore()\n  w.focus()\n  w.setFullScreen(true)\n  w.on('close', () => {})\n  return w.closed || w.isMaximized() || w.isMinimized() || w.isFocused() || w.isFullScreen() || w.isVisible()\n}\nexport default function App() {\n  const win = useWindow()\n  const typed: Window = useWindow(\"main\")\n  const open = retitle(win, \"hi\") && retitle(typed, \"bye\")\n  return (<div>{win.title}{open}</div>)\n}\n";
         let errs = check(content, "App.mx");
         assert!(!codes(&errs).contains(&"mx-window-member"), "{errs:?}");
     }

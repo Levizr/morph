@@ -39,6 +39,7 @@ export interface WindowConfig {
   maxWidth?: number;
   maxHeight?: number;
   visible?: boolean;
+  fullscreen?: boolean;
   modal?: boolean;
   parent?: Window | string | null;
   role?: "default" | "dialog" | "popup" | string;
@@ -52,6 +53,17 @@ export declare class Window {
   close(): void;
   show(): void;
   hide(): void;
+  maximize(): void;
+  unmaximize(): void;
+  minimize(): void;
+  restore(): void;
+  focus(): void;
+  setFullScreen(fullScreen: boolean): void;
+  isMaximized(): boolean;
+  isMinimized(): boolean;
+  isFocused(): boolean;
+  isFullScreen(): boolean;
+  isVisible(): boolean;
   on(event: "close", handler: () => void): void;
   readonly closed: boolean;
   title: string;

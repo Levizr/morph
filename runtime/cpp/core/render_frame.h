@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <condition_variable>
 #include <cmath>
@@ -246,19 +247,34 @@ struct FrameChannel {
     std::condition_variable interpolatedCv; // compositor -> main: frame eased
 
     // Publish a freshly committed frame and wake the compositor.
+    // The flag store must happen under `wakeMutex`: the compositor
+    // evaluates its wait predicate under the same lock, so setting
+    // the flag lock-free lets a notify land between the predicate
+    // check and the actual park — a lost wakeup that strands the
+    // presenter in `waitForInterpolation()` forever (seen as a
+    // frozen, unresponsive window after rapid hide/show toggles
+    // flood the channel with commits).
     void notifyFramePending()
     {
-        framePending.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(wakeMutex);
+            framePending.store(true, std::memory_order_release);
+        }
         frameCv.notify_one();
     }
 
     // Block until the compositor finished easing the published frame, then
     // consume the flag. Called on the presenting (main) thread.
+    // The timed wait is belt-and-suspenders: with correctly locked
+    // notifies a wakeup cannot be lost, but a lost one (or a wedged
+    // compositor thread) must degrade to a recheck, never a freeze.
     void waitForInterpolation()
     {
         std::unique_lock<std::mutex> lock(wakeMutex);
-        interpolatedCv.wait(lock, [this]
-                            { return frameInterpolated.load(std::memory_order_acquire); });
+        while (!frameInterpolated.load(std::memory_order_acquire))
+        {
+            interpolatedCv.wait_for(lock, std::chrono::milliseconds(50));
+        }
         frameInterpolated.store(false, std::memory_order_release);
     }
 };
