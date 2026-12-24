@@ -154,12 +154,19 @@ pub fn ensure_built(
 }
 
 /// Spawn the dev runtime with piped stdio, working directory `cwd`.
-pub fn launch(binary: &Path, cwd: &Path) -> Result<Child> {
-    Command::new(binary)
-        .current_dir(cwd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+/// `force_x11` mirrors a production build with `build.wayland: false`:
+/// the child is told to force GLFW's X11 backend (via the
+/// `MORPH_GLFW_X11` override the dev runtime already honours there)
+/// instead of auto-preferring Wayland — and libdecor with it — on a
+/// Wayland session. An explicit user-set `MORPH_GLFW_X11` wins.
+pub fn launch(binary: &Path, cwd: &Path, force_x11: bool) -> Result<Child> {
+    let mut cmd = Command::new(binary);
+    cmd.current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    if force_x11 && std::env::var_os("MORPH_GLFW_X11").is_none() {
+        cmd.env("MORPH_GLFW_X11", "1");
+    }
+    cmd.spawn()
         .with_context(|| format!("spawning dev runtime {}", binary.display()))
 }
 

@@ -42,6 +42,27 @@
 static volatile bool g_running = true;
 static void signalHandler(int) { g_running = false; }
 
+// Nap the main loop without entering GLFW's Wayland wait path. On
+// Wayland, glfwWaitEventsTimeout() dispatches libdecor's queue from
+// inside its own dispatch, which aborts in
+// wl_display_dispatch_queue_pending (system GLFW 3.4 + libdecor-gtk)
+// seconds after startup, as soon as a configure event lands during an
+// idle wait — the window "closes" itself with SIGABRT. The loop polls
+// events and the dev socket at the top of every turn, so a plain sleep
+// is sufficient; worker wake-ups via glfwPostEmptyEvent are delayed by
+// at most the nap length.
+static void napLoop(double seconds) {
+    if (glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+        if (seconds < 0) seconds = 0.05;
+        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        return;
+    }
+    if (seconds < 0)
+        glfwWaitEvents();
+    else
+        glfwWaitEventsTimeout(seconds);
+}
+
 // ── Logic library loading (dlopen on POSIX, LoadLibrary on Windows) ──
 static void* g_logic_handle = nullptr;
 static std::string g_logic_path;
@@ -962,27 +983,27 @@ int main() {
             } else if (debugRender) {
                 // Waiting for the next app frame slot; sleep until the slot
                 // (bounded above) so pacing does not add a full wake interval.
-                glfwWaitEventsTimeout(appWait);
+                napLoop(appWait);
             } else {
                 // Visible but nothing to draw — nap briefly instead of
                 // busy-spinning a whole core (which starves g++ during hot
                 // reloads). Events / socket data wake us within ~4ms.
-                glfwWaitEventsTimeout(0.004);
+                napLoop(0.004);
             }
         } else {
             // Hidden window — keep waking for the floating panel so its
             // input, hover, and repaints never wait for an app event, and
             // keep timers/async work alive like the production loop.
             if (floatingPanel) {
-                glfwWaitEventsTimeout(0.008);
+                napLoop(0.008);
             } else if (morph::has_pending_tasks() || morph::has_pending_effects() ||
                        morph::has_pending_microtasks() ||
                        morph::next_timer_delay() >= 0.0) {
                 double wait = morph::next_timer_delay();
                 if (wait < 0.0 || wait > 0.05) wait = 0.05;
-                glfwWaitEventsTimeout(std::max(wait, 0.001));
+                napLoop(std::max(wait, 0.001));
             } else {
-                glfwWaitEvents();
+                napLoop(-1.0);
             }
         }
 

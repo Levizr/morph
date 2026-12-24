@@ -149,7 +149,7 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
     }
 
     crate::logger::log_step("Launching dev runtime");
-    let (mut child, mut client) = launch_and_connect(&binary, &cwd)?;
+    let (mut child, mut client) = launch_and_connect(&binary, &cwd, config.build.wayland)?;
 
     // First launch must always produce a logic library; after this, reloads
     // reuse it until the user builds (or enables auto-build in DevTools).
@@ -201,11 +201,15 @@ pub(crate) fn run(entry: Option<String>) -> Result<()> {
 }
 
 /// Spawn the dev runtime, wait for its socket announcement and connect.
+/// `wayland` is the project's `build.wayland`: dev must match the
+/// production build's platform choice, so `false` forces X11 in the
+/// child exactly like a built app (see `devrt::launch`).
 fn launch_and_connect(
     binary: &Path,
     cwd: &Path,
+    wayland: bool,
 ) -> Result<(std::process::Child, morph_build::ipc::IpcClient)> {
-    let mut child = morph_build::devrt::launch(binary, cwd)?;
+    let mut child = morph_build::devrt::launch(binary, cwd, !wayland)?;
     let (port_tx, port_rx) = channel::<u16>();
     pump_stream(child.stdout.take(), false, port_tx.clone(), "devrt");
     pump_stream(child.stderr.take(), true, port_tx, "devrt");
@@ -234,8 +238,7 @@ fn watch_loop(
     watch_rx: &Receiver<PathBuf>,
 ) -> Result<()> {
     loop {
-        if child_exited(child)? {
-            crate::logger::log_success("Window closed — dev mode stopping");
+        if report_child_exit(child)? {
             break;
         }
         // DevTools requests (hammer button / auto-build toggle) arrive over
@@ -249,8 +252,7 @@ fn watch_loop(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let Some(changed) = changed else { continue };
-        if child_exited(child)? {
-            crate::logger::log_success("Window closed — dev mode stopping");
+        if report_child_exit(child)? {
             break;
         }
         reload(cmd, client, &changed, cmd.auto_build_logic);
@@ -566,6 +568,41 @@ fn child_exited(child: &mut std::process::Child) -> Result<bool> {
     Ok(child.try_wait()?.is_some())
 }
 
+/// One-line summary of a dev-runtime exit, distinguishing a crash
+/// (signal / nonzero code) from a clean window close.
+fn describe_exit(status: &std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("killed by signal {signal}");
+        }
+    }
+    match status.code() {
+        Some(code) => format!("exited with code {code}"),
+        None => "exited without a code".to_string(),
+    }
+}
+
+/// If the runtime has exited, report how it went — a crash must not
+/// masquerade as a window close. Returns true when the child is gone.
+fn report_child_exit(child: &mut std::process::Child) -> Result<bool> {
+    match child.try_wait()? {
+        None => Ok(false),
+        Some(status) => {
+            if status.success() {
+                crate::logger::log_success("Window closed — dev mode stopping");
+            } else {
+                crate::logger::log_error(&format!(
+                    "Dev runtime {} — dev mode stopping (see runtime output above)",
+                    describe_exit(&status)
+                ));
+            }
+            Ok(true)
+        }
+    }
+}
+
 fn kill_child(child: &mut std::process::Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -875,5 +912,19 @@ mod tests {
         );
         assert_eq!(parse_dev_request(r#"{"__log__":{"msg":"x"}}"#), None);
         assert_eq!(parse_dev_request("not json"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_description_names_signals_and_codes() {
+        let crashed = std::process::Command::new("sh")
+            .args(["-c", "kill -ABRT $$"])
+            .status()
+            .expect("sh");
+        assert!(!crashed.success());
+        assert_eq!(describe_exit(&crashed), "killed by signal 6");
+
+        let failed = std::process::Command::new("false").status().expect("false");
+        assert_eq!(describe_exit(&failed), "exited with code 1");
     }
 }
