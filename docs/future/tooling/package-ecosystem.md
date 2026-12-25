@@ -169,20 +169,29 @@ foundation plugins build on. Full design: [Viewport](../windows/viewport.md).
 - **`<canvas>`** — retained 2D. Declarative vector drawing (paths, text,
   images) recorded into the UI node; dirty flags re-record only on change.
   No raw GL.
-- **`<viewport>`** — the C++ escape hatch. Gives a driver raw OpenGL
-  access inside its own framebuffer object; our compositor blits the texture
-  into the UI. GL state is saved/restored around the draw call so neither
-  side can corrupt the other.
+- **`<viewport>`** — the C++ escape hatch, in two forms. `driver={MyDriver}`:
+  the node owns one driver instance per element; the driver fills its own
+  Morph texture (any graphics API, any process — only bytes cross into
+  Morph). `texture={handle}`: the node is a passive display surface for a
+  texture your native code owns and feeds. Our compositor blits either form
+  into the UI on every backend (Morph's own OpenGL or a sokol backend —
+  see [Graphics APIs](../rendering/graphics-apis.md)). On the OpenGL backend
+  a driver may additionally draw raw GL into Morph's framebuffer object;
+  GL state is saved/restored around the draw call so neither side can
+  corrupt the other.
 
 ```cpp
 // runtime/viewport_driver.h (we ship this header)
 namespace morph {
 
 struct ViewportContext {
-    int w, h;
-    double dpi_scale;
+    int x, y, w, h;
+    double deltaTime;
+    // Morph texture handle (app::viewport::TextureHandle): the portable
+    // output — upload RGBA bytes here on every backend.
+    TextureHandle texture;
+    // OpenGL backend only: raw-GL drivers render into this FBO instead.
     GLuint fbo;
-    GLuint color_tex;
     struct { float x, y; bool down; } mouse;
 };
 
@@ -192,10 +201,11 @@ public:
     virtual void onInit(ViewportContext& ctx) {}
     virtual void onDraw(ViewportContext& ctx) {}
     virtual void onResize(ViewportContext& ctx) {}
-    virtual void onMouseMove(ViewportContext& ctx, float x, float y) {}
-    virtual void onMouseDown(ViewportContext& ctx, float x, float y) {}
-    virtual void onMouseUp(ViewportContext& ctx, float x, float y) {}
-    virtual void onKeyDown(ViewportContext& ctx, int key) {}
+    virtual void onMouseMove(float x, float y, ViewportContext& ctx) {}
+    virtual void onMouseDown(int btn, ViewportContext& ctx) {}
+    virtual void onMouseUp(int btn, ViewportContext& ctx) {}
+    virtual void onUpdate(float dt, ViewportContext& ctx) {}
+    virtual void onKeyDown(int key, ViewportContext& ctx) {}
 };
 
 } // namespace morph

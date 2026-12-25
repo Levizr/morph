@@ -87,6 +87,7 @@ Full parity in dev: the dev TU includes user C++ after all generated definitions
 | C++ produces a value for a local | Return it; the TSX handler writes its own local | `int compute();` / `<button onClick={() => setCount(compute())}>` |
 | **Native initiates a write to a specific instance** | Tag `<Comp mid="tag" />`; use the `MID_TAG` constant | `setCount(MID_HERO, 0)` |
 | Pure compute | Plain function, zero plumbing, always | `int doubleIt(int x) { return x * 2; }` |
+| Feed a `<viewport>` texture | Create/upload via `app::viewport::*`; import a getter fn once | `app::viewport::uploadPixels(tex, rgba, w * 4);` |
 
 ## Calling TS / TSX Bindings from C++
 
@@ -209,6 +210,94 @@ Rules:
 - `data` crosses over as `JsObject` — the same object `new Window(route, { data })` would carry.
 - `on_close` takes a `std::function<void()>`; handles resolve by WID at fire time, so a closed window's callback never dangles.
 - Missing windows read safe (`closed` → `true`, `title` → `""`, `navigate` → `false`, `close` → `false`).
+
+## Viewports (`app::viewport::*`) — planned
+
+> Planned with the multi-backend graphics work — see
+> [Graphics APIs](../future/rendering/graphics-apis.md) and
+> [Viewport](../future/windows/viewport.md). Nothing below exists yet;
+> the shape follows the `app::windows::*` pattern above.
+
+Feed a `<viewport>` with pixels from any producer — your own engine,
+a camera, a decoder, shared memory from a separate process. You hand
+Morph RGBA bytes; Morph uploads and composites them on the active
+backend (Morph's own OpenGL or a sokol backend), so your code never
+names a graphics API:
+
+```cpp
+#include "morph/api.h"
+
+static app::viewport::TextureHandle cam1 = 0;   // created once, cached
+
+int cameraTexture() {                            // imported getter (see below)
+    if (!cam1) cam1 = app::viewport::createTexture(1280, 720);
+    return (int)cam1;
+}
+
+void feedCameraFrame() {                         // producer: any source
+    auto rgba = grabNextFrame();
+    app::viewport::uploadPixels(cameraTexture(), rgba.data(), 1280 * 4);
+}
+```
+
+The handle is created in C++, so it crosses into `.mx` **once** —
+never per frame:
+
+- **Imported getter:** `import { cameraTexture } from './camera.cpp'`,
+  then `<viewport texture={cameraTexture()} width={1280} height={720} id="camera" />`.
+- **State written once:** a `morphState(0)` local set from an effect via
+  an imported factory, or directly from native code via the generated
+  `app::<ns>::set...` wrappers. `0` means "no texture yet" — the
+  viewport draws nothing until a real handle lands.
+
+Control follows the docs' per-viewport addressing (same `id` as the JSX
+`id` prop), and results travel back on the usual event channels:
+
+```cpp
+app::viewport::invalidate(wid, "camera");          // redraw next frame
+app::viewport::setVisible(wid, "camera", false);   // hide, keep state
+morph::channel("app::events::pointPicked").emit(JsValue(pickedIndex));
+```
+
+Rules: uploads run on the render/main thread in v1 (off-thread uploads
+queue into a staging copy later); destroyed/stale handles fail safe;
+only bytes cross — an optional zero-copy `wrapNativeTexture` exists
+solely for textures matching the active backend.
+
+Prefer the **driver form** when the producing code belongs to the
+viewport itself — `<viewport driver={PlotDriver} ... />` gives each
+element its own C++ driver instance, which owns its texture internally
+and needs no handle in `.mx` at all. Use `texture={...}` when the
+producer lives outside any driver (separate process, global feed).
+
+**Driver events are class methods — and JSX props work alongside.**
+The driver hook set mirrors the node event surface, so input goes
+straight to the instance that owns the scene. JSX event props on the
+same element (`onMouseDown`, `onClick`, …) also fire for the same event
+— e.g. `console.log("clicked")` in JSX while the driver does physics in
+C++. Driver method first, then the JSX prop unless the driver sets
+`ctx.handled = true`. Any future node event ships with a matching no-op
+hook you can override:
+
+```cpp
+struct SquaresDriver : MorphViewportDriver {
+    void onInit(ViewportContext& ctx) override { /* create resources */ }
+    void onUpdate(float dt, ViewportContext& ctx) override { /* physics step */ }
+    void onDraw(ViewportContext& ctx) override { /* emit draws */ }  // the only required hook
+    void onMouseDown(int btn, ViewportContext& ctx) override { /* implicit capture starts */ }
+    void onMouseMove(float x, float y, ViewportContext& ctx) override {}
+    void onMouseUp(int btn, ViewportContext& ctx) override { /* capture ends */ }
+    void onResize(int w, int h, ViewportContext& ctx) override {}
+    void onScroll(float delta, ViewportContext& ctx) override {}
+    void onKeyDown(int key, ViewportContext& ctx) override {}
+};
+```
+
+Pointer capture is implicit: press inside the viewport and this driver
+receives moves + release even outside the rect, until `onMouseUp`.
+`ctx.requestRedraw()` schedules the next frame; call it from `onUpdate`
+to keep animating. Full contract (capture/focus rules, `params`, the
+two-squares worked example): [Viewport](../future/windows/viewport.md).
 
 ## C++ → JSX State (any thread)
 

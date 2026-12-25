@@ -1,6 +1,6 @@
 # Pipeline Deep-Dive
 
-> **Historical document.** This describes the Python pipeline that preceded the current Rust one. See [`docs/dev/gui-pipeline.md`](../docs/dev/gui-pipeline.md) for the current pipeline.
+> **Historical document.** This describes the Python pipeline that preceded the current Rust one. See [`docs/dev/architecture/gui-pipeline.md`](../docs/dev/architecture/gui-pipeline.md) for the current pipeline.
 
 ## End-to-End Flow
 
@@ -138,7 +138,7 @@ The `_CSS_TO_IR` mapping handles field name differences:
 
 #### Events
 
-Component event handlers (`onClick`, etc.) are collected and translated to C++ lambdas by the logic pipeline (`morph/js/` + `codegen/logic_emitter.py`) rather than the old `morph-open`/`morph-close` attribute intents (which are legacy).
+Component event handlers (`onClick`, etc.) are collected and translated to C++ lambdas by the logic pipeline (`morph/js/` + `codegen/logic_emitter.py`) rather than the old attribute intents (which are legacy).
 
 ### Example: What the Pipeline Produces
 

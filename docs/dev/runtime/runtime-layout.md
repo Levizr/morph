@@ -19,7 +19,7 @@ runtime/cpp/
 │                 → [fetch()](networking.md)
 ├── ui/           widgets + layout consumers (MorphNode subclasses, list, inputs…)
 ├── widgets/      higher-level widget wrappers (morph_button, morph_text, …)
-├── viewport/     embedded OpenGL canvas scaffolding (planned; parser wiring missing)
+├── viewport/     <viewport> scaffolding: driver + node (planned; parser wiring missing)
 │                 → [Layout & Style](layout-style-engine.md) for ui/widgets/viewport
 ├── renderers/    flash (default) / forge (production-grade tile compositor)
 ├── render/       shared GL backend: shaders, batching, fonts, textures

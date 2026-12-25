@@ -77,7 +77,7 @@
         "file": "getting-started/configuration",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to configure a Morph project: edit morph.config.json to set the entry file, window title and size, renderer, runtime version, types (infer or strict), build-time env constants for import.meta.env, navigation page cache, lint rules, CSS, and compiler build options in one place.",
+        "description": "How to configure a Morph project: edit morph.config.json to set the entry file, window title and size, renderer, graphics backend fallback chain, runtime version, types (infer or strict), build-time env constants for import.meta.env, navigation page cache, lint rules, CSS, and compiler build options in one place.",
         "keywords": [
           "morph.config.json",
           "morph project config",
@@ -87,9 +87,11 @@
           "morph config reference",
           "morph import.meta.env",
           "morph env constants",
-          "morph navigation.cache"
+          "morph navigation.cache",
+          "morph graphics fallback chain",
+          "morph graphics backend config"
         ],
-        "lastUpdated": "2026-12-23",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-19",
         "priority": 0.9,
         "changefreq": "weekly"
@@ -1457,15 +1459,17 @@
         "file": "guides/native-cpp",
         "status": "production",
         "author": "PIYUSH",
-        "description": "How to call native C++ from Morph JSX: import functions from a .cpp file into your component logic, compiled into the same binary with no FFI or bindings.",
+        "description": "How to call native C++ from Morph JSX: import functions from a .cpp file into your component logic, compiled into the same binary with no FFI or bindings — including feeding viewport textures and C++ viewport driver classes whose event methods run alongside JSX event props.",
         "keywords": [
           "morph c++ interop",
           "call c++ from morph",
           "morph import cpp function",
           "morph native cpp",
-          "morph ffi free cpp"
+          "morph ffi free cpp",
+          "morph viewport c++ driver",
+          "morph native viewport texture"
         ],
-        "lastUpdated": "2026-12-11",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-18",
         "priority": 0.7,
         "changefreq": "monthly"
@@ -3116,7 +3120,7 @@
           "morph feature priorities",
           "whats next in morph"
         ],
-        "lastUpdated": "2026-10-07",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.7,
         "changefreq": "weekly"
@@ -3265,20 +3269,25 @@
         "changefreq": "monthly"
       },
       {
-        "title": "Morph Viewport - Embedded OpenGL Canvas",
+        "title": "Morph Viewport - Embedded Native Canvas",
         "sidebarTitle": "Viewport",
         "slug": "future/windows/viewport",
         "file": "future/windows/viewport",
         "status": "future",
         "author": "PIYUSH",
-        "description": "How the future morph-viewport element will give Morph an embedded OpenGL canvas for rendering 2D and 3D content inside a native app.",
+        "description": "How the future <viewport> element embeds native 2D/3D content in a Morph app: a C++ driver per viewport with class-method events (JSX event props work alongside), owned scene/physics/drawing through the Morph graphics API — or a Morph texture fed with RGBA bytes from any producer, on Morph's own OpenGL or a sokol backend.",
         "keywords": [
           "morph viewport",
-          "morph opengl canvas",
-          "morph 2d 3d element",
-          "morph embedded canvas"
+          "morph texture upload",
+          "app viewport api",
+          "morph native canvas",
+          "morph embedded canvas",
+          "morph viewport driver",
+          "morph viewport events",
+          "morph viewport scene",
+          "morph graphics api"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -3321,7 +3330,7 @@
           "morph jsx routing",
           "morph typo safety"
         ],
-        "lastUpdated": "2026-12-23",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -3361,7 +3370,7 @@
           "morph window navigation",
           "morph window handles"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -3632,21 +3641,27 @@
         "changefreq": "monthly"
       },
       {
-        "title": "Morph Vulkan, Metal & DirectX (Planned)",
+        "title": "Morph Multiple Graphics APIs via sokol (Planned)",
         "sidebarTitle": "Graphics APIs",
         "slug": "future/rendering/graphics-apis",
         "file": "future/rendering/graphics-apis",
         "status": "future",
         "author": "PIYUSH",
-        "description": "Vulkan, Metal, and DirectX backends planned for Morph: pluggable graphics APIs beyond the current OpenGL renderer.",
+        "description": "Multiple graphics backends for Morph: Morph's own OpenGL kept intact, plus Metal, DirectX 11, WebGPU, and Vulkan via sokol_gfx — with a Morph-owned graphics wrapper (backend-neutral texture/shader/pipeline handles and built-in 2D helpers), selected per app by a config fallback chain (e.g. DirectX 11 with OpenGL fallback).",
         "keywords": [
+          "morph graphics fallback chain",
+          "morph sokol",
           "morph vulkan",
           "morph metal",
           "morph directx",
           "morph graphics api backend",
-          "morph opengl alternative"
+          "morph opengl alternative",
+          "morph webgpu",
+          "morph sokol shaders",
+          "morph graphics api wrapper",
+          "morph shader cross compile"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -3884,7 +3899,7 @@
           "morph registry",
           "morph custom nodes"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-09-30",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -3961,7 +3976,7 @@
           "morph feedback",
           "morph roadmap ideas"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -4001,7 +4016,7 @@
           "morph cross-platform",
           "morph platform roadmap"
         ],
-        "lastUpdated": "2026-12-11",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.5,
         "changefreq": "monthly"
@@ -4152,15 +4167,17 @@
         "file": "story/why-opengl",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Why Morph renders with OpenGL 3.3: easy and cross-platform, tested successfully on a 2011 i5 laptop with no dedicated GPU.",
+        "description": "Why Morph renders with OpenGL 3.3: easy and cross-platform, tested successfully on a 2011 i5 laptop with no dedicated GPU — while Metal, DirectX 11, WebGPU, and Vulkan come via sokol and OpenGL stays the universal floor.",
         "keywords": [
           "morph opengl",
           "morph rendering choice",
           "morph opengl 3.3",
           "morph cross-platform rendering",
-          "morph no gpu"
+          "morph no gpu",
+          "morph sokol",
+          "morph graphics fallback chain"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.7,
         "changefreq": "yearly"
@@ -4179,7 +4196,7 @@
           "morph file extension",
           "morph jsx typescript"
         ],
-        "lastUpdated": "2026-09-05",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.7,
         "changefreq": "yearly"
@@ -4372,14 +4389,16 @@
         "file": "faq/q-games",
         "status": "production",
         "author": "PIYUSH",
-        "description": "Is Morph for games? It's for apps — a UI framework for native desktop applications, with an embedded OpenGL canvas for 2D and 3D content.",
+        "description": "Is Morph for games? It's for apps — a UI framework for native desktop applications, with a planned embedded native canvas (<viewport>) for 2D and 3D content on any graphics backend.",
         "keywords": [
           "morph games or apps",
           "morph for apps",
           "morph desktop apps",
-          "morph ui framework"
+          "morph ui framework",
+          "morph viewport",
+          "morph native canvas"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-08-20",
         "priority": 0.7,
         "changefreq": "yearly"
@@ -4590,13 +4609,13 @@
         "changefreq": "monthly"
       },
       {
-        "title": "Windows & Navigation — a vs morph-*, GL contexts, WID/RID, same-route windows",
+        "title": "Windows & Navigation — <a href> navigation, GL contexts, WID/RID, same-route windows",
         "sidebarTitle": "Windows & Navigation",
         "slug": "faq/q-windows",
         "file": "faq/q-windows",
         "status": "beta",
         "author": "PIYUSH",
-        "description": "Why navigation uses <a href> instead of morph-* tags, why each window keeps an independent GL context, why ids intern to WID/RID integers, how two windows share a route independently, and why C++ names its WID explicitly. Also: thousands-of-routes memory model, opt-in page cache, and why windowConfig is optional.",
+        "description": "Why navigation uses <a href>, why each window keeps an independent GL context, why ids intern to WID/RID integers, how two windows share a route independently, and why C++ names its WID explicitly. Also: thousands-of-routes memory model, opt-in page cache, and why windowConfig is optional.",
         "keywords": [
           "morph windows faq",
           "morph <a href> navigation",
@@ -4609,7 +4628,7 @@
           "morph navigation cache",
           "morph windowConfig optional"
         ],
-        "lastUpdated": "2026-09-30",
+        "lastUpdated": "2026-12-25",
         "publishedAt": "2026-09-20",
         "priority": 0.7,
         "changefreq": "monthly"

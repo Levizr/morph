@@ -21,7 +21,7 @@ Plans are grouped by area. Each group is a folder under `docs/future/` and a sec
 
 | Feature | Page | Priority | Depends on |
 |---|---|---|---|
-| `<morph-viewport>` — embedded OpenGL canvas | [Viewport](windows/viewport.md) | High | — |
+| `<viewport>` — embedded canvas (driver + texture forms, every backend) | [Viewport](windows/viewport.md) | High | Graphics APIs |
 | Imperative `Window` / `App` API | [Window API](windows/api.md) | High | — |
 | File-based windows & pages (`route.mx` convention) | [File Routing](windows/routing.md) | High | Window API |
 | Route mounts & per-instance state | [Route Mounts](windows/route-mounts.md) | Medium | File Routing |
@@ -44,7 +44,7 @@ Plans are grouped by area. Each group is a folder under `docs/future/` and a sec
 | Feature | Page | Priority | Depends on |
 |---|---|---|---|
 | Forge tile pool, retained layers, scroll-shift | [Forge Renderer](rendering/forge-tile-pool.md) | Medium | Shipped (production-grade, selectable per app) |
-| Vulkan / Metal / DirectX backends (pluggable graphics) | [Graphics APIs](rendering/graphics-apis.md) | High | — |
+| Multiple graphics backends via sokol (Metal / DirectX 11 / WebGPU / Vulkan) + Morph's own OpenGL, config fallback chain | [Graphics APIs](rendering/graphics-apis.md) | High | — |
 | Hidden classes, compositor-safe properties | [Performance](rendering/performance.md) | Low | — |
 | Virtualized lists (100k rows) | [Virtualized Lists](rendering/virtualized-lists.md) | Medium | Forge Renderer |
 

@@ -44,4 +44,4 @@ No browser engine, no WebView, no huge UI framework. The renderer is a focused b
 
 ## The future
 
-OpenGL is the v1 backend — the "it works everywhere" choice. The renderer is designed so the backend can be swapped: Vulkan, Metal, and DirectX are planned behind the same layout engine and API, selected automatically per platform. When they ship, Morph will get the newest APIs on machines that have them — while OpenGL 3.3 stays the floor that runs on everything. See [Graphics APIs](../future/rendering/graphics-apis.md).
+OpenGL is the v1 backend — the "it works everywhere" choice — and it stays Morph's own implementation, untouched. On top of it, additional backends are planned via [sokol_gfx](https://github.com/floooh/sokol): Metal, DirectX 11, WebGPU, and (experimentally) Vulkan behind the same layout engine and API, selected per app by a config fallback chain — e.g. DirectX 11 with OpenGL as fallback on Windows. When they ship, Morph will get the native APIs on each platform that have them — while OpenGL 3.3 stays the floor that runs on everything. See [Graphics APIs](../future/rendering/graphics-apis.md).

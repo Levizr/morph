@@ -18,7 +18,7 @@ Morph ships on **Linux** (X11, optionally Wayland), **Windows** (x64, MSVC), and
 
 ## What remains (elsewhere)
 
-- **Modern graphics backends** — Metal (macOS) and DirectX (Windows) still go through [Graphics APIs](../rendering/graphics-apis.md). OpenGL works on both today; it's deprecated on macOS, not dead.
+- **Modern graphics backends** — Metal (macOS) and DirectX (Windows) are planned via sokol_gfx behind a config fallback chain — see [Graphics APIs](../rendering/graphics-apis.md). OpenGL works on both today; it's deprecated on macOS, not dead.
 - **OS-level modules** — tray icons and notifications still need APIs beyond GLFW; native dialogs already ship as `morphDialog` — see [Native Modules](../platform/native-modules.md).
 - **Signing & stores** — built on top of these targets in [Security & Commercial Release](../platform/security.md).
 

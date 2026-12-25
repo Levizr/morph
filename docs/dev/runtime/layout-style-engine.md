@@ -63,7 +63,7 @@ Under `MORPH_FEATURE_ZINDEX`, lazy `ensurePaintOrder()` builds CSS 2.1 Appendix-
 
 ## UI and widgets (`ui/`, `widgets/`, `viewport/`)
 
-Node subclasses live here: Button, Input, Text, Image, List (`MorphNode` consumers + `morph_list.h` keyed reconciliation), View (`rect.h`, `radius.h`), and the viewport scaffold (`viewport_node.h`, `viewport_driver.h` — embedded OpenGL canvas work is planned, parser/builder wiring still missing). Higher-level widget wrappers sit in `widgets/`. Custom C++ nodes from user projects inherit `MorphNode` with their own rendering and behavior — the extension story documented in the main custom-nodes guide.
+Node subclasses live here: Button, Input, Text, Image, List (`MorphNode` consumers + `morph_list.h` keyed reconciliation), View (`rect.h`, `radius.h`), and the viewport scaffold (`viewport_node.h`, `viewport_driver.h` — `<viewport>` driver/texture forms are planned on Morph's own OpenGL and the sokol backends, parser/builder wiring still missing). Higher-level widget wrappers sit in `widgets/`. Custom C++ nodes from user projects inherit `MorphNode` with their own rendering and behavior — the extension story documented in the main custom-nodes guide.
 
 ## Input model, briefly
 

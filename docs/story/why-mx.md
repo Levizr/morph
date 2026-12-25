@@ -6,7 +6,7 @@ A question people ask early: why invent a new file extension? Why not just use `
 
 ## The primary reason: confusion
 
-JSX and TSX come with expectations. When someone opens a `.tsx` file, they expect **React** — `useEffect`, `useState`, the React ecosystem, the whole mental model. Morph is React-*inspired*, but its primitives are Morph's: `morphState`, `morphEffect`, `windowConfig`, `morph-open`. They're similar — but not identical.
+JSX and TSX come with expectations. When someone opens a `.tsx` file, they expect **React** — `useEffect`, `useState`, the React ecosystem, the whole mental model. Morph is React-*inspired*, but its primitives are Morph's: `morphState`, `morphEffect`, `windowConfig`, `<a href>` navigation. They're similar — but not identical.
 
 The failure mode is real:
 
@@ -26,7 +26,7 @@ And honestly? I know that's not a great reason. I'm not fully sure why I picked 
 
 ## Beyond JSX
 
-JSX describes components — but Morph has things JSX doesn't. Declarative window configuration (`windowConfig`), embedded native canvases (`<morph-viewport>`), navigation attributes (`morph-open`, `morph-navigate`), file-based routing, CSS loaded from `.mx` files. A `.mx` file is Morph's own dialect — it can grow its own syntax and elements without colliding with what everyone expects a JSX file to be.
+JSX describes components — but Morph has things JSX doesn't. Declarative window configuration (`windowConfig`), embedded native canvases (`<viewport>`), browser-style navigation (`<a href>`), file-based routing, CSS loaded from `.mx` files. A `.mx` file is Morph's own dialect — it can grow its own syntax and elements without colliding with what everyone expects a JSX file to be.
 
 ## You're not stuck with .mx
 

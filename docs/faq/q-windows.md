@@ -23,17 +23,17 @@ Independence rests on two mechanisms:
 
 The one ambiguous lookup is `useWindow("/auth/login")` — by *route* — with two live windows on it. It returns the **most-recently-focused** live window on that route. Rationale: in practice that call means "the login window the user is looking at", and focus is the best proxy the runtime has. If you need precision rather than intuition, use the explicit `id`.
 
-## Why `<a href>` instead of `<morph-open>` / `<morph-navigate>`?
+## Why `<a href>` for navigation?
 
-Early drafts imagined custom attributes — `<button morph-open="settings">`, `<button morph-navigate="main:home">`. They were dropped before ever being built, for four reasons:
+Early drafts imagined custom navigation attributes on any element. They were dropped before ever being built, for four reasons:
 
-1. **You already know `<a>`.** Every developer on earth knows what `<a href="/settings">` does: it navigates. `<button morph-navigate="main:home">` has to be learned, and its `main:home` micro-syntax (`window:page`?) has to be learned on top. Navigation is the most-used action in any app — it should have the lowest learning cost, not a new DSL.
+1. **You already know `<a>`.** Every developer on earth knows what `<a href="/settings">` does: it navigates. A custom attribute would have to be learned, along with its own value micro-syntax (`window:page`?). Navigation is the most-used action in any app — it should have the lowest learning cost, not a new DSL.
 2. **The URL scheme disambiguates for free.** The design needed three behaviors — navigate here, open there, leave the app — and `<a>` encodes all three with zero new attribute names:
    - `<a href="/settings">` — internal route → navigate the current window (same-tab semantics)
    - `<a href="/settings" target="_blank">` — internal route → open as a new window
    - `<a href="https://…">` — external scheme → OS browser, never a Morph window
 3. **One checking pipeline, not two.** Internal `href`s are route strings, so the exact same manifest validation (`mx-route-unknown`, typo suggestions) and the exact same RID lowering apply to links, `new Window(...)`, and `navigate(...)`. A parallel `morph-*` attribute family would need its own lint rules, its own lowering, its own tests — for identical semantics.
-4. **Nothing to migrate.** The `morph-*` actions were never implemented (an old doc claimed otherwise — that claim was wrong and has been corrected), so choosing `<a>` costs nobody a rewrite.
+4. **Nothing to migrate.** Custom navigation attributes were never implemented (an old doc claimed otherwise — that claim was wrong and has been corrected), so choosing `<a>` costs nobody a rewrite.
 
 What `<a>` does *not* do: render a web page. Morph has no browser engine — an `<a>` never embeds the web inside your app. External URLs escape to the OS browser (`xdg-open` / `open` / `ShellExecute`).
 

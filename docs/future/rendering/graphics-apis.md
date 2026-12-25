@@ -1,121 +1,204 @@
-# Multiple Graphics APIs — Vulkan, Metal, DirectX
+# Multiple Graphics APIs — sokol backends + Morph's own OpenGL
 
 **Status:** future · **Priority:** high
 
-> **Note:** This is a future plan, not a commitment. The syntax and API shown here are proposals — they can be completely different when actually implemented.
+> **Note:** This is a future plan, not a commitment. The syntax and API shown
+> here are proposals — they can be completely different when actually
+> implemented.
 
-Morph renders through **OpenGL 3.3** today. The future is a pluggable graphics layer: **Vulkan**, **Metal** (macOS), and **DirectX 11/12** (Windows) backends behind one internal abstraction — with the API selected per app or auto-detected per platform.
+Morph renders through **OpenGL 3.3** today, via Morph's own `GLRenderer`.
+The future is **multiple graphics backends in one binary, chosen by a
+config fallback chain**:
 
-## Why it matters
+- **`opengl`** — Morph's own OpenGL implementation (`GLRenderer`), unchanged.
+  Selecting only OpenGL compiles exactly today's renderer path — no sokol
+  translation unit, no new defines, no behavior change.
+- **`metal` / `directx11` / `webgpu` / `vulkan`** — provided by **sokol_gfx**
+  (one sokol backend per binary, compile-time selected), with Morph-written
+  per-platform glue on top.
 
-- **macOS** — OpenGL is deprecated on Apple platforms; a Metal backend is the long-term rendering path (macOS builds already ship on GL — see [Platforms](../shipped/platform.md))
-- **Windows** — DirectX is the native API; Vulkan/D3D backends make Windows a first-class target
-- **Vulkan** — the only truly cross-platform modern API (Linux/Windows/macOS/Android); explicit GPU control maps naturally to Morph's retained [Forge](forge-tile-pool.md) tile architecture
-- **Performance headroom** — low-overhead APIs (explicit barriers, command buffers, async compute) for the large-UI cases Forge targets
-- **Rust synergy** — the [Rust runtime](../javascript/rust.md) can use `wgpu`, which wraps Vulkan/Metal/D3D12/GL in one crate — nearly all backends for free on the Rust side
+Flash/Forge (the rendering *strategy* axis, `renderer` config) and the
+graphics *backend* axis are independent: `flash`/`forge` keep working
+exactly as today on the OpenGL backend.
 
-## How it will work
+## Why sokol
 
-### Selection
+sokol_gfx is a single-header, zlib-licensed C wrapper over OpenGL 3.3 /
+GLES3, Metal, D3D11, WebGPU, and (experimental) Vulkan. Facts that shape
+the design:
+
+- **Exactly one sokol backend per binary.** The backend is a compile-time
+  define and every backend exports the same `sg_*` symbols. Multi-backend
+  fallback therefore lives in Morph's layer: one binary combines Morph's
+  own OpenGL implementation + at most one sokol backend (the first sokol
+  entry in the chain supported on the target OS).
+- **sokol creates no windows or contexts.** `sokol_app.h` is single-window;
+  Morph is multi-window GLFW. Morph writes its own glue: `GLFW_NO_API`
+  windows for sokol backends, `sg_environment` + one swapchain view per
+  window from GLFW native handles (NSWindow/CAMetalLayer, HWND, X11/Wayland
+  surface). OpenGL windows keep today's GL hints and context creation.
+- **Shaders** cross-compile with `sokol-shdc` (GLSL → GL/HLSL/MSL/WGSL).
+  Morph needs a handful of simple UI shaders (solid/SDF quad, textured
+  quad, text). Whether shdc binaries ship in the toolchain or generated
+  headers are committed per sokol pin is an open decision (see below).
+- **License:** zlib/libpng (Andre Weissflog). Permissive: modify and
+  redistribute freely, keep the notice, and plainly mark any altered
+  source. Policy: vendor a **pristine pinned** sokol; all Morph
+  customization lives in Morph's own `gfx/` wrapper code. Editing sokol
+  itself is a last resort and, if ever needed, lands as a small marked
+  patch listed in `vendor/sokol/PATCHES.md`.
+- **Floors are old on purpose:** GL 3.3 core, D3D11 feature level 11_0,
+  baseline Metal, ES 3.0/WebGL2. Every current GPU driver runs these
+  unchanged (APIs are backward-compatible); the floors cover essentially
+  all hardware from ~2012+. Vulkan in sokol targets 1.3 and is
+  experimental; WebGPU is a living spec (Chrome/Edge/Firefox/Safari by
+  late 2026, with remaining Firefox gaps on Linux/Intel Mac).
+
+## Selection (config)
 
 ```jsonc
-// morph.config.json
-{ "graphics": "auto" }        // default: pick per platform (metal on macOS, d3d12 on Windows, opengl/vulkan on Linux)
-{ "graphics": "vulkan" }      // force a specific backend
-{ "graphics": "opengl" }      // today's behavior, unchanged
+// morph.config.json — unset "graphics" means ["opengl"] (today's build path)
+"graphics": { "fallback": ["directx11", "opengl"] }  // Windows app
+"graphics": { "fallback": ["metal", "opengl"] }      // macOS app
+"graphics": { "fallback": ["opengl"] }               // Morph's own OpenGL only
+"graphics": { "fallback": ["auto"] }                 // macOS→[metal,opengl],
+                                                     // Windows→[directx11,opengl],
+                                                     // Linux→[opengl]
 ```
 
-- Selection is **compile-time** like the renderer choice today (`constexpr` dispatch, unselected backends eliminated — zero dead code, no runtime branch)
-- Dev mode can compile multiple backends and switch at runtime (same pattern as the Flash/Forge dev toggle)
-- `"graphics": "auto"` resolves at build time based on the target platform
+- Names: `opengl` (Morph own), `metal`, `directx11`, `webgpu`, `vulkan`
+  (sokol), `auto`. `d3d11` is accepted as an alias of `directx11`.
+- Validation mirrors the `renderer` key: unknown/duplicate entries warn
+  and drop; an entry unavailable on the target OS warns and skips at
+  build time; an empty resolved chain is a hard error.
+- The sokol backend compiled in is the first chain entry that is a sokol
+  backend supported on the target OS. Morph's own OpenGL is compiled
+  whenever `opengl` appears anywhere in the chain — so
+  `["opengl", "directx11"]` tries OpenGL first and sokol simply rides
+  along unused (documented binary-size cost).
+- **Runtime resolution happens once, before the first window** (sokol's
+  device is process-global). The first entry that successfully creates
+  its surface + device wins for the app's lifetime; the choice is logged
+  once (`graphics backend: directx11 (sokol)`). If sokol init fails
+  mid-probe, the `GLFW_NO_API` window is destroyed and creation retries
+  with GL hints — the user sees nothing. All windows in a process use
+  the same backend.
+- Window management is backend-independent: GLFW still owns every window,
+  so placement APIs (maximize/minimize/fullscreen/…), focus, and input
+  routing are unchanged on every backend. Resize recreates the sokol
+  swapchain view (OpenGL path untouched).
 
-### The abstraction
+## What maps where
 
-The low-level GPU layer (`runtime/render/` — `GLRenderer`: rects/text/borders, batching + flush, clips, stencil) is already the natural seam. It becomes an interface with one backend per API:
+| Chain name | Implementation | API floor | Platforms |
+|---|---|---|---|
+| `opengl` | Morph's own `GLRenderer` | OpenGL 3.3 core | all |
+| `metal` | sokol_gfx | baseline Metal | macOS |
+| `directx11` | sokol_gfx | D3D11 FL 11_0 | Windows |
+| `webgpu` | sokol_gfx | WebGPU core | web first (native deferred) |
+| `vulkan` | sokol_gfx (experimental) | Vulkan 1.3 | Linux/Windows |
+
+Planned layout (nothing moves until the seam work lands):
 
 ```
-runtime/render/
-├── gpu.h                  # GpuDevice / GpuTexture / GpuBuffer / GpuPipeline / GpuSwapchain
-├── gpu.cpp
-├── backends/
-│   ├── gl/                # today's GLRenderer, moved behind the interface
-│   ├── vulkan/            # swapchain, command buffers, descriptor pools
-│   ├── metal/             # MTLDevice, render pass encoders (macOS)
-│   └── d3d12/             # command lists, root signatures (Windows)
+runtime/cpp/
+├── render/gl_renderer.*        # Morph's own OpenGL — untouched
+├── renderers/flash|forge/      # strategy axis — untouched on OpenGL
+├── gfx/                        # NEW: sokol integration
+│   ├── sokol_renderer.*        # Renderer implementation over sokol_gfx
+│   ├── sokol_present.cpp       # swapchain passes + present (flash-style)
+│   ├── texture_registry.*      # Morph texture handles (see Viewport)
+│   └── glue_metal.mm           # NSWindow/CAMetalLayer surface glue
+└── vendor/sokol/               # pinned pristine sokol_gfx.h + LICENSE
 ```
 
-```cpp
-// gpu.h (sketch — the exact surface is free-form)
-struct GpuDevice;
-struct GpuTexture;
-struct GpuSwapchain;
+`crates/morph-config` gains the `graphics` field; `feature_set` maps it
+to `MORPH_GFX_SOKOL` + the backend define (the forge-feature pattern);
+`morph-build` gates the sokol TUs and per-backend link libraries
+(Metal frameworks, `d3d11`/`dxgi`) on that define. With `graphics`
+unset, the compile/link line is identical to today.
 
-struct GpuDevice {
-    virtual GpuTexture* createTexture(int w, int h, const void* pixels) = 0;
-    virtual GpuBuffer* createVertexBuffer(const void* data, size_t size) = 0;
-    virtual void beginFrame(GpuSwapchain&) = 0;
-    virtual void draw(const Batch&, const GpuPipeline&) = 0;
-    virtual void present(GpuSwapchain&) = 0;
-};
-```
+## Renderer strategy on sokol backends
 
-Everything above the interface is unchanged: node tree, layout, style, the batched draw list, texture atlas, SDF math, stencil clipping.
+- **v1 sokol = flash-style full redraw** through a `SokolRenderer`
+  implementing the existing `Renderer` interface. Flash and Forge on the
+  OpenGL backend are byte-for-byte the current code paths.
+- **Forge-on-sokol is a later phase:** damage sets (CPU logic) carry
+  over; tile/layer pools re-implement over sokol images + render passes
+  (scissor-rect damage instead of the GL stencil mask). Until then,
+  `forge` + a sokol backend logs an explicit fallback to flash-on-sokol
+  — never a silent break.
+- **WebGPU does not by itself ship web apps.** sokol_gfx removes the
+  *graphics* blocker; a web target still needs an Emscripten platform
+  layer replacing GLFW (windowing/input/filesystem/timers). That is a
+  separate project: WebGL2 (`SOKOL_GLES3`) first, WebGPU second
+  (`--use-port=emdawnwebgpu`).
 
-### Shaders — one source, every API
+## `<viewport>` on every backend
 
-The fragment shaders (rounded-rect SDF, borders, text, transforms) are the shared core:
+`<viewport>` (see [Viewport](../windows/viewport.md)) sits *above* this
+layer: Morph's own texture API (`app::viewport::createTexture` /
+`uploadPixels` / …) resolves through a backend-neutral registry —
+`GLuint` on Morph's OpenGL, `sg_image` on sokol. Users generate pixels
+with any API, in any process; only RGBA bytes (or, optionally, a wrapped
+same-backend texture) cross into Morph. Swapping the graphics chain
+rebuilds the app on another backend with **zero user-source changes**.
 
-1. GLSL sources compiled once to **SPIR-V** (glslang)
-2. SPIR-V cross-compiled per backend: GLSL (OpenGL), MSL (Metal), DXIL (DirectX)
-3. Backends load their native shader form; the SDF math is identical everywhere
+The driver form goes further: one viewport owns its whole scene (input,
+physics, drawing) in one C++ driver instance. Events are methods of
+that class (`onMouseDown`, `onMouseMove`, `onMouseUp`, `onUpdate`, … —
+the hook set mirrors the node event surface, so future node events
+arrive as new no-op hooks), and JSX event props on the same element
+also fire alongside them. Drawing goes through a Morph-owned
+graphics wrapper: built-in 2D helpers (`ctx.fillRect`) for simple
+content, and full control (`ctx.beginPass`, pipelines, buffers,
+shaders — cross-compiled with sokol-shdc) for real engines. Resource
+handles are Morph-owned integers resolved per backend underneath, so
+driver code is identical on Morph's OpenGL and on sokol.
 
-This guarantees **pixel-identical rendering across all backends** — the same layout math, the same shader math.
+## Phases (each with an exit gate)
 
-### What maps naturally
-
-| Concept | OpenGL | Vulkan | Metal | D3D12 |
-|---|---|---|---|---|
-| Frame buffer | FBO | swapchain + render pass | CAMetalLayer + pass | swapchain + command list |
-| Batched quads | one VAO/VBO | one vertex buffer + descriptor | one buffer | one buffer + root sig |
-| Texture atlas | GL texture | image view + sampler | MTLTexture | SRV heap |
-| Clipping | stencil ops | stencil attachment | stencil in pass | stencil in PSO |
-| Compositor thread | GL context owner | command pool + queue | render pass queue | command queue |
-
-The compositor-thread model stays: each backend owns its device context on the compositor thread and presents at vsync.
+0. **Spike** (throwaway, not merged): multiple sokol swapchains on one
+   device — 2+ windows, resize, present (Metal first, D3D11 next).
+   *Gate: multi-window + resize clean, or the design changes.*
+1. **Config + build plumbing, zero behavior change:** config field and
+   validation, feature defines, TU gating, vendored sokol, link libs.
+   *Gate: unset-`graphics` builds keep an identical compile/link line;
+   full test suites + generated self-test pass.*
+2. **SokolRenderer parity** on sokol's OpenGL backend (Linux dev harness,
+   internal only): full UI redraw; screenshot pixel diffs vs
+   `GLRenderer` on probe apps (text/layout/SVG/images) within tolerance.
+   *Gate: pixel parity; placement/rapid-toggle regression probes pass.*
+3. **Native backends:** Metal glue, then D3D11 glue (define swap only —
+   renderer code unchanged). Vulkan entry allowed but warned
+   experimental; native WebGPU deferred.
+   *Gate: same probe suite per OS.*
+4. **`<viewport>`** end-to-end (driver + texture forms) on both the
+   OpenGL and sokol paths. *Gate: same user source runs on GL and a
+   sokol backend by changing only the config chain.*
+5. **Forge-on-sokol** (optional, after parity metrics): retained
+   tiles/layers over sokol render passes. *Gate: ported forge pixel
+   tests.*
+6. **Web** (separate project): Emscripten platform layer. *Gate: a
+   Morph app running in a browser via WebGL2.*
 
 ## Current state
 
 | Building block | State |
 |---|---|
-| OpenGL 3.3 renderer (`runtime/render/`) | ✅ Shipped |
-| Renderer seam pattern (Flash/Forge compile-time + dev toggle) | ✅ Shipped — the blueprint to copy |
-| SDF shader stack (rounded rects, borders, text) | ✅ Shipped |
-| `graphics` config key | ❌ Not built |
-| GPU abstraction (`gpu.h`) | ❌ Not built |
-| Vulkan / Metal / D3D backends | ❌ Not started |
+| Morph's own OpenGL renderer (`flash`/`forge`) | ✅ Shipped |
+| `graphics` fallback-chain config | ❌ Not built |
+| sokol vendoring + `SokolRenderer` | ❌ Not built (`vendor/` has glad + stb only) |
+| Metal / D3D11 / WebGPU / Vulkan backends | ❌ Not started |
+| `<viewport>` texture registry | ❌ Not built (see Viewport doc) |
 
-## Suggested phases
+## Open decisions
 
-1. **Seam refactor** — extract `GLRenderer` behind `gpu.h`; zero behavior change (the Flash/Forge Phase-1 pattern, reused)
-2. **SPIR-V pipeline** — GLSL → SPIR-V → per-API shader; render an identity test image on all backends
-3. **Vulkan backend** — init, swapchain, command buffers, batched draws, stencil clipping
-4. **Metal backend** — modern macOS rendering (builds already ship — see [macOS support](../shipped/platform.md))
-5. **D3D11/12 backend** — modern Windows rendering (builds already ship — see [Windows support](../shipped/platform.md))
-6. **Auto-selection** — `"graphics": "auto"` per platform + forced overrides + dev runtime switch
-7. **Forge on new backends** — damage/tiles/scroll-shift map to retained resources (Vulkan and D3D12 are the natural homes for Forge's tile pool)
-8. **Parity matrix** — pixel-identical rendering across all backends + the C++/Rust runtimes
-
-## Open questions
-
-- **Which first?** Metal and D3D replace deprecated/foreign GL on already-shipped targets ([Platforms](../shipped/platform.md)); Vulkan is the ambitious cross-platform one (and the Android path)
-- **Vulkan boilerplate** — full explicit Vulkan is a huge surface; do we use a helper layer (volk/glslang) or write it raw?
-- **Rust runtime** — if the Rust side uses `wgpu`, the abstraction is inherited; should the C++ side mirror wgpu's surface (hal-like) for symmetry?
-- **Dev-mode multi-backend** — compile all backends in dev for live switching, or one backend per dev build?
-
-## Build steps (when picked up)
-
-1. `gpu.h` seam + GLRenderer extraction, smoke-tested pixel-identical
-2. SPIR-V shader pipeline (one GLSL source → GLSL/MSL/DXIL)
-3. Vulkan backend with `examples/calculator` running pixel-identical
-4. Metal backend → macOS CI; D3D backend → Windows CI
-5. `"graphics": "auto"` resolution + config override + docs
+- **Shader toolchain:** vendor `sokol-shdc` binaries per platform
+  (generated at `morph build` time) vs commit generated headers per
+  sokol pin. Recommendation: vendored shdc.
+- **sokol pin policy:** pinned pristine commit; upgrades re-run the
+  parity suite. Edits to sokol itself only as documented patches.
+- **Dev-mode backend switching:** dev builds may compile both Morph
+  OpenGL and the sokol backend and switch at startup probe time;
+  production resolves the chain the same way (first success wins).

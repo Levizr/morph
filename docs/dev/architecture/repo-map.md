@@ -43,7 +43,7 @@ Header-heavy, linked into every binary, and split by concern so you never have t
 - `core/` + `ui/` + `widgets/` + `style/` — nodes, window, layout, paint, computed style (see [Layout & Style](../runtime/layout-style-engine.md))
 - `render/` + `renderers/` — GL backend plus flash (default) and forge (production-grade, selectable per app) (see [Rendering](../runtime/rendering-deep-dive.md))
 - `dev/` — hot-reload + DevTools support, compiled out of production (see [Dev Mode](dev-mode.md))
-- `viewport/` — embedded-canvas scaffolding (planned work, parser wiring still missing)
+- `viewport/` — `<viewport>` scaffolding: driver header + node, broken draw signature (planned work, parser wiring still missing; design in [Viewport](../../future/windows/viewport.md) / [Graphics APIs](../../future/rendering/graphics-apis.md))
 - `vendor/` — third-party code. Untouched, unformatted, unjudged.
 
 Two standards live here and they are different rooms: **runtime headers are C++17** (header-only, included directly into generated units), **generated file-morph output is C++23** (`g++-14 -std=c++23`). Never track mud between them.

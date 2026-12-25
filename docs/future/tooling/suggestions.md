@@ -28,7 +28,7 @@ Tracked suggestions live in the repo's issue tracker under the `suggestion` labe
 
 - **Accessibility / screen readers** — see [OS Accessibility](../platform/accessibility.md)
 - **Signing & commercial distribution** — see [Signing & Secure Distribution](../platform/security.md)
-- **Graphics backends** — see [Vulkan / Metal / DirectX](../rendering/graphics-apis.md)
+- **Graphics backends** — see [sokol backends + fallback chains](../rendering/graphics-apis.md)
 
 If one of those is *your* use case, email us and say so — real demand is what moves something up the priority list.
 

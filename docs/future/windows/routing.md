@@ -34,7 +34,7 @@ Two integers, two jobs: **RID** = *what* to show (compile-time constant, one per
 
 ## Navigating with `<a href>` (no `morph-*` tags)
 
-The `morph-open` / `morph-close` / `morph-navigate` attributes from early drafts were **never implemented** — markup navigation uses the browser-familiar `<a>` tag instead. The URL scheme disambiguates, so no new tag name is needed:
+The custom `morph-*` navigation attributes from early drafts were **never implemented** — markup navigation uses the browser-familiar `<a>` tag instead. The URL scheme disambiguates, so no new tag name is needed:
 
 ```tsx
 <a href="/settings">Settings</a>                          {/* navigate current window (same-tab) */}
@@ -180,7 +180,7 @@ New diagnostics following the existing `mx-*` convention:
 | 1 | Route ids are build-time strings resolved through the manifest at runtime | **RID**: JSX strings lower to `app::routes::k*` int consts; manifest owns the table | Zero runtime string lookup (kill-strings ethos); C++ compiler as second typo net |
 | 2 | `useWindow("/route")` with duplicates — unspecified | **Most-recently-focused** live window wins; explicit `id`s for precision | Matches user focus intuition; ambiguity resolved without new API |
 | 3 | `navigate` history vs swap — open | **Direct swap**, no history | Simpler; history is additive |
-| 4 | `morph-open/close/navigate` JSX actions planned | **Never existed; `<a href>` instead** (`target="_blank"` = new window, external scheme = OS browser) | Browser-familiar; scheme disambiguates, no new tag name |
+| 4 | Custom `morph-*` JSX navigation actions planned | **Never implemented; `<a href>` instead** (`target="_blank"` = new window, external scheme = OS browser) | Browser-familiar; scheme disambiguates, no new tag name |
 | 5 | Window control JS-only | **C++ API too** (`app::windows::*`, RID in / WID out); C++ always addresses WID explicitly | Native-driven flows (tray, hotkeys); no ambient context across FFI |
 | 6 | Window ids auto vs explicit — open | **Explicit `id`**, interned to WID (MID pattern); dynamic ids = runtime fallback + `mx-window-dynamic` | Static verifiability; same rulebook as MID |
 
