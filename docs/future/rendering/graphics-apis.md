@@ -98,7 +98,8 @@ the design:
 | `webgpu` | sokol_gfx | WebGPU core | web first (native deferred) |
 | `vulkan` | sokol_gfx (experimental) | Vulkan 1.3 | Linux/Windows |
 
-Planned layout (nothing moves until the seam work lands):
+Layout (Phase 1 landed the `gfx/` + `vendor/sokol/` parts; window wiring
+is Phase 2):
 
 ```
 runtime/cpp/
@@ -161,10 +162,21 @@ driver code is identical on Morph's OpenGL and on sokol.
 0. **Spike** (throwaway, not merged): multiple sokol swapchains on one
    device — 2+ windows, resize, present (Metal first, D3D11 next).
    *Gate: multi-window + resize clean, or the design changes.*
-1. **Config + build plumbing, zero behavior change:** config field and
-   validation, feature defines, TU gating, vendored sokol, link libs.
-   *Gate: unset-`graphics` builds keep an identical compile/link line;
-   full test suites + generated self-test pass.*
+1. **Config + build plumbing, zero behavior change:** ✅ **Done.**
+   `graphics.fallback` config with validation/resolution
+   (`morph-config::GraphicsConfig`), feature defines
+   (`MORPH_GFX_SOKOL` + per-backend), TU gating (sokol TUs enter the
+   compile line only when a sokol backend is selected), vendored pinned
+   sokol (`runtime/cpp/vendor/sokol/`, commit `5dbd803`), backend link
+   libraries gated the same way, and the Morph `gfx/` layer
+   (`SokolRenderer` skeleton over sokol_gfx: lifecycle + batched
+   solid/textured quads, not yet window-wired).
+   *Trace-free gate verified:* an app built with `["opengl"]` (the
+   default) compiles/links exactly as before — `strings`/`nm`/`ldd` on
+   the binary show zero sokol artifacts; flipping the chain to
+   `["vulkan","opengl"]` compiles the sokol TUs, links libvulkan, and
+   logs the compiled backend at window creation, with window rendering
+   still Morph OpenGL.
 2. **SokolRenderer parity** on sokol's OpenGL backend (Linux dev harness,
    internal only): full UI redraw; screenshot pixel diffs vs
    `GLRenderer` on probe apps (text/layout/SVG/images) within tolerance.
@@ -187,8 +199,8 @@ driver code is identical on Morph's OpenGL and on sokol.
 | Building block | State |
 |---|---|
 | Morph's own OpenGL renderer (`flash`/`forge`) | ✅ Shipped |
-| `graphics` fallback-chain config | ❌ Not built |
-| sokol vendoring + `SokolRenderer` | ❌ Not built (`vendor/` has glad + stb only) |
+| `graphics` fallback-chain config | ✅ Phase 1 done: parse/resolve/validate + build gating (`morph-config`, feature defines, morph-build TU/lib gating). Runtime selection arrives with the renderer wiring below |
+| sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` skeleton in `runtime/cpp/gfx/` (batched solid/textured quads over sokol_gfx, compiles for GLCORE + Vulkan; window wiring is Phase 2) |
 | Metal / D3D11 / WebGPU / Vulkan backends | ❌ Not started |
 | `<viewport>` texture registry | ❌ Not built (see Viewport doc) |
 

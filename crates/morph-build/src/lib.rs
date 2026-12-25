@@ -96,6 +96,34 @@ pub struct BuildOptions {
     pub native: NativeFlags,
 }
 
+/// Link libraries for the compiled sokol backend. Empty unless the app's
+/// graphics chain selected a sokol backend (`MORPH_GFX_SOKOL` define
+/// present) — OpenGL-only builds link exactly what they always have, with
+/// no sokol library or framework anywhere on the line. The GLCORE parity
+/// backend rides Morph's existing GL link; native WebGPU is deferred and
+/// has no libs yet.
+fn sokol_link_libs(defines: &[String]) -> Vec<String> {
+    let has = |flag: &str| defines.iter().any(|d| d == flag);
+    if !has("MORPH_GFX_SOKOL") {
+        return Vec::new();
+    }
+    if is_macos() && has("MORPH_GFX_SOKOL_METAL") {
+        return vec![
+            "-framework".into(),
+            "Metal".into(),
+            "-framework".into(),
+            "QuartzCore".into(),
+        ];
+    }
+    if is_windows() && has("MORPH_GFX_SOKOL_D3D11") {
+        return vec!["-ld3d11".into(), "-ldxgi".into()];
+    }
+    if has("MORPH_GFX_SOKOL_VULKAN") {
+        return vec!["-lvulkan".into()];
+    }
+    Vec::new()
+}
+
 fn backend_defines(opts: &BuildOptions) -> Vec<String> {
     // `build.wayland: false` means X11-only — for dynamic builds as much as
     // static ones. Without the define, a dynamic system GLFW auto-prefers
@@ -187,6 +215,16 @@ impl Compiler {
         // dead code otherwise.
         if has("MORPH_FEATURE_REACTIVITY") {
             srcs.push(runtime_dir.join("reactivity/effect.cpp"));
+        }
+        // sokol_gfx + the Morph gfx layer: compiled ONLY when the app's
+        // graphics fallback chain selected a sokol backend
+        // (MORPH_GFX_SOKOL). OpenGL-only builds ("opengl" / unset) never
+        // see these paths, so no sokol code, symbols, or strings can
+        // reach the binary — the trace-free guarantee. The whole-file
+        // #ifdef guards inside each TU are belt-and-suspenders.
+        if has("MORPH_GFX_SOKOL") {
+            srcs.push(runtime_dir.join("gfx/sokol_impl.cpp"));
+            srcs.push(runtime_dir.join("gfx/sokol_renderer.cpp"));
         }
         // Task scheduler only for timers/async/fetch-driven resumes.
         if has("MORPH_FEATURE_TASKS") {
@@ -434,7 +472,10 @@ impl Compiler {
             }
             .into_iter()
             .map(str::to_string)
-            .collect();
+            .collect::<Vec<String>>();
+            // sokol backend libs ride the dynamic side (system libs, like GL).
+            let dynamic: Vec<String> =
+                dynamic.into_iter().chain(sokol_link_libs(defines)).collect();
             if is_macos() {
                 // ld64 has no -Bstatic; pass the archives directly.
                 cmd.extend(static_libs);
@@ -457,6 +498,7 @@ impl Compiler {
                 "CoreVideo".into(),
                 "-lpthread".into(),
             ]);
+            cmd.extend(sokol_link_libs(defines));
         } else if is_windows() {
             cmd.extend([
                 "-lopengl32".into(),
@@ -469,6 +511,7 @@ impl Compiler {
                 "-lpthread".into(),
                 "-lm".into(),
             ]);
+            cmd.extend(sokol_link_libs(defines));
         } else {
             cmd.extend([
                 "-lglfw".into(),
@@ -488,6 +531,7 @@ impl Compiler {
             if opts.wayland {
                 cmd.push("-lwayland-client".into());
             }
+            cmd.extend(sokol_link_libs(defines));
         }
 
         // Feature defines
@@ -883,6 +927,62 @@ mod tests {
         assert!(!opts.static_mode);
         assert!(!opts.wayland);
         assert!(!opts.system_freetype);
+    }
+
+    #[test]
+    fn sokol_sources_and_libs_only_when_define_present() {
+        // OpenGL-only builds: no sokol libs, ever.
+        assert!(sokol_link_libs(&[]).is_empty());
+        assert!(sokol_link_libs(&["MORPH_FEATURE_TEXT".to_string()]).is_empty());
+        // Vulkan chain: the loader lib joins (on every platform sokol
+        // supports it — linux/windows; the helper is OS-gated for the
+        // other backends, so only assert the vulkan lib here when built
+        // on a vulkan host).
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            let libs = sokol_link_libs(&[
+                "MORPH_GFX_SOKOL".to_string(),
+                "MORPH_GFX_SOKOL_VULKAN".to_string(),
+            ]);
+            assert_eq!(libs, vec!["-lvulkan".to_string()]);
+        }
+
+        // Source gating over a synthetic runtime tree: the gfx TUs appear
+        // iff MORPH_GFX_SOKOL is in the define set.
+        let root = std::env::temp_dir()
+            .join(format!("morph_sokol_gate_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in [
+            "core/node/node.cpp",
+            "core/node/events.cpp",
+            "core/node/flatten.cpp",
+            "core/node/style.cpp",
+            "core/node/animation.cpp",
+            "core/node/layout.cpp",
+            "core/node/paint_order.cpp",
+            "core/window.cpp",
+            "render/gl_renderer.cpp",
+            "core/compositor.cpp",
+            "renderers/renderer.cpp",
+            "renderers/flash/flash.cpp",
+            "gfx/sokol_impl.cpp",
+            "gfx/sokol_renderer.cpp",
+        ] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let c = Compiler::new(None);
+        let plain = c.runtime_sources_with_features(&root, &[]);
+        assert!(plain.iter().all(|p| !p.to_string_lossy().contains("gfx/")), "{plain:?}");
+        let sokol =
+            c.runtime_sources_with_features(&root, &["MORPH_GFX_SOKOL".to_string()]);
+        assert!(sokol.iter().any(|p| p.ends_with("gfx/sokol_impl.cpp")), "{sokol:?}");
+        assert!(
+            sokol.iter().any(|p| p.ends_with("gfx/sokol_renderer.cpp")),
+            "{sokol:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

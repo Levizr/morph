@@ -167,6 +167,56 @@ pub(crate) fn run(
             config.renderer
         ));
     }
+    // Graphics fallback chain (config.graphics.fallback): resolve once at
+    // build time. Unset means Morph's own OpenGL only (no sokol anywhere).
+    // Unknown entries warn + drop; a chain that resolves to no backend on
+    // this OS is a hard error. The one sokol backend compiled in (if any)
+    // is the first supported sokol entry — see morph_config::GraphicsConfig.
+    let gfx_chain = config.graphics.chain();
+    let gfx_sokol = config.graphics.sokol_backend();
+    for unknown in config.graphics.unknown_entries() {
+        crate::logger::log_warn(&format!(
+            "unknown graphics backend \"{unknown}\" in graphics.fallback — dropped \
+             (expected opengl/metal/directx11/webgpu/vulkan/auto)"
+        ));
+    }
+    let gfx_recognized = config.graphics.fallback.iter().any(|e| {
+        e.trim().eq_ignore_ascii_case("auto") || morph_config::GfxBackend::parse(e).is_some()
+    });
+    if !config.graphics.fallback.is_empty() && !gfx_recognized {
+        anyhow::bail!(
+            "graphics.fallback resolves to no known backend — fix the chain or remove it \
+             (unset means Morph OpenGL)"
+        );
+    }
+    for backend in &gfx_chain {
+        if *backend != morph_config::GfxBackend::OpenGL && !backend.supported_on_host() {
+            crate::logger::log_warn(&format!(
+                "graphics backend \"{}\" is not available on this platform — skipped",
+                backend.as_str()
+            ));
+        }
+    }
+    if !gfx_chain.iter().any(|b| b.supported_on_host()) {
+        anyhow::bail!(
+            "graphics.fallback resolves to no backend supported on this platform — \
+             add \"opengl\" to the chain"
+        );
+    }
+    crate::logger::log_key(
+        "Graphics",
+        &gfx_chain
+            .iter()
+            .map(|b| b.as_str())
+            .collect::<Vec<_>>()
+            .join(" → "),
+    );
+    if let Some(backend) = gfx_sokol {
+        crate::logger::log_dim(&format!(
+            "  sokol backend compiled in: {} (Morph OpenGL remains the fallback)",
+            backend.as_str()
+        ));
+    }
     // Entry window: the entry component wrapped in its layout chain,
     // with CSS layered outermost layout → … → entry subtree. Layout
     // graphs resolve from their own files, then merge into the entry
@@ -579,6 +629,10 @@ pub(crate) fn run(
             .map_err(|e| anyhow::anyhow!("morph.config.json: {e}"))?
             != 0,
     );
+    // Graphics: defines the sokol TUs + link libs iff a sokol backend was
+    // selected. OpenGL-only chains contribute nothing here — the compile
+    // and link lines are byte-identical to a pre-graphics build.
+    fs.note_graphics(gfx_sokol.map(|b| b.as_str()));
     let defines = fs.required_defines();
     // Exceptions are opt-in per app: fetch rejects, regex guards, and
     // lowered user try/catch need landing pads (~16KB static). Plain

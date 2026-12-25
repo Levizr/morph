@@ -205,6 +205,140 @@ impl PageCache {
     }
 }
 
+/// One graphics backend name from `graphics.fallback`.
+///
+/// `OpenGL` is Morph's own implementation (`GLRenderer`) — it is not sokol.
+/// The other variants are provided by sokol_gfx, exactly one of them per
+/// binary (sokol backends are compile-time selected and share symbols, so
+/// multi-backend fallback lives in Morph's layer: Morph OpenGL can always
+/// ride along and win at startup probe time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GfxBackend {
+    OpenGL,
+    Metal,
+    DirectX11,
+    WebGPU,
+    Vulkan,
+}
+
+impl GfxBackend {
+    /// Canonical config name (also the build-log spelling).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenGL => "opengl",
+            Self::Metal => "metal",
+            Self::DirectX11 => "directx11",
+            Self::WebGPU => "webgpu",
+            Self::Vulkan => "vulkan",
+        }
+    }
+
+    /// Parse one chain entry (case-insensitive; `d3d11` aliases
+    /// `directx11`). `"auto"` is not a backend — it expands per OS in
+    /// [`GraphicsConfig::chain`] — so it parses to `None` here, as does any
+    /// unknown name.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "opengl" => Some(Self::OpenGL),
+            "metal" => Some(Self::Metal),
+            "directx11" | "d3d11" => Some(Self::DirectX11),
+            "webgpu" => Some(Self::WebGPU),
+            "vulkan" => Some(Self::Vulkan),
+            _ => None,
+        }
+    }
+
+    /// True when sokol provides this backend natively on the host OS.
+    /// WebGPU is web-first (sokol_gfx native WebGPU is deferred), so it is
+    /// never the compiled backend for a desktop build. Morph's OpenGL is
+    /// supported everywhere but is not a sokol backend.
+    pub fn sokol_supported_on_host(self) -> bool {
+        match self {
+            Self::OpenGL | Self::WebGPU => false,
+            Self::Metal => cfg!(target_os = "macos"),
+            Self::DirectX11 => cfg!(target_os = "windows"),
+            Self::Vulkan => cfg!(any(target_os = "linux", target_os = "windows")),
+        }
+    }
+
+    /// Whether this backend can be selected at all on the host OS (Morph's
+    /// OpenGL everywhere; sokol backends per [`Self::sokol_supported_on_host`]).
+    pub fn supported_on_host(self) -> bool {
+        self == Self::OpenGL || self.sokol_supported_on_host()
+    }
+}
+
+/// `graphics` config: the ordered backend fallback chain.
+///
+/// Unset (or an empty `fallback` list) means `["opengl"]` — Morph's own
+/// OpenGL exactly as before, with no sokol translation unit compiled or
+/// linked. A sokol backend is compiled in only when the chain contains one
+/// that is supported on the target OS (the first such entry), so selecting
+/// `"opengl"` alone keeps the binary sokol-free.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GraphicsConfig {
+    #[serde(default)]
+    pub fallback: Vec<String>,
+}
+
+impl GraphicsConfig {
+    /// Normalized chain in probe order: aliases resolved, `"auto"` expanded
+    /// per OS (macOS → `[metal, opengl]`, Windows → `[directx11, opengl]`,
+    /// everything else → `[opengl]`), unknown entries dropped, duplicates
+    /// removed keeping first occurrence. An unset/empty/unrecognized chain
+    /// resolves to `["opengl"]`.
+    pub fn chain(&self) -> Vec<GfxBackend> {
+        let mut out: Vec<GfxBackend> = Vec::new();
+        let push = |b: GfxBackend, out: &mut Vec<GfxBackend>| {
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        };
+        for entry in &self.fallback {
+            let name = entry.trim().to_ascii_lowercase();
+            if name == "auto" {
+                if cfg!(target_os = "macos") {
+                    push(GfxBackend::Metal, &mut out);
+                    push(GfxBackend::OpenGL, &mut out);
+                } else if cfg!(target_os = "windows") {
+                    push(GfxBackend::DirectX11, &mut out);
+                    push(GfxBackend::OpenGL, &mut out);
+                } else {
+                    push(GfxBackend::OpenGL, &mut out);
+                }
+            } else if let Some(b) = GfxBackend::parse(entry) {
+                push(b, &mut out);
+            }
+            // Unknown entries are dropped here; build.rs warns about them.
+        }
+        if out.is_empty() {
+            out.push(GfxBackend::OpenGL);
+        }
+        out
+    }
+
+    /// Raw entries (lowercased) that [`Self::chain`] drops as unknown —
+    /// surfaced as build warnings by the build command.
+    pub fn unknown_entries(&self) -> Vec<String> {
+        self.fallback
+            .iter()
+            .filter(|e| {
+                let n = e.trim().to_ascii_lowercase();
+                n != "auto" && GfxBackend::parse(e).is_none()
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The one sokol backend compiled into this binary: the first chain
+    /// entry that sokol provides on the target OS. `None` for an
+    /// OpenGL-only (or no-supported-sokol) chain — such builds contain no
+    /// sokol code at all.
+    pub fn sokol_backend(&self) -> Option<GfxBackend> {
+        self.chain().into_iter().find(|b| b.sokol_supported_on_host())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MorphConfig {
     #[serde(default = "default_name")]
@@ -235,6 +369,10 @@ pub struct MorphConfig {
     pub runtime: RuntimeConfig,
     #[serde(default)]
     pub navigation: NavigationConfig,
+    /// Graphics backend fallback chain (`graphics.fallback`). Unset means
+    /// Morph's own OpenGL only — see [`GraphicsConfig`].
+    #[serde(default)]
+    pub graphics: GraphicsConfig,
     /// Build-time `import.meta.env` constants. Keys are exposed as
     /// `import.meta.env.KEY` strings; unknown keys are `undefined`.
     #[serde(default)]
@@ -338,6 +476,7 @@ impl Default for MorphConfig {
             lint: LintConfig::default(),
             runtime: RuntimeConfig::default(),
             navigation: NavigationConfig::default(),
+            graphics: GraphicsConfig::default(),
             env: HashMap::default(),
         }
     }
@@ -511,6 +650,46 @@ mod tests {
         assert_eq!(bare.window.parent, "");
         assert!(!bare.window.modal);
         assert_eq!(WindowRole::parse(&bare.window.role).unwrap(), WindowRole::Default);
+    }
+
+    #[test]
+    fn graphics_defaults_to_morph_opengl_only() {
+        let cfg = MorphConfig::parse_str("{}").unwrap();
+        assert_eq!(cfg.graphics.chain(), vec![GfxBackend::OpenGL]);
+        // The trace-free guarantee: no sokol backend is compiled in.
+        assert_eq!(cfg.graphics.sokol_backend(), None);
+        let explicit = MorphConfig::parse_str(r#"{"graphics":{"fallback":["opengl"]}}"#).unwrap();
+        assert_eq!(explicit.graphics.chain(), vec![GfxBackend::OpenGL]);
+        assert_eq!(explicit.graphics.sokol_backend(), None);
+    }
+
+    #[test]
+    fn graphics_chain_normalizes_alias_dedups_and_drops_unknown() {
+        let cfg = MorphConfig::parse_str(
+            r#"{"graphics":{"fallback":["D3D11","directx11","bogus","opengl","opengl"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.graphics.chain(),
+            vec![GfxBackend::DirectX11, GfxBackend::OpenGL]
+        );
+        assert_eq!(cfg.graphics.unknown_entries(), vec!["bogus".to_string()]);
+        assert_eq!(GfxBackend::parse("d3d11"), Some(GfxBackend::DirectX11));
+        assert_eq!(GfxBackend::parse("auto"), None);
+    }
+
+    #[test]
+    fn graphics_sokol_backend_is_first_supported_on_host() {
+        // Vulkan is sokol-supported on Linux and Windows, not macOS.
+        let cfg = MorphConfig::parse_str(r#"{"graphics":{"fallback":["vulkan","opengl"]}}"#)
+            .unwrap();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        assert_eq!(cfg.graphics.sokol_backend(), Some(GfxBackend::Vulkan));
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        assert_eq!(cfg.graphics.sokol_backend(), None);
+        // WebGPU is web-first: never the compiled desktop backend.
+        let web = MorphConfig::parse_str(r#"{"graphics":{"fallback":["webgpu"]}}"#).unwrap();
+        assert_eq!(web.graphics.sokol_backend(), None);
     }
 
     #[test]

@@ -10,6 +10,12 @@
 #include "renderers/flash/flash.h"
 #include "renderers/forge/forge.h"
 #include "renderers/forge/damage.h"
+#ifdef MORPH_GFX_SOKOL
+// sokol-selected builds only: announces the compiled sokol backend (and,
+// for the GLCORE parity backend, sets sokol up). OpenGL-only builds never
+// include or call this — no sokol trace in those binaries.
+#include "gfx/backend.h"
+#endif
 #ifdef MORPH_FEATURE_INPUT
 #include "../ui/input.h"
 #endif
@@ -795,6 +801,11 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
         morph::installDialogBackend();
 #endif
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+#ifdef MORPH_GFX_SOKOL
+        // Context is current here: the GLCORE parity backend's sg_setup
+        // binds to it. Other backends log + skip (phase 3 glue).
+        morph::gfx::logCompiledBackend();
+#endif
 #ifdef MORPH_FEATURE_CURSOR
         m_handCursor = glfwCreateStandardCursor(GLFW_HAND_CURSOR);
         m_textCursor = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);

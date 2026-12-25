@@ -695,6 +695,20 @@ impl FeatureSet {
         }
     }
 
+    /// Graphics backend from the resolved `graphics.fallback` chain: the
+    /// one sokol backend compiled into this binary, if any. `None` (the
+    /// Morph-OpenGL-only default) enables nothing — no `MORPH_GFX_SOKOL*`
+    /// define reaches the compile line and the sokol translation units stay
+    /// out of the link, so an OpenGL binary carries no sokol trace.
+    /// `backend` is the canonical name (`metal`, `directx11`, `webgpu`,
+    /// `vulkan`, or the internal parity backend `glcore`).
+    pub fn note_graphics(&mut self, backend: Option<&str>) {
+        if let Some(b) = backend {
+            self.features.insert("gfx_sokol".into());
+            self.features.insert(format!("gfx_sokol_{b}"));
+        }
+    }
+
     /// True when text needs HarfBuzz shaping: emoji/symbol codepoints,
     /// complex scripts (Arabic, Hebrew, Indic, Thai/Lao/Tibetan/Myanmar,
     /// Khmer, Hangul Jamo), or joiners that only occur in emoji sequences.
@@ -930,6 +944,24 @@ impl FeatureSet {
         }
         if self.features.contains("forge") {
             d.push("MORPH_RENDERER_FORGE".into());
+        }
+        // sokol_gfx (see GraphicsConfig::note_graphics): the umbrella define
+        // gates the gfx/ translation units and backend link libraries in
+        // morph-build; the per-backend define selects the sokol backend in
+        // gfx/sokol_impl.cpp. Absent entirely in OpenGL-only builds.
+        if self.features.contains("gfx_sokol") {
+            d.push("MORPH_GFX_SOKOL".into());
+        }
+        for (feature, define) in [
+            ("gfx_sokol_metal", "MORPH_GFX_SOKOL_METAL"),
+            ("gfx_sokol_directx11", "MORPH_GFX_SOKOL_D3D11"),
+            ("gfx_sokol_webgpu", "MORPH_GFX_SOKOL_WGPU"),
+            ("gfx_sokol_vulkan", "MORPH_GFX_SOKOL_VULKAN"),
+            ("gfx_sokol_glcore", "MORPH_GFX_SOKOL_GLCORE"),
+        ] {
+            if self.features.contains(feature) {
+                d.push(define.into());
+            }
         }
         // Cursor-position callback (hover/active visuals, cursor shapes,
         // scrollbar drags) — one gate for the whole hover pipeline.
@@ -1255,6 +1287,19 @@ mod tests {
         let mut fs = FeatureSet::new();
         fs.scan(std::slice::from_ref(&win));
         assert!(fs.required_defines().contains(&"MORPH_FEATURE_POSITION".to_string()));
+    }
+
+    #[test]
+    fn graphics_off_by_default_and_defines_when_noted() {
+        // OpenGL-only apps (and every pre-graphics-config test window)
+        // must see zero sokol defines in the compile line.
+        let mut fs = FeatureSet::new();
+        assert!(!fs.required_defines().iter().any(|d| d.starts_with("MORPH_GFX")));
+        fs.note_graphics(Some("vulkan"));
+        let d = fs.required_defines();
+        assert!(d.contains(&"MORPH_GFX_SOKOL".to_string()));
+        assert!(d.contains(&"MORPH_GFX_SOKOL_VULKAN".to_string()));
+        assert!(!d.contains(&"MORPH_GFX_SOKOL_METAL".to_string()));
     }
 
     #[test]
