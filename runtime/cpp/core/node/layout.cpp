@@ -506,6 +506,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     // Every layout() run may move this box: stamp the geom chain so
     // the committer's sync walk can prune subtrees nothing touched.
     bumpGeomVersionChain();
+    g_morphLayoutCalls++;
 #ifdef MORPH_FEATURE_MEDIA
     // Root pass: reselect responsive variants before resolving any units.
     // The resize callback marks the tree subtree-dirty, so this runs after
@@ -967,9 +968,9 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     if (style.display == CSS::Display::None) {
         w = 0.0f; h = 0.0f;
         for (auto* c : children) {
-            if (!grid_layout::measureReusable(c, 0.0f, 0.0f)) {
+            if (!grid_layout::measureReusable(c, 0.0f, 0.0f, r)) {
                 c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
-                grid_layout::storeMeasure(c, 0.0f, 0.0f);
+                grid_layout::storeMeasure(c, 0.0f, 0.0f, r);
             }
         }
         contentH = 0.0f;
@@ -1005,9 +1006,9 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #endif
 #ifdef MORPH_FEATURE_DISPLAY_NONE
         if (c->style.display == CSS::Display::None) {
-            if (!grid_layout::measureReusable(c, 0.0f, 0.0f)) {
+            if (!grid_layout::measureReusable(c, 0.0f, 0.0f, r)) {
                 c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
-                grid_layout::storeMeasure(c, 0.0f, 0.0f);
+                grid_layout::storeMeasure(c, 0.0f, 0.0f, r);
             }
             continue;
         }
@@ -1090,7 +1091,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             // the subtree is version-clean — or the item's size is
             // parent-assigned definite (pins from the last placement,
             // checked before they are reset below; see grid_layout.h).
-            if (!grid_layout::measureReusable(c, cw, 0.0f)) {
+            if (!grid_layout::measureReusable(c, cw, 0.0f, r)) {
                 // Measuring must start from the item's own styles/content.
                 // A previous final pass left this container's resolved
                 // size on the node; consuming that here made the next
@@ -1112,7 +1113,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                         measureW = iw;
                 }
                 c->layout(0.0f, 0.0f, measureW, 0.0f, r);
-                grid_layout::storeMeasure(c, cw, 0.0f);
+                grid_layout::storeMeasure(c, cw, 0.0f, r);
             }
 
             if (isRow && !c->style.explicitWidth.isSet()) {
@@ -1771,9 +1772,9 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // Reuse the last measure (box + lines) when content and
                 // constraints are unchanged; positionItems below
                 // re-places from cached w/h either way.
-                if (!grid_layout::measureReusable(c, cw, 0.0f)) {
+                if (!grid_layout::measureReusable(c, cw, 0.0f, r)) {
                     c->layout(0.0f, 0.0f, cw, 0.0f, r);
-                    grid_layout::storeMeasure(c, cw, 0.0f);
+                    grid_layout::storeMeasure(c, cw, 0.0f, r);
                 }
                 float iw = 0.0f;
                 if (c->style.explicitWidth.isSet()) {

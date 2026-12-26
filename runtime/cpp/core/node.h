@@ -48,6 +48,20 @@ struct DirtyStats {
                    tileBytes = 0; layerCount = 0; layerBytes = 0; }
 };
 
+// Layout-work counters for MORPH_PERF reporting (flash committer
+// resets them per commit): total MorphNode::layout() calls and
+// gather measure-reuse hits/misses. A miss is an origin re-measure
+// of a subtree — the dominant per-commit layout cost on dirty paths.
+extern long long g_morphLayoutCalls;
+extern long long g_morphMeasureHits;
+extern long long g_morphMeasureMisses;
+// Miss breakdown: slot versions stale / font-signature mismatch /
+// constraints mismatch (no slot matched; definite-size path also
+// failed). Mutually exclusive per miss, first-failing-check wins.
+extern long long g_morphMissVersion;
+extern long long g_morphMissFont;
+extern long long g_morphMissConstraint;
+
 // Exact whitespace-token membership for runtime className strings
 // (generated dynamic-class effects test candidate rules with this).
 inline bool morphHasClassToken(const std::string& className, const char* token)
@@ -205,6 +219,17 @@ public:
     // instead of walking the subtree for dirtiness.
     uint32_t m_layoutVersion = 0;
     uint32_t m_measureVersion = 0xFFFFFFFFu;
+    // Font signature per measure slot: the effective font size /
+    // letter-spacing / weight the stored rects were measured under.
+    // measureReusable compares fresh resolves against these (exact
+    // float equality is right: same inputs, same code path) instead
+    // of scanning ancestor dirty flags — ancestors are mid-layout
+    // (LayoutDirty still set) whenever a gather runs, which blocked
+    // reuse for every item of every dirty-path container even when
+    // fonts were unchanged.
+    float m_measureFontSize[2] = {-1.0f, -1.0f};
+    float m_measureLetterSpacing[2] = {-1.0f, -1.0f};
+    int m_measureFontWeight[2] = {-1, -1};
     // Paint/geometry subtree versions for O(dirty-path) committer walks.
     // markDirty(Paint|Scroll|Style) bumps m_paintVersion on the node and
     // every ancestor; layout()/final placement bumps m_geomVersion the

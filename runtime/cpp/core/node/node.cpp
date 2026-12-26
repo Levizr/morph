@@ -95,6 +95,13 @@ void MorphNode::resolvedControlRadii(float out[4], bool snap) const {
     resolveControlRadii(style, unitEnv(w, nullptr), snap, out);
 }
 
+long long g_morphLayoutCalls = 0;
+long long g_morphMeasureHits = 0;
+long long g_morphMeasureMisses = 0;
+long long g_morphMissVersion = 0;
+long long g_morphMissFont = 0;
+long long g_morphMissConstraint = 0;
+
 void MorphNode::bumpPaintVersionChain() {
     for (MorphNode* p = this; p; p = p->parent)
         p->m_paintVersion++;

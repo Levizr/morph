@@ -114,20 +114,38 @@ static bool subtreeLayoutClean(MorphNode* n)
 // A clean subtree last measured at identical constraints (available
 // size + viewport size, which drive vw/vh units) keeps its rects;
 // re-measuring it would only reproduce them.
-static bool measureReusable(MorphNode* c, float w, float h)
+static bool measureReusable(MorphNode* c, float w, float h, Renderer* r = nullptr)
 {
-    // Inherited-font guard for version-based reuse: an ancestor with
-    // pending layout/style dirtiness may be changing font metrics
-    // under this subtree (version bumps walk up, not down). The
-    // definite-size path below is immune (parent-assigned size).
-    auto fontOk = [&]() {
-        if (c->m_computedFontSize < 0.0f)
+    // Inherited-font guard for version-based reuse, as a signature
+    // compare: fresh effective font resolves (ancestors are
+    // mid-layout here, so their computed fonts are current) must
+    // equal the signature stored with the slot. The previous
+    // ancestor-dirty-flag scan failed every item of a mid-layout
+    // container (its LayoutDirty clears only at layout end), even
+    // when fonts were unchanged. The definite-size path below is
+    // immune (parent-assigned size).
+    bool fontComputed = false;
+    float curFont = -1.0f, curLS = -1.0f;
+    int curWeight = -1;
+    auto fontOk = [&](int slot) {
+        if (!fontComputed)
+        {
+            fontComputed = true;
+            if (c->m_computedFontSize >= 0.0f)
+            {
+                curFont = c->computeFontSize(r);
+                curLS = c->resolvedLetterSpacing(r);
+                curWeight = (int)c->resolvedFontWeight();
+            }
+        }
+        if (curFont < 0.0f)
             return false;
-        for (MorphNode* a = c->parent; a; a = a->parent)
-            if (a->isDirty(LayoutDirty) || a->isDirty(StyleDirty))
-                return false;
-        return true;
+        return curFont == c->m_measureFontSize[slot]
+               && curLS == c->m_measureLetterSpacing[slot]
+               && curWeight == c->m_measureFontWeight[slot];
     };
+    bool versionOkAny = false;
+    bool fontOkAny = false;
     for (int slot = 0; slot < 2; slot++)
     {
         float sW = slot == 0 ? c->m_lastMeasureW : c->m_lastMeasureW2;
@@ -149,12 +167,17 @@ static bool measureReusable(MorphNode* c, float w, float h)
               && std::fabs(sWinH - c->m_winH) < 0.01f))
             continue;
 #endif
-        if (!fontOk())
+        versionOkAny = true;
+        if (!fontOk(slot))
             continue;
+        fontOkAny = true;
         bool exactW = std::fabs(sW - w) < 0.01f;
         bool exactH = std::fabs(sH - h) < 0.01f;
         if (exactW && exactH)
+        {
+            g_morphMeasureHits++;
             return true;
+        }
         // Relaxed reuse: neither the stored nor the requested width
         // constrained the stored result (stored width strictly above
         // the produced width = unwrapped/unclamped then; requested
@@ -164,7 +187,10 @@ static bool measureReusable(MorphNode* c, float w, float h)
         // the gather sites.
         if (h == 0.0f && sH == 0.0f && sW > sResW + 0.01f
             && w >= sResW - 0.01f && subtreeFreelyTranslatable(c))
+        {
+            g_morphMeasureHits++;
             return true;
+        }
     }
     // Definite outer size (flex pin or grid stretch assigned by the
     // parent): the measured size cannot depend on dirty content, so
@@ -173,10 +199,23 @@ static bool measureReusable(MorphNode* c, float w, float h)
     // subtree at (0,0) on every interaction frame.
     bool defW = c->m_flexUsedWidth >= 0.0f || c->m_gridStretchW;
     bool defH = c->m_flexUsedHeight >= 0.0f || c->m_gridStretchH;
-    return defW && defH;
+    bool definite = defW && defH;
+    if (definite)
+        g_morphMeasureHits++;
+    else
+    {
+        g_morphMeasureMisses++;
+        if (!versionOkAny)
+            g_morphMissVersion++;
+        else if (!fontOkAny)
+            g_morphMissFont++;
+        else
+            g_morphMissConstraint++;
+    }
+    return definite;
 }
 
-static void storeMeasure(MorphNode* c, float w, float h)
+static void storeMeasure(MorphNode* c, float w, float h, Renderer* r = nullptr)
 {
     // Shift slot 0 into slot 1 (multi-site measures at different
     // constraints within a pass keep both results resident).
@@ -185,6 +224,9 @@ static void storeMeasure(MorphNode* c, float w, float h)
     c->m_lastMeasureH2 = c->m_lastMeasureH;
     c->m_lastMeasureResW2 = c->m_lastMeasureResW;
     c->m_lastMeasureResH2 = c->m_lastMeasureResH;
+    c->m_measureFontSize[1] = c->m_measureFontSize[0];
+    c->m_measureLetterSpacing[1] = c->m_measureLetterSpacing[0];
+    c->m_measureFontWeight[1] = c->m_measureFontWeight[0];
 #ifdef MORPH_FEATURE_POSITION
     c->m_lastMeasureWinW2 = c->m_lastMeasureWinW;
     c->m_lastMeasureWinH2 = c->m_lastMeasureWinH;
@@ -196,6 +238,11 @@ static void storeMeasure(MorphNode* c, float w, float h)
     c->m_lastMeasureH = h;
     c->m_lastMeasureResW = c->w;
     c->m_lastMeasureResH = c->h;
+    // Font signature of this measure (post-layout resolves are the
+    // values the rects were produced under).
+    c->m_measureFontSize[0] = c->resolvedFontSize(r);
+    c->m_measureLetterSpacing[0] = c->resolvedLetterSpacing(r);
+    c->m_measureFontWeight[0] = (int)c->resolvedFontWeight();
 }
 
 } // namespace grid_layout
@@ -607,10 +654,10 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             c->style.explicitHeight.value = -1e9f;
             c->m_gridStretchH = false;
         }
-        if (!measureReusable(c, cw > 0.0f ? cw : 0.0f, 0.0f))
+        if (!measureReusable(c, cw > 0.0f ? cw : 0.0f, 0.0f, r))
         {
             c->layout(0.0f, 0.0f, cw > 0.0f ? cw : 0.0f, 0.0f, r);
-            storeMeasure(c, cw > 0.0f ? cw : 0.0f, 0.0f);
+            storeMeasure(c, cw > 0.0f ? cw : 0.0f, 0.0f, r);
         }
         float cW = c->contentWidth(r);
         if (cW < 0.0f)
@@ -1498,10 +1545,10 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             // Definite heights don't need measuring.
             if (!it.node->style.explicitHeight.isSet())
             {
-                if (!measureReusable(it.node, w, heightDefinite ? ch : 0.0f))
+                if (!measureReusable(it.node, w, heightDefinite ? ch : 0.0f, r))
                 {
                     it.node->layout(0.0f, 0.0f, w, heightDefinite ? ch : 0.0f, r);
-                    storeMeasure(it.node, w, heightDefinite ? ch : 0.0f);
+                    storeMeasure(it.node, w, heightDefinite ? ch : 0.0f, r);
                 }
                 it.contentH = it.node->h > 0.0f ? it.node->h : 0.0f;
             }
