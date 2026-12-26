@@ -1,0 +1,117 @@
+// Walk-prune test (headless): committer walks must cost O(dirty path),
+// not O(tree). layoutIfNeeded stamps subtree layout versions and
+// prunes matching clean subtrees; subtreeSize() must track add/remove
+// exactly so committers never need a full countNodes walk.
+#include "../node.h"
+
+#include <cmath>
+#include <cstdio>
+
+static int failures = 0;
+static int checks = 0;
+
+static void check(bool cond, const char* name, int line)
+{
+    checks++;
+    if (!cond)
+    {
+        failures++;
+        std::printf("FAIL %s (line %d)\n", name, line);
+    }
+}
+
+#define CHECK(cond, name) check((cond), (name), __LINE__)
+
+struct LayoutNode : MorphNode
+{
+    void draw(Renderer&) override {}
+};
+
+static CssLength px(float v)
+{
+    CssLength l;
+    l.value = v;
+    l.unit = LengthUnit::Px;
+    return l;
+}
+
+static int g_created = 0;
+
+static LayoutNode* box(float w, float h)
+{
+    LayoutNode* n = new LayoutNode();
+    n->style.explicitWidth = px(w);
+    n->style.explicitHeight = px(h);
+    g_created++;
+    return n;
+}
+
+static LayoutNode* container()
+{
+    LayoutNode* n = new LayoutNode();
+    g_created++;
+    return n;
+}
+
+int main()
+{
+    // Deep chain: each level has a fat clean side subtree (25 leaves)
+    // next to the child continuing the chain. ~220 nodes total.
+    LayoutNode* root = box(800.0f, 600.0f);
+    LayoutNode* parent = root;
+    LayoutNode* sideRoots[8];
+    LayoutNode* deepLeaf = nullptr;
+    for (int level = 0; level < 8; level++)
+    {
+        LayoutNode* chain = container();
+        parent->addChild(chain);
+        LayoutNode* side = container();
+        chain->addChild(side);
+        sideRoots[level] = side;
+        for (int i = 0; i < 25; i++)
+            side->addChild(box(10.0f, 10.0f));
+        parent = chain;
+    }
+    deepLeaf = box(10.0f, 10.0f);
+    parent->addChild(deepLeaf);
+
+    // Subtree size accounting is exact from construction.
+    CHECK(root->subtreeSize() == g_created, "subtreeSize after build");
+
+    DirtyStats stats;
+    root->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &stats);
+    CHECK(deepLeaf->w > 0.0f && deepLeaf->h > 0.0f, "deep leaf laid out");
+    CHECK(root->subtreeSize() == g_created, "subtreeSize after layout");
+
+    // Fully clean pass: pruned at the root, O(1).
+    stats.reset();
+    root->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &stats);
+    CHECK(stats.layoutCount == 0, "clean pass lays out nothing");
+    CHECK(stats.skippedCount == 1, "clean pass prunes at root");
+
+    // One deep leaf changes: only the dirty path is walked; the side
+    // subtrees are pruned at their roots.
+    deepLeaf->markDirty(LayoutDirty);
+    stats.reset();
+    root->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &stats);
+    CHECK(stats.layoutCount <= 40, "dirty pass layout count is path-sized");
+    CHECK(stats.skippedCount < 60, "dirty pass skips side subtrees");
+
+    // Subtree size tracks removals/additions without a recount.
+    LayoutNode* side0 = sideRoots[0];
+    int sideSize = side0->subtreeSize();
+    CHECK(sideSize == 26, "side subtree size");
+    LayoutNode* chain0 = static_cast<LayoutNode*>(side0->parent);
+    chain0->removeChild(side0);
+    CHECK(root->subtreeSize() == g_created - sideSize, "subtreeSize after remove");
+    chain0->addChild(side0);
+    CHECK(root->subtreeSize() == g_created, "subtreeSize after re-add");
+
+    // The re-added subtree still lays out correctly after the churn.
+    stats.reset();
+    root->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &stats);
+    CHECK(deepLeaf->w > 0.0f && deepLeaf->h > 0.0f, "deep leaf ok after churn");
+
+    std::printf("[walk-prune-test] %d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

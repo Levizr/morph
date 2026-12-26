@@ -123,6 +123,16 @@ public:
             }
         }
 
+        // Subtree-size delta for the swap, captured while every node
+        // is still alive (pass 2 deletes the stale ones).
+        int listSizeDelta = 0;
+        {
+            int oldSum = 0, newSum = 0;
+            for (auto* c : children) oldSum += c->subtreeSize();
+            for (auto* c : next) newSum += c->subtreeSize();
+            listSizeDelta = newSum - oldSum;
+        }
+
         // ── Pass 2: drop stale nodes ──
         for (auto& kv : byKey)
             delete kv.second;
@@ -137,6 +147,7 @@ public:
             c->markDirty(PaintDirty);
         }
         if (next != children) {
+            adjustSubtreeSize(listSizeDelta);
             children = std::move(next);
             m_bindings = std::move(nextBindings);
 #ifdef MORPH_FEATURE_ZINDEX

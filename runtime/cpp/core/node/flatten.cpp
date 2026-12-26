@@ -28,7 +28,15 @@ bool MorphNode::subtreeMayMove() const {
     return false;
 }
 
+// Frame timestamp sampled once per flatten() (compositor anims read
+// it): a steady_clock call per node per frame made flatten O(tree)
+// in syscalls on huge trees, which is exactly the wrong scaling.
+static double s_flattenNowSec = 0.0;
+
 int MorphNode::flatten(RenderFrame& frame, int parentId, float scrollOffset, float scrollOffsetX) {
+    s_flattenNowSec =
+        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
     float identity[16];
 #ifdef MORPH_FEATURE_TRANSFORM
     morph::mat4Identity(identity);
@@ -167,7 +175,8 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
     }
 
     int idx = (int)frame.nodes.size();
-    if (getenv("MORPH_GEOM_DEBUG")) {
+    static const bool s_geomDebug = getenv("MORPH_GEOM_DEBUG") != nullptr;
+    if (s_geomDebug) {
         fprintf(stderr, "[geom] type=%d x=%.1f y=%.1f w=%.1f h=%.1f offscreen=%d kids=%zu paintDirty=%d dlSize=%zu\n",
                 (int)type, x, y, w, h, (int)offscreen, children.size(),
                 (int)isDirty(PaintDirty), m_displayList.size());
@@ -339,8 +348,7 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
     if (!offscreen)
         fn.textOpCount = flattenExtra(frame, fn);
 
-    auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    double nowSec = (double)now / 1000000000.0;
+    double nowSec = s_flattenNowSec;
     for (auto& a : m_animations) {
         if (!a.running || a.finished) continue;
         CompositorAnimProperty cap;

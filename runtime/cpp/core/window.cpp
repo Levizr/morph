@@ -2090,7 +2090,7 @@ void MorphWindow::render(std::function<void(GLRenderer &, DirtyStats &)> overlay
         m_renderer.ensureReady();
         m_root->layoutIfNeeded(0.0f, 0.0f, contentWidth(), contentHeight(),
                                &m_renderer, &m_dirtyStats);
-        m_dirtyStats.fullTreeCount = countNodes(m_root);
+        m_dirtyStats.fullTreeCount = m_root->subtreeSize();
         syncPaintDirtyTree(m_root);
         recordPaintTree(m_root, m_renderer, m_dirtyStats);
         m_renderer.clear();
@@ -2185,16 +2185,46 @@ static void clearAllDirty(MorphNode *n)
         clearAllDirty(c);
 }
 
+static void syncPaintDirtyTreeImpl(MorphNode *n, bool forceDescend)
+{
+    // Prune subtrees whose geometry and paint inputs are provably
+    // unchanged since this node's last sync: no dirty flags of its
+    // own, geom version stamp current (any layout/touch below bumps
+    // it via the ancestor chain), and paint version stamp current
+    // (any paint-affecting mark below bumps it the same way). A
+    // snapshot change at this node (moved box, ancestor color change
+    // reaching effectiveColor) force-descends so descendants
+    // re-check their own snapshots.
+    bool selfFlags = n->isDirty(PaintDirty) || n->isDirty(ScrollDirty) ||
+                     n->isDirty(StyleDirty) || n->isDirty(LayoutDirty) ||
+                     n->isDirty(SubtreeDirty);
+    if (!forceDescend && !selfFlags && n->m_hasPaintedOnce &&
+        n->m_geomVersion == n->m_seenGeomVersion &&
+        n->m_paintVersion == n->m_seenSyncPaintVersion)
+    {
+        return;
+    }
+    bool changed = n->syncPaintDirtyAfterLayout();
+    n->m_seenGeomVersion = n->m_geomVersion;
+    n->m_seenSyncPaintVersion = n->m_paintVersion;
+    for (auto *c : n->children)
+        syncPaintDirtyTreeImpl(c, forceDescend || changed);
+}
+
 void syncPaintDirtyTree(MorphNode *n)
 {
-    n->syncPaintDirtyAfterLayout();
-    for (auto *c : n->children)
-        syncPaintDirtyTree(c);
+    syncPaintDirtyTreeImpl(n, false);
 }
 
 void recordPaintTree(MorphNode *n, Renderer &r, DirtyStats &stats)
 {
-    if (n->isDirty(PaintDirty) || n->isDirty(ScrollDirty) || n->isDirty(StyleDirty))
+    bool selfDirty = n->isDirty(PaintDirty) || n->isDirty(ScrollDirty) ||
+                     n->isDirty(StyleDirty);
+    // Prune: paint-version stamp current means no paint-affecting
+    // mark happened in this subtree since the last record walk.
+    if (!selfDirty && n->m_paintVersion == n->m_seenPaintVersion)
+        return;
+    if (selfDirty)
     {
         stats.paintCount++;
         n->recordDisplayList(r);
@@ -2205,4 +2235,5 @@ void recordPaintTree(MorphNode *n, Renderer &r, DirtyStats &stats)
     }
     for (auto *child : n->children)
         recordPaintTree(child, r, stats);
+    n->m_seenPaintVersion = n->m_paintVersion;
 }

@@ -16,7 +16,7 @@ void flash::flashCommit(MorphWindow& win)
     stats.reset();
     win.root()->layoutIfNeeded(0.0f, 0.0f, win.contentWidth(), win.contentHeight(),
                                &win.renderer(), &stats);
-    stats.fullTreeCount = countNodes(win.root());
+    stats.fullTreeCount = win.root()->subtreeSize();
     auto tLayout = std::chrono::steady_clock::now();
 
     syncPaintDirtyTree(win.root());

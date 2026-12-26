@@ -429,6 +429,9 @@ static CSS::AlignItems effCrossAlign(const MorphStyle& container, const MorphSty
 void MorphNode::layoutChildPlaced(MorphNode* c, float px, float py, float pw, float ph,
                                   Renderer* r, bool applyMargins)
 {
+    // Final placement is the geometry funnel for block/flex/grid:
+    // stamp even on the translate-only skip path (no layout() runs).
+    c->bumpGeomVersionChain();
     float pinW = c->m_flexUsedWidth;
     float pinH = c->m_flexUsedHeight;
     bool clean = !c->isDirty(LayoutDirty) && !c->isDirty(StyleDirty)
@@ -500,6 +503,9 @@ void MorphNode::layoutChildPlaced(MorphNode* c, float px, float py, float pw, fl
 
 void MorphNode::layout(float px, float py, float parentW, float parentH,
                        Renderer* r, bool applyMargins) {
+    // Every layout() run may move this box: stamp the geom chain so
+    // the committer's sync walk can prune subtrees nothing touched.
+    bumpGeomVersionChain();
 #ifdef MORPH_FEATURE_MEDIA
     // Root pass: reselect responsive variants before resolving any units.
     // The resize callback marks the tree subtree-dirty, so this runs after

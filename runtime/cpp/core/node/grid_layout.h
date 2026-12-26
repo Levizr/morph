@@ -74,6 +74,10 @@ static void translateSubtree(MorphNode* n, float dx, float dy)
         stack.pop_back();
         c->x += dx;
         c->y += dy;
+        // Self-stamp: the subtree root's ancestors were stamped by the
+        // placement funnel; every moved descendant stamps itself so
+        // the sync walk reaches it (see node.h version chains).
+        c->m_geomVersion++;
 #ifdef MORPH_FEATURE_POSITION
         c->m_flowX += dx;
         c->m_flowY += dy;

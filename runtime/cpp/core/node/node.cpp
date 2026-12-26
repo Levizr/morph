@@ -95,9 +95,28 @@ void MorphNode::resolvedControlRadii(float out[4], bool snap) const {
     resolveControlRadii(style, unitEnv(w, nullptr), snap, out);
 }
 
+void MorphNode::bumpPaintVersionChain() {
+    for (MorphNode* p = this; p; p = p->parent)
+        p->m_paintVersion++;
+}
+
+void MorphNode::bumpGeomVersionChain() {
+    for (MorphNode* p = this; p; p = p->parent)
+        p->m_geomVersion++;
+}
+
+void MorphNode::adjustSubtreeSize(int delta) {
+    for (MorphNode* p = this; p; p = p->parent)
+        p->m_subtreeSize += delta;
+}
+
 void MorphNode::markDirty(DirtyFlag f) {
     if (f == Clean) return;
     m_dirtyFlags |= f;
+    // Committer-walk pruning: paint/scroll/style dirtiness in this
+    // subtree must be visible O(1) at every ancestor (see node.h).
+    if (f == PaintDirty || f == ScrollDirty || f == StyleDirty)
+        bumpPaintVersionChain();
     if (f != PaintDirty) {
         // Intrinsic sizes on this chain are stale from here on.
         m_cachedContentW = -1.0f;
@@ -135,6 +154,18 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
     bool selfDirty = isDirty(LayoutDirty) || isDirty(StyleDirty);
     bool subtreeDirty = isDirty(SubtreeDirty);
     bool needsLayout = selfDirty || subtreeDirty || force;
+
+    // Clean-subtree prune: no layout/style mark in this subtree since
+    // the last walk (m_layoutVersion bumps propagate up from every
+    // marked descendant), the caller is not forcing, and this node
+    // needs no layout itself — nothing below can require work. The
+    // walk is top-down, so a dirty ancestor has already laid this
+    // subtree out (clearing its flags) before we are reached; without
+    // the prune every commit visited every node in the tree.
+    if (!force && !needsLayout && m_layoutVersion == m_seenLayoutVersion) {
+        if (stats) stats->skippedCount++;
+        return;
+    }
 
     if (!needsLayout && stats) stats->skippedCount++;
 
@@ -224,10 +255,11 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
         }
         c->layoutIfNeeded(cpx, cpy, cw, ch, r, stats, propagateForce);
     }
+    m_seenLayoutVersion = m_layoutVersion;
     if (needsLayout) clearDirty(SubtreeDirty);
 }
 
-void MorphNode::syncPaintDirtyAfterLayout() {
+bool MorphNode::syncPaintDirtyAfterLayout() {
     // First pass (or freshly (re)attached node): never recorded this box, so
     // force a fresh display list and snapshot the geometry.
     if (!m_hasPaintedOnce) {
@@ -242,7 +274,7 @@ void MorphNode::syncPaintDirtyAfterLayout() {
         m_lastPaintScrollXEnabled = scrollXEnabled;
         m_lastPaintScrollYEnabled = scrollYEnabled;
         memcpy(m_lastPaintEffColor, effectiveColor(), sizeof(float) * 4);
-        return;
+        return true;
     }
     // A node whose absolute box (or scrollport) moved during layout must
     // re-record its display list — flatten() bakes absolute coordinates into
@@ -270,7 +302,9 @@ void MorphNode::syncPaintDirtyAfterLayout() {
         m_lastPaintScrollXEnabled = scrollXEnabled;
         m_lastPaintScrollYEnabled = scrollYEnabled;
         memcpy(m_lastPaintEffColor, effColor, sizeof(float) * 4);
+        return true;
     }
+    return false;
 }
 
 float MorphNode::contentWidth(Renderer* r) {

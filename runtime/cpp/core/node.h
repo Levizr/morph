@@ -205,6 +205,29 @@ public:
     // instead of walking the subtree for dirtiness.
     uint32_t m_layoutVersion = 0;
     uint32_t m_measureVersion = 0xFFFFFFFFu;
+    // Paint/geometry subtree versions for O(dirty-path) committer walks.
+    // markDirty(Paint|Scroll|Style) bumps m_paintVersion on the node and
+    // every ancestor; layout()/final placement bumps m_geomVersion the
+    // same way. layoutIfNeeded / syncPaintDirtyTree / recordPaintTree
+    // stamp the versions they last walked at and prune matching clean
+    // subtrees, so a commit costs O(dirty path) instead of O(tree) —
+    // the scaling difference that matters on huge applications.
+    uint32_t m_paintVersion = 0;
+    uint32_t m_geomVersion = 0;
+    uint32_t m_seenLayoutVersion = 0xFFFFFFFFu;
+    uint32_t m_seenGeomVersion = 0xFFFFFFFFu;
+    uint32_t m_seenSyncPaintVersion = 0xFFFFFFFFu;
+    uint32_t m_seenPaintVersion = 0xFFFFFFFFu;
+    // Maintained subtree node count (add/removeChild adjust this and
+    // every ancestor), so committers get the tree size in O(1) instead
+    // of a full countNodes walk per commit.
+    int m_subtreeSize = 1;
+    void bumpPaintVersionChain();
+    void bumpGeomVersionChain();
+    int subtreeSize() const { return m_subtreeSize; }
+    // Add delta to this node's and every ancestor's subtree size.
+    // For child-list swaps that bypass addChild/removeChild.
+    void adjustSubtreeSize(int delta);
     // Last final-placement slot (see layoutChildPlaced): the pre-margin
     // origin + constraints a parent engine placed this node with, the
     // flex pins in force, and the box it produced. A clean subtree
@@ -608,7 +631,12 @@ public:
     // ops bake currentColor-derived colors, so an ancestor color change
     // must re-record descendants even when their geometry is unchanged.
     float m_lastPaintEffColor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    void syncPaintDirtyAfterLayout();
+    // Snapshot the live box/color against the last recorded paint.
+    // Returns true when the snapshot changed (geometry, scrollport or
+    // effective color): the committer walk force-descends after a
+    // change so descendants re-check their own snapshots (a parent
+    // color change alters every descendant's effective color).
+    bool syncPaintDirtyAfterLayout();
 
     // `applyMargins=false` is used by flex after it has already folded the
     // item's margins into its position; applying them again would double gaps.
@@ -916,6 +944,7 @@ public:
     void addChild(MorphNode* child) {
         children.push_back(child);
         child->parent = this;
+        adjustSubtreeSize(child->m_subtreeSize);
         child->markDirty(LayoutDirty);
         child->markDirty(PaintDirty);
 #ifdef MORPH_FEATURE_ZINDEX
@@ -925,6 +954,7 @@ public:
     void removeChild(MorphNode* child) {
         auto it = std::find(children.begin(), children.end(), child);
         if (it != children.end()) {
+            adjustSubtreeSize(-child->m_subtreeSize);
             children.erase(it);
             child->parent = nullptr;
             markDirty(SubtreeDirty);
@@ -934,6 +964,9 @@ public:
         }
     }
     void removeAllChildren() {
+        int removed = 0;
+        for (auto* c : children) removed += c->m_subtreeSize;
+        if (removed != 0) adjustSubtreeSize(-removed);
         for (auto* c : children) c->parent = nullptr;
         children.clear();
         markDirty(SubtreeDirty);
