@@ -17,6 +17,8 @@ void GLRenderer::createImageBuffers()
     glGenBuffers(1, &m_imageInstVBO);
     glBindBuffer(GL_ARRAY_BUFFER, m_imageInstVBO);
     glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
+    m_imgCap = 0;
+    m_imgOff = 0;
 
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void *)offsetof(ImageInstance, x));
@@ -67,6 +69,8 @@ void GLRenderer::createQuadBuffers()
     glGenBuffers(1, &m_instVBO);
     glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
     glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
+    m_instCap = 0;
+    m_instOff = 0;
 
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void *)offsetof(Instance, x));
@@ -133,6 +137,8 @@ void GLRenderer::createTextBuffers()
     glGenBuffers(1, &m_textInstVBO);
     glBindBuffer(GL_ARRAY_BUFFER, m_textInstVBO);
     glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
+    m_textCap = 0;
+    m_textOff = 0;
 
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void *)offsetof(TextInstance, x));
@@ -1000,6 +1006,113 @@ void GLRenderer::endClip()
     }
 }
 
+size_t GLRenderer::ringUpload(GLuint vbo, const void* data, size_t bytes,
+                              size_t& cap, size_t& off)
+{
+    if (bytes == 0)
+        return 0;
+    if (bytes > cap)
+    {
+        size_t grown = cap * 2;
+        if (grown < (size_t(1) << 20))
+            grown = size_t(1) << 20;
+        cap = bytes > grown ? bytes : grown;
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)cap, nullptr, GL_DYNAMIC_DRAW);
+        off = 0;
+    }
+    else if (off + bytes > cap)
+    {
+        // Wrap: orphan the storage — draws already submitted keep
+        // reading it, new draws get the fresh allocation.
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)cap, nullptr, GL_DYNAMIC_DRAW);
+        off = 0;
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)off, (GLsizeiptr)bytes, data);
+    size_t base = off;
+    off += bytes;
+    return base;
+}
+
+// Instance-attribute specs with a ring base offset. Callers must
+// have the VAO bound and the instance VBO bound to ARRAY_BUFFER.
+void GLRenderer::bindQuadInstAttribs(size_t base)
+{
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, x)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, r)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, radii)));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, borderWidth)));
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, br)));
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, borderOnly)));
+    glEnableVertexAttribArray(11);
+    glVertexAttribPointer(11, 1, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, borderMode)));
+    glEnableVertexAttribArray(12);
+    glVertexAttribPointer(12, 2, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, borderAdjS)));
+#ifdef MORPH_FEATURE_TRANSFORM
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, model) + 0));
+    glEnableVertexAttribArray(8);
+    glVertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, model) + 16));
+    glEnableVertexAttribArray(9);
+    glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, model) + 32));
+    glEnableVertexAttribArray(10);
+    glVertexAttribPointer(10, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), (void*)(base + offsetof(Instance, model) + 48));
+#endif
+}
+
+#ifdef MORPH_FEATURE_TEXT
+void GLRenderer::bindTextInstAttribs(size_t base)
+{
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, x)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, u1)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, r)));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, isColor)));
+#ifdef MORPH_FEATURE_TRANSFORM
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, model) + 0));
+    glEnableVertexAttribArray(8);
+    glVertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, model) + 16));
+    glEnableVertexAttribArray(9);
+    glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, model) + 32));
+    glEnableVertexAttribArray(10);
+    glVertexAttribPointer(10, 4, GL_FLOAT, GL_FALSE, sizeof(TextInstance), (void*)(base + offsetof(TextInstance, model) + 48));
+#endif
+}
+#endif
+
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+void GLRenderer::bindImageInstAttribs(size_t base)
+{
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void*)(base + offsetof(ImageInstance, x)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void*)(base + offsetof(ImageInstance, u1)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void*)(base + offsetof(ImageInstance, tintR)));
+#ifdef MORPH_FEATURE_TRANSFORM
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void*)(base + offsetof(ImageInstance, model) + 0));
+    glEnableVertexAttribArray(8);
+    glVertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void*)(base + offsetof(ImageInstance, model) + 16));
+    glEnableVertexAttribArray(9);
+    glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void*)(base + offsetof(ImageInstance, model) + 32));
+    glEnableVertexAttribArray(10);
+    glVertexAttribPointer(10, 4, GL_FLOAT, GL_FALSE, sizeof(ImageInstance), (void*)(base + offsetof(ImageInstance, model) + 48));
+#endif
+}
+#endif
+
 void GLRenderer::beginRoundedClip(float x, float y, float w, float h, const float radii[4])
 {
     flush(m_proj);
@@ -1030,9 +1143,12 @@ void GLRenderer::beginRoundedClip(float x, float y, float w, float h, const floa
     m_roundedClipStack.push_back(inst);
     glBindVertexArray(m_vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(Instance), &inst, GL_DYNAMIC_DRAW);
+    size_t clipBase =
+        ringUpload(m_instVBO, &inst, sizeof(Instance), m_instCap, m_instOff);
+    bindQuadInstAttribs(clipBase);
     m_drawCalls++;
-    glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0, 1);
+    m_clipDraws++;
+    glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void*)0, 1);
 
     glUniform1i(m_uStencilMode, 0);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1078,9 +1194,12 @@ void GLRenderer::endRoundedClip()
             glUniform1i(m_uStencilMode, 1);
             glBindVertexArray(m_vao);
             glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
-            glBufferData(GL_ARRAY_BUFFER, sizeof(Instance), &inst, GL_DYNAMIC_DRAW);
+            size_t clipBase =
+                ringUpload(m_instVBO, &inst, sizeof(Instance), m_instCap, m_instOff);
+            bindQuadInstAttribs(clipBase);
             m_drawCalls++;
-    glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0, 1);
+            m_clipDraws++;
+            glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void*)0, 1);
             glUniform1i(m_uStencilMode, 0);
 
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1154,9 +1273,12 @@ void GLRenderer::stencilDamageMask(const int* rects, int count, const float proj
     {
         glBindVertexArray(m_vao);
         glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
-        glBufferData(GL_ARRAY_BUFFER, quads.size() * sizeof(Instance), quads.data(),
-                     GL_DYNAMIC_DRAW);
+        size_t maskBase = ringUpload(m_instVBO, quads.data(),
+                                     quads.size() * sizeof(Instance),
+                                     m_instCap, m_instOff);
+        bindQuadInstAttribs(maskBase);
         m_drawCalls++;
+        m_clipDraws++;
         glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void*)0,
                                 (GLsizei)quads.size());
     }
@@ -1178,6 +1300,7 @@ void GLRenderer::flush(const float proj[16])
 {
     if (!ensureReady())
         return;
+    m_flushCalls++;
 
     memcpy(m_proj, proj, sizeof(m_proj));
 
@@ -1205,12 +1328,16 @@ void GLRenderer::flush(const float proj[16])
             glBindVertexArray(m_vao);
 
             glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
-            glBufferData(GL_ARRAY_BUFFER, batch.quads.size() * sizeof(Instance),
-                         batch.quads.data(), GL_DYNAMIC_DRAW);
+            size_t quadBase =
+                ringUpload(m_instVBO, batch.quads.data(),
+                           batch.quads.size() * sizeof(Instance),
+                           m_instCap, m_instOff);
+            bindQuadInstAttribs(quadBase);
 
             m_drawCalls++;
+            m_quadDraws++;
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
-                                    (void *)0, (GLsizei)batch.quads.size());
+                                    (void*)0, (GLsizei)batch.quads.size());
             break;
         }
 #ifdef MORPH_FEATURE_TEXT
@@ -1247,12 +1374,16 @@ void GLRenderer::flush(const float proj[16])
             glBindTexture(GL_TEXTURE_2D, colorTex);
 
             glBindBuffer(GL_ARRAY_BUFFER, m_textInstVBO);
-            glBufferData(GL_ARRAY_BUFFER, batch.text.size() * sizeof(TextInstance),
-                         batch.text.data(), GL_DYNAMIC_DRAW);
+            size_t textBase =
+                ringUpload(m_textInstVBO, batch.text.data(),
+                           batch.text.size() * sizeof(TextInstance),
+                           m_textCap, m_textOff);
+            bindTextInstAttribs(textBase);
 
             m_drawCalls++;
+            m_textDraws++;
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
-                                    (void *)0, (GLsizei)batch.text.size());
+                                    (void*)0, (GLsizei)batch.text.size());
             break;
         }
 #endif
@@ -1272,12 +1403,16 @@ void GLRenderer::flush(const float proj[16])
             glBindTexture(GL_TEXTURE_2D, batch.texture);
 
             glBindBuffer(GL_ARRAY_BUFFER, m_imageInstVBO);
-            glBufferData(GL_ARRAY_BUFFER, batch.images.size() * sizeof(ImageInstance),
-                         batch.images.data(), GL_DYNAMIC_DRAW);
+            size_t imgBase =
+                ringUpload(m_imageInstVBO, batch.images.data(),
+                           batch.images.size() * sizeof(ImageInstance),
+                           m_imgCap, m_imgOff);
+            bindImageInstAttribs(imgBase);
 
             m_drawCalls++;
+            m_imageDraws++;
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
-                                    (void *)0, (GLsizei)batch.images.size());
+                                    (void*)0, (GLsizei)batch.images.size());
             break;
         }
 #endif
@@ -1535,6 +1670,7 @@ void GLRenderer::drawGradRect(float x, float y, float w, float h,
     glUniform1i(m_gradUStencil, 0);
     glBindVertexArray(m_gradVAO);
     m_drawCalls++;
+    m_gradDraws++;
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0);
     glBindVertexArray(0);
 }
@@ -1600,6 +1736,7 @@ void GLRenderer::drawBoxShadow(float x, float y, float w, float h,
     glUniform4f(m_shadowURadii, radii[0], radii[1], radii[2], radii[3]);
     glBindVertexArray(m_gradVAO);
     m_drawCalls++;
+    m_shadowDraws++;
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0);
     glBindVertexArray(0);
     // Reset after the draw so later gradient fills using this program

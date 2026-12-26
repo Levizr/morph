@@ -1461,10 +1461,17 @@ void MorphWindow::renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
     bool radiusClip = maxRadius4(nodeRadii) > 0.0f;
     // Rounded-only clips (buttons, cards) with fully-fitting content enforce
     // nothing — skip them. Scroll/overflow-hidden clips are untouched.
-    if (radiusClip && !overflowClipped
-        && subtreeFitsBox(frame, nodeIdx, sx, sy, sw, sh))
+    // Flatten precomputed the raw-box fits bottom-up; use it when the
+    // present-time box is identical (no rounding/anim offset shift),
+    // else fall back to the walk against the shifted box.
+    if (radiusClip && !overflowClipped)
     {
-        radiusClip = false;
+        bool fits = (node.animOffsetX == 0.0f && node.animOffsetY == 0.0f &&
+                     sx == node.x && sy == node.y && sw == node.w && sh == node.h)
+                        ? node.subtreeFits
+                        : subtreeFitsBox(frame, nodeIdx, sx, sy, sw, sh);
+        if (fits)
+            radiusClip = false;
     }
     bool scrolling = (node.scrollYEnabled && node.contentH > sh) ||
                        (node.scrollXEnabled && node.contentW > sw);
@@ -1921,8 +1928,13 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
         double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - tPresent0)
                         .count();
-        std::fprintf(stderr, "[perf-present] %.2fms draws=%d\n", ms,
-                     m_renderer.drawCallCount());
+        std::fprintf(stderr,
+                     "[perf-present] %.2fms draws=%d quad=%d text=%d img=%d "
+                     "grad=%d shadow=%d clip=%d flush=%d\n",
+                     ms, m_renderer.drawCallCount(), m_renderer.quadDrawCount(),
+                     m_renderer.textDrawCount(), m_renderer.imageDrawCount(),
+                     m_renderer.gradDrawCount(), m_renderer.shadowDrawCount(),
+                     m_renderer.clipDrawCount(), m_renderer.flushCallCount());
     }
     if (overlayFn)
     {

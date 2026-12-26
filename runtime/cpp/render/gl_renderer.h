@@ -173,6 +173,31 @@ private:
     GLint m_uStencilMode = -1;
     int m_stencilClipDepth = 0;
     int m_drawCalls = 0;
+    // Per-kind submission counters since resetDrawCalls() (the
+    // MORPH_PERF present line breaks the total down by kind so
+    // flush-heavy frames are visible: gradients/shadows/clips each
+    // force a flush of the batched kinds before drawing).
+    int m_quadDraws = 0, m_textDraws = 0, m_imageDraws = 0;
+    int m_gradDraws = 0, m_shadowDraws = 0, m_clipDraws = 0;
+    int m_flushCalls = 0;
+    // Ring-upload state per instanced VBO (capacity/offset): batches
+    // upload into a large persistent storage and wrap (orphan via
+    // glBufferData) only when full, instead of a fresh allocation
+    // per batch. In-flight draws keep the orphaned storage alive.
+    size_t m_instCap = 0, m_instOff = 0;
+    size_t m_textCap = 0, m_textOff = 0;
+    size_t m_imgCap = 0, m_imgOff = 0;
+    // Returns the byte base the data was written at. Instance
+    // attribute bases are applied per draw by the bind*InstAttribs
+    // helpers (glVertexAttribPointer re-spec with the ring base):
+    // glDrawElementsInstanced's offset parameter indexes the
+    // ELEMENT buffer, not instance data. Specs mirror the
+    // create*Buffers lists — keep in sync.
+    size_t ringUpload(GLuint vbo, const void* data, size_t bytes,
+                      size_t& cap, size_t& off);
+    void bindQuadInstAttribs(size_t base);
+    void bindTextInstAttribs(size_t base);
+    void bindImageInstAttribs(size_t base);
     // Shapes pushed by beginRoundedClip (model applied), popped by
     // endRoundedClip to DECR the stencil back down. Without the DECR,
     // a finished clip's interior keeps its incremented level for the
@@ -403,7 +428,20 @@ public:
     // Draw submissions since the last resetDrawCalls() (diagnostics:
     // MORPH_PERF commit logs read it to spot flush-heavy frames).
     int drawCallCount() const { return m_drawCalls; }
-    void resetDrawCalls() { m_drawCalls = 0; }
+    int quadDrawCount() const { return m_quadDraws; }
+    int textDrawCount() const { return m_textDraws; }
+    int imageDrawCount() const { return m_imageDraws; }
+    int gradDrawCount() const { return m_gradDraws; }
+    int shadowDrawCount() const { return m_shadowDraws; }
+    int clipDrawCount() const { return m_clipDraws; }
+    int flushCallCount() const { return m_flushCalls; }
+    void resetDrawCalls()
+    {
+        m_drawCalls = 0;
+        m_quadDraws = m_textDraws = m_imageDraws = 0;
+        m_gradDraws = m_shadowDraws = m_clipDraws = 0;
+        m_flushCalls = 0;
+    }
 
     void setProjection(const float proj[16]) { memcpy(m_proj, proj, sizeof(m_proj)); }
 

@@ -381,6 +381,7 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
     float childScrollX = scrollOffsetX +
                          (scrollXEnabled && contentW > w ? scrollX : 0.0f);
 
+    bool subtreeFits = true;
     for (auto* child : paintOrder()) {
         float cs = childScroll;
         float csx = childScrollX;
@@ -414,8 +415,17 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
             frame.nodes[idx].children.push_back(childIdx);
             if (frame.nodes[childIdx].hasFixedSubtree)
                 frame.nodes[idx].hasFixedSubtree = true;
+            // Bottom-up fits: child box inside this box and child's
+            // own subtree inside the child box implies the whole
+            // subtree inside this box (raw root-space boxes, matching
+            // renderNode's subtreeFitsBox semantics).
+            const auto& cf = frame.nodes[childIdx];
+            if (cf.x < x || cf.y < y || cf.x + cf.w > x + w ||
+                cf.y + cf.h > y + h || !cf.subtreeFits)
+                subtreeFits = false;
         }
     }
+    frame.nodes[idx].subtreeFits = subtreeFits;
 
     return idx;
 }

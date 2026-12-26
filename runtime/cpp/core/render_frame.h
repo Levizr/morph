@@ -90,6 +90,11 @@ struct FlatRenderNode {
     // overflow clips (unless locked by a transformed ancestor).
     bool hasFixedSubtree = false;
 
+    // True when every descendant's raw box lies inside this node's raw
+    // box (computed bottom-up in flatten). renderNode uses it to skip
+    // no-op rounded clips without an O(subtree) walk per present.
+    bool subtreeFits = false;
+
     float fontSize;
     CSS::TextAlign textAlign = CSS::TextAlign::Left;
     CSS::FontWeight fontWeight = CSS::FontWeight::Normal;
