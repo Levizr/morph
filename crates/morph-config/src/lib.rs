@@ -219,6 +219,11 @@ pub enum GfxBackend {
     DirectX11,
     WebGPU,
     Vulkan,
+    /// sokol's own OpenGL backend (`SOKOL_GLCORE`) — the Phase 2 parity
+    /// backend. Internal/dev name (`"glcore"`, alias `"sokol-opengl"`):
+    /// proves the sokol present path against Morph's GL renderer on a
+    /// shared GLFW GL context before the native backends land.
+    GLCore,
 }
 
 impl GfxBackend {
@@ -230,6 +235,7 @@ impl GfxBackend {
             Self::DirectX11 => "directx11",
             Self::WebGPU => "webgpu",
             Self::Vulkan => "vulkan",
+            Self::GLCore => "glcore",
         }
     }
 
@@ -244,6 +250,7 @@ impl GfxBackend {
             "directx11" | "d3d11" => Some(Self::DirectX11),
             "webgpu" => Some(Self::WebGPU),
             "vulkan" => Some(Self::Vulkan),
+            "glcore" | "sokol-opengl" => Some(Self::GLCore),
             _ => None,
         }
     }
@@ -251,13 +258,19 @@ impl GfxBackend {
     /// True when sokol provides this backend natively on the host OS.
     /// WebGPU is web-first (sokol_gfx native WebGPU is deferred), so it is
     /// never the compiled backend for a desktop build. Morph's OpenGL is
-    /// supported everywhere but is not a sokol backend.
+    /// supported everywhere but is not a sokol backend. `GLCore` rides a
+    /// GLFW GL context, which exists on every desktop OS.
     pub fn sokol_supported_on_host(self) -> bool {
         match self {
             Self::OpenGL | Self::WebGPU => false,
             Self::Metal => cfg!(target_os = "macos"),
             Self::DirectX11 => cfg!(target_os = "windows"),
             Self::Vulkan => cfg!(any(target_os = "linux", target_os = "windows")),
+            Self::GLCore => cfg!(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows"
+            )),
         }
     }
 
@@ -690,6 +703,17 @@ mod tests {
         // WebGPU is web-first: never the compiled desktop backend.
         let web = MorphConfig::parse_str(r#"{"graphics":{"fallback":["webgpu"]}}"#).unwrap();
         assert_eq!(web.graphics.sokol_backend(), None);
+    }
+
+    #[test]
+    fn graphics_glcore_parity_backend_parses_with_alias() {
+        assert_eq!(GfxBackend::parse("glcore"), Some(GfxBackend::GLCore));
+        assert_eq!(GfxBackend::parse("SOKOL-OpenGL"), Some(GfxBackend::GLCore));
+        let cfg = MorphConfig::parse_str(r#"{"graphics":{"fallback":["glcore","opengl"]}}"#)
+            .unwrap();
+        assert_eq!(cfg.graphics.chain(), vec![GfxBackend::GLCore, GfxBackend::OpenGL]);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        assert_eq!(cfg.graphics.sokol_backend(), Some(GfxBackend::GLCore));
     }
 
     #[test]

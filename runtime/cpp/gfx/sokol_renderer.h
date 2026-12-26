@@ -1,13 +1,14 @@
 #pragma once
 // SokolRenderer: a Renderer implementation over sokol_gfx.
 //
-// Phase 1 (this header): backend lifecycle + batched solid/textured quad
-// recording and flushing through caller-supplied sg_pass objects. It is
-// NOT wired into MorphWindow yet — windows are still created and driven by
-// Morph's own OpenGL (flash/forge untouched) in every build until the
-// Phase 2 wiring lands. What Phase 1 proves end-to-end: the vendored
-// pinned sokol builds and links for the selected backend, and only for
-// sokol-selected builds (MORPH_GFX_SOKOL gates the TU; see morph-build).
+// Phase 2 (this header): flash-style full redraw presents through this
+// renderer when the compiled sokol backend is chain head
+// (MORPH_GFX_SOKOL_FIRST + GLCORE — see MorphWindow::presentFrameSokol).
+// Windows are still created by GLFW with a real GL context (which the
+// GLCORE backend shares); Morph's own GLRenderer remains the fallback
+// path in the same binary and drives layout/commit texture loading.
+// Native backends (Metal/D3D11/Vulkan) still need their per-OS surface
+// glue (Phase 3) before they can present like this.
 //
 // The whole file is inside #ifdef MORPH_GFX_SOKOL: OpenGL-only builds
 // never see this class, its symbols, or its strings.
@@ -16,12 +17,21 @@
 #include "sokol_select.h"
 #include "vendor/sokol/sokol_gfx.h"
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "../core/renderer.h"
+#ifdef MORPH_FEATURE_TEXT
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#endif
+#ifdef MORPH_FEATURE_TRANSFORM
+#include "../core/mat4.h"
+#endif
 
 namespace morph::gfx {
 
@@ -54,13 +64,39 @@ public:
     // is a later phase; GLRenderer's instanced SDF path stays the
     // OpenGL-side reference).
     void drawRoundedRect(float x, float y, float w, float h,
-                         const float radii[4], float color[4]) override
+                         const float radii[4], float color[4]) override;
+    void drawBorderedRect(float x, float y, float w, float h,
+                          float color[4], float borderWidth,
+                          float borderColor[4]) override;
+    void drawBorderedRoundedRect(float x, float y, float w, float h,
+                                 const float radii[4], float color[4],
+                                 float borderWidth,
+                                 float borderColor[4]) override;
+    void drawBorderRing(float x, float y, float w, float h,
+                        const float radii[4], float borderWidth,
+                        float borderColor[4], float mode = 0.0f,
+                        float adjStart = -1.0f, float adjEnd = -1.0f) override;
+    // Axis-aligned clip stack (CPU quad clipping at record time). Rounded
+    // clips currently degrade to their rect (v1).
+    void beginClip(float x, float y, float w, float h) override;
+    void endClip() override;
+    void beginRoundedClip(float x, float y, float w, float h, const float radii[4]) override
     {
         (void)radii;
-        drawRect(x, y, w, h, color);
+        beginClip(x, y, w, h);
     }
-    // `tex` packs an sg_image id (see createTextureRGBA/loadTexture).
-    // Tint is ignored in v1 (textured pipeline has no tint uniform yet).
+    void endRoundedClip() override { endClip(); }
+
+    void drawText(const std::string &text, float x, float y, float color[4],
+                  TextAlign align = TextAlign::Left, float fontSize = 16,
+                  CSS::FontWeight fontWeight = CSS::FontWeight::Normal,
+                  bool centerInk = true, float letterSpacing = 0.0f) override;
+    float measureTextWidth(const std::string &text, float fontSize,
+                           CSS::FontWeight fontWeight,
+                           float letterSpacing = 0.0f) override;
+    // `tex` packs an sg_image id for sokol-owned images; under the GLCORE
+    // parity backend it may also be a Morph GL texture id (wrapped — see
+    // imageForDraw). Tint multiplies the sample (v1: baked per-vertex).
     void drawTexture(unsigned int tex, float x, float y, float w, float h,
                      const float tint[4] = nullptr) override;
     void drawMesh(const float *verts, const unsigned int *idx, int count,
@@ -73,23 +109,63 @@ public:
     unsigned int createTextureRGBA(int w, int h, const unsigned char *rgba) override;
     void releaseDynamicTexture(unsigned int tex) override;
 
+#ifdef MORPH_FEATURE_GRADIENT
+    // Strip-approximated gradients (linear slabs / radial rings); the
+    // exact SDF gradient shader is a later phase. Border gradients and
+    // conic gradients fall back to the solid fill.
+    void drawGradRect(float x, float y, float w, float h,
+                      const float radii[4], float color[4],
+                      const BgGradient *grad, float borderWidth,
+                      const float borderColor[4],
+                      const BgGradient *borderGrad) override;
+#endif
+#ifdef MORPH_FEATURE_SHADOW
+    // Soft-shadow approximation: expanded/shrunk translucent rects
+    // (no blur falloff — the blurred SDF shadow pass is a later phase).
+    void drawBoxShadow(float x, float y, float w, float h,
+                       const float shapeXY[2], const float shapeWH[2],
+                       const float radii[4],
+                       const BoxShadow *shadows, int count, bool inset) override;
+#endif
+#ifdef MORPH_FEATURE_TRANSFORM
+    // Model-path transforms baked per-vertex at record time (mirrors
+    // GLRenderer's instance-model math on the CPU side).
+    void pushTransform(const float m[16], float anchorX, float anchorY) override;
+    void popTransform() override;
+    bool transformStackActive() const override { return m_transformDepth > 0; }
+    void pushScrollOffset(float dx, float dy) override;
+    void popScrollOffset(float dx, float dy) override;
+#endif
+
     // Flush the recorded batches into a caller-owned pass (swapchain pass
     // per window is Phase 2/3 glue; offscreen passes work today).
     // (fbW, fbH) is the target size in pixels — the projection is built
     // from it (top-left origin, y-down, matching Morph's GL path).
     void present(const sg_pass &pass, int fbW, int fbH);
 
-    // Drop recorded draws without presenting (frame discarded).
+    // Drop recorded draws without presenting (frame discarded). Also
+    // resets clip/transform stacks so a discarded frame can't leak
+    // state into the next one.
     void discardFrame()
     {
         m_quads.clear();
         m_texQuads.clear();
         m_cmds.clear();
+        m_clipStack.clear();
+        m_clipStackHas.clear();
+        m_hasClip = false;
+#ifdef MORPH_FEATURE_TRANSFORM
+        morph::mat4Identity(m_model);
+        m_modelDepth = 0;
+        m_transformDepth = 0;
+        m_anchorX = 0.0f;
+        m_anchorY = 0.0f;
+#endif
     }
 
 private:
     struct QuadVert { float x, y, r, g, b, a; };
-    struct TexVert { float x, y, u, v; };
+    struct TexVert { float x, y, u, v, r, g, b, a; };
     struct Cmd {
         bool textured;
         sg_image image;
@@ -98,12 +174,58 @@ private:
     };
     struct OwnedImage { sg_image image; int w, h; };
 
+#ifdef MORPH_FEATURE_TEXT
+    struct GlyphKey {
+        uint32_t cp;
+        int size;
+        uint8_t weight;
+        bool operator==(const GlyphKey &o) const
+        {
+            return cp == o.cp && size == o.size && weight == o.weight;
+        }
+    };
+    struct GlyphKeyHash {
+        size_t operator()(const GlyphKey &k) const noexcept
+        {
+            return (size_t(k.cp) * 1315423911u) ^ (size_t(k.size) << 8) ^ k.weight;
+        }
+    };
+    struct Glyph {
+        sg_image image{};
+        float advance = 0.0f;
+        int bearingX = 0, bearingY = 0, w = 0, h = 0;
+        bool loaded = false;
+    };
+#endif
+
     bool ensurePipelines();
     bool ensureBuffer(sg_buffer &buf, sg_buffer &staging, size_t &capacityVerts,
                       size_t needVerts, size_t vertBytes, const char *label);
     void appendQuad(float x, float y, float w, float h, float color[4]);
-    void appendTexQuad(sg_image image, float x, float y, float w, float h);
+    // Rounded-rect fill (polygon fan; the SDF shader is a later phase)
+    // and ring strip between outer/inner rounded perimeters. Coords are
+    // final (scroll already applied by callers, like drawRect).
+    void appendRoundedRect(float x, float y, float w, float h,
+                           const float radii[4], float color[4]);
+    void appendRoundedRing(float x, float y, float w, float h,
+                           const float radii[4], float borderWidth,
+                           float color[4]);
+    void pushSolidPoint(float x, float y, const float color[4]);
+    void appendTexQuad(sg_image image, float x, float y, float w, float h,
+                       const float tint[4]);
     sg_view viewFor(sg_image image);
+    // Resolve a drawTexture() id to a drawable sg_image: sokol-owned ids
+    // pass through; under GLCORE, Morph GL texture ids are wrapped once.
+    sg_image imageForDraw(unsigned int tex);
+#ifdef MORPH_FEATURE_TEXT
+    FT_Face faceFor(int size, CSS::FontWeight weight);
+    Glyph &glyphFor(uint32_t cp, int size, CSS::FontWeight weight);
+    float advanceOf(uint32_t cp, int size, CSS::FontWeight weight);
+    static std::vector<uint32_t> decodeUtf8(const std::string &text);
+#endif
+#ifdef MORPH_FEATURE_TRANSFORM
+    void bakeVertex(float &x, float &y) const; // apply active model (if any)
+#endif
 
     bool m_ready = false;
     bool m_ownSetup = false; // this instance called sg_setup
@@ -128,6 +250,30 @@ private:
     std::unordered_map<std::string, OwnedImage> m_imageCache;
     std::unordered_map<unsigned int, sg_image> m_dynamicImages; // by packed id
     std::unordered_map<unsigned int, sg_view> m_views;          // texture views by packed image id
+    std::unordered_map<unsigned int, sg_image> m_glWrapped;     // GLCORE: GL tex id -> wrapper image
+
+    // Current CPU clip rect (intersection of the beginClip stack; empty
+    // stack = unclipped). Applied to quads at record time.
+    bool m_hasClip = false;
+    std::array<float, 4> m_clip{0.0f, 0.0f, 0.0f, 0.0f}; // x, y, w, h
+    std::vector<std::array<float, 4>> m_clipStack;
+    std::vector<char> m_clipStackHas;
+
+#ifdef MORPH_FEATURE_TEXT
+    FT_Library m_ft = nullptr;
+    std::unordered_map<long long, FT_Face> m_faces; // (size,weight) -> face
+    std::unordered_map<GlyphKey, Glyph, GlyphKeyHash> m_glyphs;
+#endif
+
+#ifdef MORPH_FEATURE_TRANSFORM
+    // Mirrors GLRenderer's model stack (see gl_renderer.h applyModel).
+    float m_model[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    float m_modelStack[32][16];
+    float m_anchorStackX[32], m_anchorStackY[32];
+    float m_anchorX = 0.0f, m_anchorY = 0.0f;
+    int m_modelDepth = 0;
+    int m_transformDepth = 0;
+#endif
 };
 
 } // namespace morph::gfx

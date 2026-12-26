@@ -488,6 +488,11 @@ static void applyStyle(MorphStyle& s, const JsonValue& styleVal) {
 
     setColorFromJson(s.bgColor, styleVal["bg_color"]);
     setColorFromJson(s.color, styleVal["color"]);
+    if (styleVal.has("accent_color") && !styleVal["accent_color"].isNull())
+    {
+        setColorFromJson(s.accentColor, styleVal["accent_color"]);
+        s.accentColorSet = true;
+    }
 #ifdef MORPH_FEATURE_GRADIENT
     if (styleVal.has("bg_gradient") && !styleVal["bg_gradient"].isNull())
     {
@@ -598,6 +603,11 @@ static void applyStyle(MorphStyle& s, const JsonValue& styleVal) {
         s.flexShrink = styleVal["flex_shrink"].asFloat();
     if (!styleVal["flex_basis"].isNull())
         s.flexBasis = styleVal["flex_basis"].asString();
+
+    if (!styleVal["aspect_ratio"].isNull())
+        s.aspectRatio = styleVal["aspect_ratio"].asString();
+    if (!styleVal["white_space"].isNull())
+        s.whiteSpace = styleVal["white_space"].asString();
 
     setLength(s.gap, styleVal["gap"]);
 #ifdef MORPH_FEATURE_GRID

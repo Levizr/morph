@@ -83,12 +83,23 @@ pub struct IRStyle {
     pub bg_color: [f32; 4],
     pub bg_gradient: Option<IRGradient>,
     pub color: [f32; 4],
+    /// `accent-color` (range/checkbox/radio controls); `None` = `auto`
+    /// (the platform default accent).
+    #[serde(default)]
+    pub accent_color: Option<[f32; 4]>,
     pub width: Option<Length>,
     pub min_width: Option<Length>,
     pub max_width: Option<Length>,
     pub height: Option<Length>,
     pub min_height: Option<Length>,
     pub max_height: Option<Length>,
+    /// Canonical `aspect-ratio` text ("16 / 9"); `None` = unset.
+    /// Parsed into the runtime's string form like grid track lists.
+    #[serde(default)]
+    pub aspect_ratio: Option<String>,
+    /// Canonical `white-space` keyword; empty/"normal" = unset.
+    #[serde(default)]
+    pub white_space: String,
     pub margin: [Length; 4],
     pub margin_auto: [bool; 4],
     pub padding: [Length; 4],
@@ -251,6 +262,7 @@ impl IRStyle {
     #[allow(clippy::float_cmp)]
     pub fn is_empty_style(&self) -> bool {
         self.bg_color == [0.0, 0.0, 0.0, 0.0]
+            && self.accent_color.is_none()
             && self.bg_gradient.is_none()
             && self.color == [0.0, 0.0, 0.0, 1.0]
             && self.border_color == [0.0, 0.0, 0.0, 1.0]
@@ -293,6 +305,8 @@ impl IRStyle {
             && self.max_width.is_none()
             && self.min_height.is_none()
             && self.max_height.is_none()
+            && self.aspect_ratio.is_none()
+            && (self.white_space.is_empty() || self.white_space == "normal")
             && self.padding == [Length::Px(0.0); 4]
             && self.margin == [Length::Px(0.0); 4]
             && self.border_radius == Length::Px(0.0)

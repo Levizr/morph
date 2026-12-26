@@ -642,6 +642,11 @@ impl FeatureSet {
                     self.scan_css_map(&eff.on_styles);
                     self.scan_css_map(&eff.off_styles);
                 }
+                // Dynamic-class rules apply whole declarations at runtime
+                // too (gradients/shadows in a thumb class must link).
+                for rule in &node.dynamic_class_rules {
+                    self.scan_css_pairs(&rule.styles);
+                }
             }
         }
         self.derive_features();
@@ -701,11 +706,17 @@ impl FeatureSet {
     /// define reaches the compile line and the sokol translation units stay
     /// out of the link, so an OpenGL binary carries no sokol trace.
     /// `backend` is the canonical name (`metal`, `directx11`, `webgpu`,
-    /// `vulkan`, or the internal parity backend `glcore`).
-    pub fn note_graphics(&mut self, backend: Option<&str>) {
+    /// `vulkan`, or the internal parity backend `glcore`). `first` marks
+    /// the chain head being a sokol backend — the runtime then prefers the
+    /// sokol present path (compile-time `MORPH_GFX_SOKOL_FIRST`), falling
+    /// back to Morph OpenGL only if sokol setup fails.
+    pub fn note_graphics(&mut self, backend: Option<&str>, first: bool) {
         if let Some(b) = backend {
             self.features.insert("gfx_sokol".into());
             self.features.insert(format!("gfx_sokol_{b}"));
+            if first {
+                self.features.insert("gfx_sokol_first".into());
+            }
         }
     }
 
@@ -951,6 +962,9 @@ impl FeatureSet {
         // gfx/sokol_impl.cpp. Absent entirely in OpenGL-only builds.
         if self.features.contains("gfx_sokol") {
             d.push("MORPH_GFX_SOKOL".into());
+        }
+        if self.features.contains("gfx_sokol_first") {
+            d.push("MORPH_GFX_SOKOL_FIRST".into());
         }
         for (feature, define) in [
             ("gfx_sokol_metal", "MORPH_GFX_SOKOL_METAL"),
@@ -1295,11 +1309,17 @@ mod tests {
         // must see zero sokol defines in the compile line.
         let mut fs = FeatureSet::new();
         assert!(!fs.required_defines().iter().any(|d| d.starts_with("MORPH_GFX")));
-        fs.note_graphics(Some("vulkan"));
+        fs.note_graphics(Some("vulkan"), false);
         let d = fs.required_defines();
         assert!(d.contains(&"MORPH_GFX_SOKOL".to_string()));
         assert!(d.contains(&"MORPH_GFX_SOKOL_VULKAN".to_string()));
         assert!(!d.contains(&"MORPH_GFX_SOKOL_METAL".to_string()));
+        assert!(!d.contains(&"MORPH_GFX_SOKOL_FIRST".to_string()), "not chain head");
+        let mut first = FeatureSet::new();
+        first.note_graphics(Some("glcore"), true);
+        let df = first.required_defines();
+        assert!(df.contains(&"MORPH_GFX_SOKOL_FIRST".to_string()));
+        assert!(df.contains(&"MORPH_GFX_SOKOL_GLCORE".to_string()));
     }
 
     #[test]

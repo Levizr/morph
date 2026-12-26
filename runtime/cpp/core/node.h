@@ -48,6 +48,29 @@ struct DirtyStats {
                    tileBytes = 0; layerCount = 0; layerBytes = 0; }
 };
 
+// Exact whitespace-token membership for runtime className strings
+// (generated dynamic-class effects test candidate rules with this).
+inline bool morphHasClassToken(const std::string& className, const char* token)
+{
+    size_t n = token ? std::char_traits<char>::length(token) : 0;
+    if (n == 0)
+        return false;
+    size_t i = 0;
+    while (i < className.size())
+    {
+        while (i < className.size() &&
+               (className[i] == ' ' || className[i] == '\t' || className[i] == '\n' || className[i] == '\r'))
+            i++;
+        size_t start = i;
+        while (i < className.size() &&
+               !(className[i] == ' ' || className[i] == '\t' || className[i] == '\n' || className[i] == '\r'))
+            i++;
+        if (i - start == n && className.compare(start, n, token) == 0)
+            return true;
+    }
+    return false;
+}
+
 enum class AnimProperty : uint8_t {
     X, Y, W, H,
     BgColorR, BgColorG, BgColorB, BgColorA,
@@ -153,6 +176,46 @@ public:
     // explicit width/height cannot silently undo the flex result.
     float m_flexUsedWidth = -1.0f;
     float m_flexUsedHeight = -1.0f;
+    // Intrinsic-width cache (contentWidth): valid until any
+    // layout/style mark in this subtree, which clears it up the
+    // ancestor chain (see markDirty).
+    float m_cachedContentW = -1.0f;
+    // Last measure-pass constraints (flex/grid gathers store theirs
+    // after measuring), so a clean subtree measured at identical
+    // constraints can reuse its rects instead of re-laying out.
+    float m_lastMeasureW = -1e9f;
+    float m_lastMeasureH = -1e9f;
+    float m_lastMeasureResW = -1e9f; // produced width of the last measure
+    float m_lastMeasureResH = -1e9f;
+    // Second measure-cache slot: gathers measure the same subtree at
+    // full width and at shrink-to-fit width within one pass, so a
+    // single slot thrashes (each site evicts the other's constraints).
+    float m_lastMeasureW2 = -1e9f;
+    float m_lastMeasureH2 = -1e9f;
+    float m_lastMeasureResW2 = -1e9f;
+    float m_lastMeasureResH2 = -1e9f;
+    float m_lastMeasureWinW2 = -1e9f;
+    float m_lastMeasureWinH2 = -1e9f;
+    uint32_t m_measureVersion2 = 0xFFFFFFFFu;
+    float m_lastMeasureWinW = -1e9f;
+    float m_lastMeasureWinH = -1e9f;
+    // Layout-affecting change counter for this subtree: bumped on the
+    // marked node and every ancestor by markDirty(Layout|StyleDirty).
+    // Measure reuse compares m_measureVersion against it in O(1)
+    // instead of walking the subtree for dirtiness.
+    uint32_t m_layoutVersion = 0;
+    uint32_t m_measureVersion = 0xFFFFFFFFu;
+    // Last final-placement slot (see layoutChildPlaced): the pre-margin
+    // origin + constraints a parent engine placed this node with, the
+    // flex pins in force, and the box it produced. A clean subtree
+    // re-placed into the identical slot (same constraints/pins/result)
+    // only translates — no layout work at all.
+    float m_placeSlotX = 0.0f, m_placeSlotY = 0.0f;
+    float m_placeSlotW = -1e9f, m_placeSlotH = -1e9f;
+    float m_placePostW = -1e9f, m_placePostH = -1e9f;
+    float m_placePostX = 0.0f, m_placePostY = 0.0f;
+    float m_placeFlexW = -1e9f, m_placeFlexH = -1e9f;
+    bool m_placeApplyMargins = false;
     // Resolved box metrics after latest layout(): font size, padding and
     // the last relative offset. Relative/font/viewport units in the style
     // resolve against layout context, so paint and intrinsic sizing read
@@ -195,6 +258,16 @@ public:
             src = src->parent;
         }
         return CSS::FontWeight::Normal;
+    }
+    // Effective `white-space` (inherited): true when this node or the
+    // nearest ancestor declaring it says nowrap/pre (no soft wrapping).
+    bool whiteSpaceNoWrap() const {
+        for (const MorphNode* src = this; src; src = src->parent) {
+            const std::string& ws = src->style.whiteSpace;
+            if (!ws.empty() && ws != "normal")
+                return ws == "nowrap" || ws == "pre";
+        }
+        return false;
     }
     // Nearest explicitly declared color on the live ancestor chain. Baked
     // inherited colors carry m_colorInherited and are skipped, so outline
@@ -516,7 +589,6 @@ public:
         return best;
     }
 
-    #ifdef MORPH_FEATURE_DEV
     // Geometry that was current when this node's display list was last
     // recorded. After a layout pass these are compared against the live box:
     // only nodes whose absolute position/size (or scrollport) actually changed
@@ -532,8 +604,11 @@ public:
     bool m_lastPaintScrollXEnabled = false;
     bool m_lastPaintScrollYEnabled = false;
     bool m_hasPaintedOnce = false;
+    // Effective (inherited) color at last recorded paint: display-list
+    // ops bake currentColor-derived colors, so an ancestor color change
+    // must re-record descendants even when their geometry is unchanged.
+    float m_lastPaintEffColor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     void syncPaintDirtyAfterLayout();
-#endif
 
     // `applyMargins=false` is used by flex after it has already folded the
     // item's margins into its position; applying them again would double gaps.
@@ -549,6 +624,22 @@ public:
         if (className == c) return;
         className = c;
         markDirty(PaintDirty);
+    }
+
+    // ── Dynamic class application ────────────────────────────────
+    // Generated reactive-class effects bracket their token-presence
+    // checks with beginDynamicClassApply(): the first call snapshots
+    // the build-time base style, later calls restore it so classes
+    // that left the className un-apply cleanly (browser cascade).
+    MorphStyle m_dynamicClassBase;
+    bool m_dynamicClassBaseSet = false;
+    void beginDynamicClassApply() {
+        if (!m_dynamicClassBaseSet) {
+            m_dynamicClassBase = style;
+            m_dynamicClassBaseSet = true;
+        } else {
+            style = m_dynamicClassBase;
+        }
     }
 
     std::function<void(JsObject)> onClick;
@@ -787,6 +878,16 @@ public:
     void startAnimation(AnimProperty prop, float to, float duration, Easing easing = Easing::Linear);
 
     virtual float contentWidth(Renderer* r);
+    // Min-content sizes (flex/grid automatic minimums, CSS Flexbox
+    // §4.5): content-based, deliberately ignoring explicit sizes.
+    // Width uses the renderer for text measuring; height is
+    // font-signatures only. Defaults mirror computeContentWidth's
+    // structure with explicit sizes dropped; text overrides measure
+    // the longest word / single line.
+    virtual float minContentWidth(Renderer* r);
+    virtual float minContentHeight();
+    // Uncached intrinsic-width computation behind contentWidth().
+    float computeContentWidth(Renderer* r);
     virtual bool isWhitespaceOnly() const { return false; }
     virtual bool isTextRun() const { return false; }
     // `<br>`: forces the inline positioner onto a fresh line.
@@ -885,6 +986,10 @@ public:
     virtual void layoutIfNeeded(float px, float py, float parentW, float parentH,
                                 Renderer* r = nullptr, DirtyStats* stats = nullptr,
                                 bool force = false);
+    // Final placement through an engine: identical-slot clean subtrees
+    // translate instead of re-laying out (see layout.cpp).
+    void layoutChildPlaced(MorphNode* c, float px, float py, float pw, float ph,
+                           Renderer* r, bool applyMargins = true);
     virtual void recordDisplayList(Renderer& r);
     virtual void executeDisplayList(Renderer& r);
 

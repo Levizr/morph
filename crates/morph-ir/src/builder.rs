@@ -162,6 +162,14 @@ impl IRBuilder {
         css_rules: &[(String, morph_parser::CssRule)],
         css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
     ) -> Vec<IRWindow> {
+        // Resolve CSS custom properties once, before any declaration is
+        // applied: `var(--x)` values would otherwise fail every value
+        // parser below and silently drop (e.g. panel backgrounds).
+        let (resolved_css_rules, resolved_keyframes) =
+            resolve_css_vars(css_rules, css_keyframes);
+        let css_rules: &[(String, morph_parser::CssRule)] = &resolved_css_rules;
+        let css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>> =
+            &resolved_keyframes;
         let mut windows = Vec::new();
         // Ambient state map shared by every embedded-logic translation:
         // getters read signals, setters write them, reactive const lambdas
@@ -666,6 +674,13 @@ impl IRBuilder {
         css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
         layout_files: &[PathBuf],
     ) -> anyhow::Result<Vec<IRWindow>> {
+        // Resolve CSS custom properties once, before any declaration is
+        // applied (see `build`).
+        let (resolved_css_rules, resolved_keyframes) =
+            resolve_css_vars(css_rules, css_keyframes);
+        let css_rules: &[(String, morph_parser::CssRule)] = &resolved_css_rules;
+        let css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>> =
+            &resolved_keyframes;
         let entry_mod = graph
             .entry_module()
             .ok_or_else(|| anyhow::anyhow!("component graph has no entry module"))?;
@@ -992,6 +1007,14 @@ impl IRBuilder {
         segment_payload: Option<&[morph_parser::JsxNode]>,
         initial_ancestors: &[AncestorHint],
     ) -> anyhow::Result<(IRWindow, RouteBuildInfo)> {
+        // Resolve CSS custom properties for this segment's layer prefix
+        // (see `build`); per-segment so page-layer vars never leak into
+        // layout segments.
+        let (resolved_css_rules, resolved_keyframes) =
+            resolve_css_vars(css_rules, css_keyframes);
+        let css_rules: &[(String, morph_parser::CssRule)] = &resolved_css_rules;
+        let css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>> =
+            &resolved_keyframes;
         let route_mod = graph
             .entry_module()
             .ok_or_else(|| anyhow::anyhow!("route graph has no entry module"))?;
@@ -3864,10 +3887,19 @@ impl IRBuilder {
                     PseudoKind,
                     Option<morph_parser::CssMedia>,
                 )> = Vec::new();
+                let mut attr_map = element_attr_map(props);
+                if !classes.is_empty() {
+                    attr_map.insert("class".to_string(), classes.join(" "));
+                }
                 for (order, (selector, rule)) in css_rules.iter().enumerate() {
-                    if let Some((pseudo, specificity)) =
-                        match_selector_detailed(tag, &classes, id.as_deref(), ancestors, selector)
-                    {
+                    if let Some((pseudo, specificity)) = match_selector_detailed_with_attrs(
+                        tag,
+                        &classes,
+                        id.as_deref(),
+                        Some(&attr_map),
+                        ancestors,
+                        selector,
+                    ) {
                         for (prop, val) in &rule.properties {
                             declarations.push((
                                 specificity,
@@ -4308,6 +4340,19 @@ impl IRBuilder {
                         ("type", morph_parser::JsxPropValue::String(s)) => {
                             node.attrs.insert("type".into(), s.clone());
                         }
+                        // Range bounds/step (`<input type="range" min max step>`):
+                        // literal numbers ride attrs for codegen to parse.
+                        (
+                            "min" | "max" | "step",
+                            morph_parser::JsxPropValue::String(s)
+                            | morph_parser::JsxPropValue::Expr(s)
+                            | morph_parser::JsxPropValue::Template(s)
+                            | morph_parser::JsxPropValue::Ref(s),
+                        ) => {
+                            if tag.as_str() == "input" {
+                                node.attrs.insert(k.clone(), s.clone());
+                            }
+                        }
                         // Static input value (`value="prefilled"`).
                         ("value", morph_parser::JsxPropValue::String(s)) => {
                             node.attrs.insert("value".into(), s.clone());
@@ -4432,6 +4477,15 @@ impl IRBuilder {
                                 extra_headers,
                             );
                             node.class_conditional_effects.append(&mut fx);
+                            // Fully-dynamic segments (`thumb-${item.x}`)
+                            // resolve no branch above, so precompile every
+                            // stylesheet rule this element's runtime class
+                            // string could activate; codegen applies them
+                            // by token presence, like a browser cascade.
+                            if !node.reactive_class.is_empty() {
+                                node.dynamic_class_rules =
+                                    dynamic_class_candidates(tag, css_rules);
+                            }
                         }
                         _ => {}
                     }
@@ -7600,7 +7654,12 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "input" => &[
             ("display", "inline-block"),
-            ("background-color", "#ffffff"),
+            // Transparent by default (deliberate deviation from the
+            // browser's white field): an unstyled input — notably
+            // type=range sliders, which paint no track of their own —
+            // must show its container, not a white slab. Author
+            // backgrounds (e.g. `.search-input`) still win.
+            ("background-color", "transparent"),
             ("color", "#010101"),
             ("border-width", "1px"),
             ("border-style", "solid"),
@@ -8421,10 +8480,17 @@ fn jsx_svg_element_with_css(
             // Cascade: matched declarations weakest-first (specificity, then
             // source order), then Tailwind, then inline style.
             let mut matched: Vec<(Specificity, usize, String, String, PseudoKind)> = Vec::new();
+            let svg_attr_map: HashMap<String, String> =
+                attrs.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect();
             for (order, (selector, rule)) in css_rules.iter().enumerate() {
-                if let Some((pseudo, specificity)) =
-                    match_selector_detailed(tag, &classes, id.as_deref(), ancestors, selector)
-                {
+                if let Some((pseudo, specificity)) = match_selector_detailed_with_attrs(
+                    tag,
+                    &classes,
+                    id.as_deref(),
+                    Some(&svg_attr_map),
+                    ancestors,
+                    selector,
+                ) {
                     for (prop, val) in &rule.properties {
                         matched.push((specificity, order, prop.clone(), val.clone(), pseudo));
                     }
@@ -8937,6 +9003,92 @@ fn skip_quoted(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
+/// Stylesheet rules a runtime `className` string may activate on this
+/// element, in source order: single-compound, non-pseudo, non-media
+/// rules whose required class tokens are all present at runtime
+/// (e.g. `.thumb-cyan`, `.clip.selected`) and whose tag part (if any)
+/// matches. Codegen turns each into a token-presence check; this is
+/// what makes fully-dynamic classes (`` `thumb ${item.thumb}` ``)
+/// style the node like a browser would.
+fn dynamic_class_candidates(
+    tag: &str,
+    css_rules: &[(String, morph_parser::CssRule)],
+) -> Vec<crate::node::IRDynamicClassRule> {
+    let mut out = Vec::new();
+    for (selector, rule) in css_rules {
+        if rule.media.is_some() || rule.properties.is_empty() {
+            continue;
+        }
+        for alternative in selector.split(',') {
+            let alternative = alternative.trim();
+            if alternative.is_empty() {
+                continue;
+            }
+            let (structural, pseudo) = match split_trailing_pseudo(alternative) {
+                Some(split) => split,
+                None => (alternative, None),
+            };
+            if pseudo.is_some() {
+                continue;
+            }
+            let Some(steps) = split_selector_sequence(structural) else {
+                continue;
+            };
+            if steps.len() != 1 {
+                continue;
+            }
+            let Some(required) = compound_required_classes(tag, &steps[0].1) else {
+                continue;
+            };
+            if required.is_empty() {
+                continue;
+            }
+            out.push(crate::node::IRDynamicClassRule {
+                required_classes: required,
+                styles: rule.properties.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Class tokens a single compound selector requires, when the compound
+/// is only `[tag|*]` followed by `.class` parts and the tag (if present)
+/// matches `tag` (case-insensitive). Anything else (ids, attributes,
+/// pseudos) yields `None` — those rules stay build-time-only.
+fn compound_required_classes(tag: &str, sel: &str) -> Option<Vec<String>> {
+    let sel = sel.trim();
+    if sel.is_empty() || sel == "*" {
+        return Some(Vec::new());
+    }
+    let mut classes = Vec::new();
+    let mut rest = sel;
+    if let Some(after) = rest.strip_prefix('*') {
+        rest = after;
+    } else if !rest.starts_with('.') {
+        // Leading tag name up to the first class/id/attr marker.
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .unwrap_or(rest.len());
+        if end == 0 || !rest[..end].eq_ignore_ascii_case(tag) {
+            return None;
+        }
+        rest = &rest[end..];
+    }
+    while !rest.is_empty() {
+        let after_dot = rest.strip_prefix('.')?;
+        let end = after_dot
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .unwrap_or(after_dot.len());
+        if end == 0 {
+            return None;
+        }
+        classes.push(after_dot[..end].to_string());
+        rest = &after_dot[end..];
+    }
+    Some(classes)
+}
+
 /// Analyze a dynamic `className` template/expression for ternary branches
 /// with string-literal arms (`... ${cond ? "a" : "b"}`). Each branch's
 /// classes resolve to CSS declarations at build time (Tailwind + matching
@@ -9104,9 +9256,90 @@ fn split_trailing_pseudo(sel: &str) -> Option<(&str, Option<PseudoKind>)> {
     Some((s.trim_end(), pseudo))
 }
 
+/// One `[...]` requirement: `name`, `name=value`, `name~=value`,
+/// `name|=value`, `name^=value`, `name$=value`, `name*=value` (quoted or
+/// bare value). Names match case-insensitively, values exactly.
+fn attr_requirement_matches(content: &str, attrs: Option<&HashMap<String, String>>) -> bool {
+    let Some(attrs) = attrs else { return false };
+    let content = content.trim();
+    let (name, op, value) = {
+        let mut split_at: Option<(usize, &str)> = None;
+        for op in ["~=", "|=", "^=", "$=", "*=", "="] {
+            if let Some(pos) = content.find(op) {
+                split_at = Some((pos, op));
+                break;
+            }
+        }
+        match split_at {
+            Some((pos, op)) => {
+                let v = content[pos + op.len()..].trim();
+                let v = v
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                    .unwrap_or(v);
+                (content[..pos].trim().to_lowercase(), Some(op), v.to_string())
+            }
+            None => (content.to_lowercase(), None, String::new()),
+        }
+    };
+    if name.is_empty() {
+        return false;
+    }
+    let Some(actual) = attrs.get(&name).or_else(|| {
+        // Keys built from JSX props keep source casing for a few
+        // camelCase names; fall back to a case-folded scan.
+        attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, v)| v)
+    }) else {
+        return false;
+    };
+    match op {
+        None => true,
+        Some("=") => actual == &value,
+        Some("~=") => actual.split_whitespace().any(|t| t == value),
+        Some("|=") => actual == &value || actual.starts_with(&format!("{value}-")),
+        Some("^=") => !value.is_empty() && actual.starts_with(&value),
+        Some("$=") => !value.is_empty() && actual.ends_with(&value),
+        Some("*=") => !value.is_empty() && actual.contains(&value),
+        Some(_) => false,
+    }
+}
+
+/// True when `sel` carries a pseudo-class colon outside any `[...]`.
+fn has_top_level_colon(sel: &str) -> bool {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    for ch in sel.chars() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' if depth > 0 => quote = Some(ch),
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                ':' if depth == 0 => return true,
+                _ => {}
+            },
+        }
+    }
+    false
+}
+
 /// Match a single (possibly compound, pseudo-stripped) selector against the
 /// element. No combinators/descendant selectors are supported here.
-fn match_selector_compound(tag: &str, classes: &[String], id: Option<&str>, sel: &str) -> bool {
+/// `attrs` carries the element's own attributes for `[name=value]`
+/// requirements; `None` (ancestor compounds) makes any attribute
+/// requirement fail, matching the old "unsupported" behavior there.
+fn match_selector_compound(
+    tag: &str,
+    classes: &[String],
+    id: Option<&str>,
+    attrs: Option<&HashMap<String, String>>,
+    sel: &str,
+) -> bool {
     let sel = sel.trim();
     if sel.is_empty() {
         return false;
@@ -9153,8 +9386,29 @@ fn match_selector_compound(tag: &str, classes: &[String], id: Option<&str>, sel:
                     id_ok = false;
                 }
             }
-            ':' | '[' | '>' | '~' | '+' | ' ' => {
-                // Unsupported pseudo/attribute/descendant — remaining structural
+            '[' => {
+                flush_tag(&mut buf, &mut tag_found, &mut matched_tag, tag);
+                // Find the closing bracket, ignoring `]` inside quotes.
+                let mut j = i + 1;
+                let mut q: Option<char> = None;
+                while j < bytes.len() {
+                    let c = sel[j..].chars().next().unwrap();
+                    match q {
+                        Some(qc) if c == qc => q = None,
+                        Some(_) => {}
+                        None if c == '"' || c == '\'' => q = Some(c),
+                        None if c == ']' => break,
+                        None => {}
+                    }
+                    j += c.len_utf8();
+                }
+                if j >= bytes.len() || !attr_requirement_matches(&sel[i + 1..j], attrs) {
+                    return false;
+                }
+                i = j + 1;
+            }
+            ':' | '>' | '~' | '+' | ' ' => {
+                // Unsupported pseudo/descendant — remaining structural
                 // tail is not a valid element matcher for this builder.
                 break;
             }
@@ -9278,6 +9532,18 @@ fn resolve_static_class_source(src: &str, frame: &InstanceFrame) -> Option<Strin
         if let Some(lit) = static_class_literal(&candidate) {
             return Some(lit);
         }
+        // Template literal with interpolations: the literal segments
+        // outside `${...}` are present in every evaluation, so they
+        // resolve as static classes (e.g. `` `media-thumb ${x}` ``
+        // always carries `media-thumb`). Dynamic segments still
+        // resolve nothing at build time — there is no runtime
+        // selector matching — but the static base must not be lost
+        // with them.
+        if let Some(prefix) = static_template_text(&candidate) {
+            if !prefix.trim().is_empty() {
+                return Some(prefix);
+            }
+        }
         let t = strip_outer_parens(&candidate);
         let is_ident = t.chars().next().is_some_and(is_ident_start)
             && t.char_indices().all(|(i, _)| is_ident_char_at(t, i));
@@ -9323,6 +9589,69 @@ fn static_class_literal(src: &str) -> Option<String> {
             return None;
         } else {
             out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// Literal segments of a backtick template outside `${...}` — the
+/// classes present in every evaluation. Returns `None` when `src` is
+/// not a backtick template. Escapes in literal segments are unescaped
+/// like `static_class_literal`; interpolation bodies are skipped with
+/// brace balancing (quotes inside are not tracked — class templates
+/// never contain braces in strings).
+fn static_template_text(src: &str) -> Option<String> {
+    let t = strip_outer_parens(src);
+    let b = t.as_bytes();
+    if b.len() < 2 || b[0] != b'`' || b[b.len() - 1] != b'`' {
+        return None;
+    }
+    let inner = &t[1..t.len() - 1];
+    let bytes = inner.as_bytes();
+    let mut out = String::with_capacity(inner.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                let len = inner[i..].chars().next().map_or(1, |c| c.len_utf8());
+                i += len;
+                if i >= bytes.len() {
+                    break;
+                }
+                let c = inner[i..].chars().next()?;
+                match c {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    other => out.push(other),
+                }
+                i += c.len_utf8();
+            }
+            b'$' if i + 1 < bytes.len() && bytes[i + 1] == b'{' => {
+                // Skip the interpolation (balanced braces).
+                let mut depth = 0usize;
+                i += 1;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => {
+                let len = inner[i..].chars().next().map_or(1, |c| c.len_utf8());
+                out.push_str(&inner[i..i + len]);
+                i += len;
+            }
         }
     }
     Some(out)
@@ -9426,16 +9755,35 @@ enum Combinator {
 /// `None` for sibling combinators and attribute selectors: ignoring the
 /// rule beats applying it to the wrong element.
 fn split_selector_sequence(selector: &str) -> Option<Vec<(Option<Combinator>, String)>> {
-    if selector.contains('[') {
-        return None;
-    }
     let mut steps: Vec<(Option<Combinator>, String)> = Vec::new();
     let mut current = String::new();
     let mut pending = None;
-    let mut chars = selector.chars().peekable();
-    for ch in chars {
+    // Attribute selectors `[...]` ride along verbatim: combinators and
+    // whitespace inside brackets (or their quoted values) never split.
+    let mut bracket_depth = 0i32;
+    let mut quote: Option<char> = None;
+    for ch in selector.chars() {
+        if let Some(q) = quote {
+            current.push(ch);
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
         match ch {
-            ' ' | '\t' => {
+            '"' | '\'' if bracket_depth > 0 => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            '[' => {
+                bracket_depth += 1;
+                current.push(ch);
+            }
+            ']' => {
+                bracket_depth -= 1;
+                current.push(ch);
+            }
+            ' ' | '\t' if bracket_depth == 0 => {
                 if !current.trim().is_empty() {
                     steps.push((pending.take(), current.trim().to_string()));
                     current = String::new();
@@ -9444,14 +9792,14 @@ fn split_selector_sequence(selector: &str) -> Option<Vec<(Option<Combinator>, St
                     pending = Some(Combinator::Descendant);
                 }
             }
-            '>' => {
+            '>' if bracket_depth == 0 => {
                 if !current.trim().is_empty() {
                     steps.push((pending.take(), current.trim().to_string()));
                     current = String::new();
                 }
                 pending = Some(Combinator::Child);
             }
-            '+' | '~' => {
+            '+' | '~' if bracket_depth == 0 => {
                 return None;
             }
             _ => {
@@ -9474,13 +9822,14 @@ fn match_sequence(
     tag: &str,
     classes: &[String],
     id: Option<&str>,
+    attrs: Option<&HashMap<String, String>>,
     ancestors: &[AncestorHint],
     steps: &[(Option<Combinator>, String)],
 ) -> bool {
     let Some((_, last)) = steps.last() else {
         return false;
     };
-    if !match_selector_compound(tag, classes, id, last) {
+    if !match_selector_compound(tag, classes, id, attrs, last) {
         return false;
     }
     let mut ancestor_at = 0;
@@ -9495,6 +9844,7 @@ fn match_sequence(
                     &ancestor.tag,
                     &ancestor.classes,
                     ancestor.id.as_deref(),
+                    None,
                     compound,
                 ) {
                     return false;
@@ -9509,6 +9859,7 @@ fn match_sequence(
                         &ancestor.tag,
                         &ancestor.classes,
                         ancestor.id.as_deref(),
+                        None,
                         compound,
                     ) {
                         found = true;
@@ -9525,12 +9876,14 @@ fn match_sequence(
 }
 
 /// Match with specificity of the winning alternative. Unknown pseudos
-/// and attribute selectors never match (unsupported, ignored); among
-/// matching alternatives the most specific one counts, not the first.
-fn match_selector_detailed(
+/// never match; attribute selectors match against `attrs` (the element's
+/// own attributes). Among matching alternatives the most specific one
+/// counts, not the first.
+fn match_selector_detailed_with_attrs(
     tag: &str,
     classes: &[String],
     id: Option<&str>,
+    attrs: Option<&HashMap<String, String>>,
     ancestors: &[AncestorHint],
     selector: &str,
 ) -> Option<(PseudoKind, Specificity)> {
@@ -9544,13 +9897,13 @@ fn match_selector_detailed(
             Some(split) => split,
             None => (alternative, None),
         };
-        if structural.contains(':') || structural.contains('[') {
+        if has_top_level_colon(structural) {
             continue;
         }
         let Some(steps) = split_selector_sequence(structural) else {
             continue;
         };
-        if match_sequence(tag, classes, id, ancestors, &steps) {
+        if match_sequence(tag, classes, id, attrs, ancestors, &steps) {
             let specificity = selector_specificity(alternative);
             let better = best.map_or(true, |(_, held)| specificity > held);
             if better {
@@ -9561,8 +9914,245 @@ fn match_selector_detailed(
     best
 }
 
+fn match_selector_detailed(
+    tag: &str,
+    classes: &[String],
+    id: Option<&str>,
+    ancestors: &[AncestorHint],
+    selector: &str,
+) -> Option<(PseudoKind, Specificity)> {
+    match_selector_detailed_with_attrs(tag, classes, id, None, ancestors, selector)
+}
+
+/// Attribute map for selector matching from an element's JSX props:
+/// string/bool props by (lowercased) name, with React's `className`/
+/// `htmlFor` spelled as HTML `class`/`for`. Dynamic expressions have no
+/// build-time value and never match.
+fn element_attr_map(props: &HashMap<String, morph_parser::JsxPropValue>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for (k, v) in props {
+        let value = match v {
+            morph_parser::JsxPropValue::String(s) => s.clone(),
+            morph_parser::JsxPropValue::Bool => "true".to_string(),
+            _ => continue,
+        };
+        let name = match k.as_str() {
+            "className" => "class".to_string(),
+            "htmlFor" => "for".to_string(),
+            _ => k.to_lowercase(),
+        };
+        out.insert(name, value);
+    }
+    out
+}
+
 /// Apply a CSS property to a style, returning the IR field name that was set
 /// (used for `@keyframes` declared-field tracking), or None if unsupported.
+/// Substitute CSS custom properties (`var(--name)` /
+/// `var(--name, fallback)`) in one declaration value. Substitution
+/// repeats so values referencing other variables resolve transitively,
+/// with a round cap against cycles. Returns `None` when a reference has
+/// no definition and no fallback — the declaration is invalid at
+/// computed-value time and is dropped by the caller, like a browser.
+/// `var(` inside quoted strings is left untouched.
+fn substitute_css_vars(value: &str, vars: &HashMap<String, String>) -> Option<String> {
+    fn find_var_call(s: &str) -> Option<usize> {
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            match quote {
+                Some(q) => {
+                    if b == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b == q {
+                        quote = None;
+                    }
+                }
+                None => {
+                    if b == b'"' || b == b'\'' {
+                        quote = Some(b);
+                    } else if s[i..].starts_with("var(")
+                        && (i == 0
+                            || !(bytes[i - 1].is_ascii_alphanumeric()
+                                || bytes[i - 1] == b'_'
+                                || bytes[i - 1] == b'-'))
+                    {
+                        return Some(i);
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+    fn matching_close(s: &str, open: usize) -> Option<usize> {
+        let bytes = s.as_bytes();
+        let mut depth = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut i = open;
+        while i < bytes.len() {
+            let b = bytes[i];
+            match quote {
+                Some(q) => {
+                    if b == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b == q {
+                        quote = None;
+                    }
+                }
+                None => match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        None
+    }
+    fn top_level_comma(s: &str) -> Option<usize> {
+        let bytes = s.as_bytes();
+        let mut depth = 0i32;
+        let mut quote: Option<u8> = None;
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            match quote {
+                Some(q) => {
+                    if b == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b == q {
+                        quote = None;
+                    }
+                }
+                None => match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    b',' if depth == 0 => return Some(i),
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        None
+    }
+    let mut s = value.to_string();
+    for _ in 0..16 {
+        let Some(start) = find_var_call(&s) else {
+            return Some(s);
+        };
+        let Some(close) = matching_close(&s, start + 3) else {
+            return None;
+        };
+        let inner = &s[start + 4..close];
+        let (name, fallback) = match top_level_comma(inner) {
+            Some(idx) => (inner[..idx].trim(), Some(inner[idx + 1..].trim().to_string())),
+            None => (inner.trim(), None),
+        };
+        let replacement = match vars.get(name) {
+            Some(v) => v.clone(),
+            None => fallback?,
+        };
+        let mut next = String::with_capacity(s.len());
+        next.push_str(&s[..start]);
+        next.push_str(&replacement);
+        next.push_str(&s[close + 1..]);
+        s = next;
+    }
+    None
+}
+
+/// Harvest `:root` custom properties and substitute `var()` references
+/// in every declaration (rules + keyframes), returning rewritten
+/// copies. `:root` custom properties are the document-wide inherited
+/// set; per-element custom-property scoping is not modeled (a scoped
+/// `--x` on a component class would need the full cascade). Later
+/// `:root` declarations win, matching cascade order.
+fn resolve_css_vars(
+    css_rules: &[(String, morph_parser::CssRule)],
+    css_keyframes: &HashMap<String, Vec<morph_parser::CssKeyframe>>,
+) -> (
+    Vec<(String, morph_parser::CssRule)>,
+    HashMap<String, Vec<morph_parser::CssKeyframe>>,
+) {
+    let mut vars: HashMap<String, String> = HashMap::new();
+    for (selector, rule) in css_rules {
+        if !selector.split(',').any(|p| p.trim() == ":root") {
+            continue;
+        }
+        for (prop, value) in &rule.properties {
+            if prop.starts_with("--") {
+                vars.insert(prop.clone(), value.clone());
+            }
+        }
+    }
+    if vars.is_empty()
+        && !css_rules.iter().any(|(_, r)| {
+            r.properties.iter().any(|(_, v)| v.contains("var("))
+        })
+    {
+        return (css_rules.to_vec(), css_keyframes.clone());
+    }
+    let rules: Vec<(String, morph_parser::CssRule)> = css_rules
+        .iter()
+        .map(|(selector, rule)| {
+            let properties: Vec<(String, String)> = rule
+                .properties
+                .iter()
+                .filter_map(|(k, v)| {
+                    substitute_css_vars(v, &vars).map(|value| (k.clone(), value))
+                })
+                .collect();
+            (
+                selector.clone(),
+                morph_parser::CssRule {
+                    selector: rule.selector.clone(),
+                    properties,
+                    media: rule.media.clone(),
+                },
+            )
+        })
+        .collect();
+    let keyframes: HashMap<String, Vec<morph_parser::CssKeyframe>> = css_keyframes
+        .iter()
+        .map(|(name, frames)| {
+            (
+                name.clone(),
+                frames
+                    .iter()
+                    .map(|kf| morph_parser::CssKeyframe {
+                        offset: kf.offset,
+                        properties: kf
+                            .properties
+                            .iter()
+                            .filter_map(|(k, v)| {
+                                substitute_css_vars(v, &vars)
+                                    .map(|value| (k.clone(), value))
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    (rules, keyframes)
+}
+
 fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static str> {
     if !css_registry::is_known_property(prop) {
         return None;
@@ -9590,6 +10180,18 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
                 style.bg_color = c;
                 style.bg_gradient = None;
                 Some("bg_color")
+            } else {
+                None
+            }
+        }
+        "accent-color" => {
+            // `auto` (the initial value) clears back to the platform accent.
+            if val.trim().eq_ignore_ascii_case("auto") {
+                style.accent_color = None;
+                Some("accent_color")
+            } else if let Some(c) = parse_color(val) {
+                style.accent_color = Some(c);
+                Some("accent_color")
             } else {
                 None
             }
@@ -10340,6 +10942,43 @@ fn apply_css_prop(style: &mut IRStyle, prop: &str, val: &str) -> Option<&'static
                 Some("text_shadows")
             } else {
                 None
+            }
+        }
+        // ── Text ──
+        "white-space" => {
+            let v = val.trim().to_ascii_lowercase();
+            match v.as_str() {
+                "normal" | "nowrap" | "pre" | "pre-wrap" | "pre-line" | "break-spaces" => {
+                    style.white_space = v;
+                    Some("white_space")
+                }
+                _ => None,
+            }
+        }
+        // ── Sizing ──
+        "aspect-ratio" => {
+            let v = val.trim();
+            if v.eq_ignore_ascii_case("auto") || v.is_empty() {
+                style.aspect_ratio = None;
+                Some("aspect_ratio")
+            } else {
+                // `<a> / <b>` or a single number (`<a>` means `<a> / 1`).
+                let num = |s: &str| s.trim().parse::<f32>().ok().filter(|n| *n > 0.0);
+                let mut parts = v.split('/');
+                let parsed = match (parts.next().and_then(num), parts.next()) {
+                    (Some(a), None) => Some(format!("{a} / 1")),
+                    (Some(a), Some(b)) if parts.next().is_none() => {
+                        num(b).map(|b| format!("{a} / {b}"))
+                    }
+                    _ => None,
+                };
+                match parsed {
+                    Some(ratio) => {
+                        style.aspect_ratio = Some(ratio);
+                        Some("aspect_ratio")
+                    }
+                    None => None,
+                }
             }
         }
         // ── Grid ──
@@ -11421,6 +12060,113 @@ mod tests {
         assert_eq!(node.style.border_bottom_color, parse_color("#545454"));
     }
 
+    fn input_node(
+        props: HashMap<String, JsxPropValue>,
+        rules: &[(String, morph_parser::CssRule)],
+    ) -> IRNode {
+        IRBuilder::new().build_node(
+            &morph_parser::JsxNode::Element {
+                tag: "input".to_string(),
+                props,
+                children: Vec::new(),
+                self_closing: true,
+                line: 0,
+                col: 0,
+            },
+            rules,
+            0,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &morpher::ClassMetadata::default(),
+            &mut Vec::new(),
+            &HashMap::new(),
+        )
+    }
+
+    #[test]
+    fn unstyled_input_background_is_transparent_by_default() {
+        // Deliberate deviation from the browser's white field: an
+        // unstyled input (e.g. a bare type=range slider) shows its
+        // container instead of a white slab.
+        let node = input_node(HashMap::new(), &[]);
+        assert_eq!(node.style.bg_color, [0.0, 0.0, 0.0, 0.0]);
+
+        // An explicit author background still wins over the UA default.
+        let rules = [css_rule(".search-input", &[("background", "#020612")])];
+        let node = input_node(button_props("search-input"), &rules);
+        assert_eq!(node.style.bg_color, parse_color("#020612").unwrap());
+    }
+
+    #[test]
+    fn attribute_selector_matches_range_inputs_only() {
+        let rules = [css_rule(
+            "input[type=\"range\"]",
+            &[("height", "4px"), ("accent-color", "#38bdf8")],
+        )];
+        let mut props = HashMap::new();
+        props.insert("type".to_string(), JsxPropValue::String("range".to_string()));
+        props.insert("min".to_string(), JsxPropValue::String("10".to_string()));
+        props.insert("max".to_string(), JsxPropValue::String("200".to_string()));
+        props.insert("step".to_string(), JsxPropValue::String("5".to_string()));
+        let node = input_node(props, &rules);
+        assert_eq!(node.style.height, Some(Length::Px(4.0)));
+        assert_eq!(node.style.accent_color, Some(parse_color("#38bdf8").unwrap()));
+        assert_eq!(node.attrs.get("min").map(String::as_str), Some("10"));
+        assert_eq!(node.attrs.get("max").map(String::as_str), Some("200"));
+        assert_eq!(node.attrs.get("step").map(String::as_str), Some("5"));
+
+        // A text input must not pick up the range-only declarations.
+        let text = input_node(HashMap::new(), &rules);
+        assert_eq!(text.style.height, None);
+        assert_eq!(text.style.accent_color, None);
+    }
+
+    #[test]
+    fn dynamic_class_candidates_cover_data_driven_tokens() {
+        let rules = [
+            css_rule(".media-thumb", &[("border-radius", "5px")]),
+            css_rule(
+                ".thumb-cyan",
+                &[("background", "linear-gradient(135deg, #0c4a6e, #0284c7)")],
+            ),
+            css_rule(".clip.selected", &[("border-color", "#ffffff")]),
+        ];
+        let mut props = HashMap::new();
+        props.insert(
+            "className".to_string(),
+            JsxPropValue::Template("`media-thumb ${item.thumb}`".to_string()),
+        );
+        let node = button_node(props, &rules);
+        assert!(!node.reactive_class.is_empty(), "template className is reactive");
+        let cyan = node
+            .dynamic_class_rules
+            .iter()
+            .find(|r| r.required_classes == ["thumb-cyan"])
+            .expect("thumb-cyan candidate precompiled");
+        assert!(
+            cyan.styles
+                .iter()
+                .any(|(p, v)| p == "background" && v.contains("gradient(")),
+            "{cyan:?}"
+        );
+
+        // Compound selectors require all of their tokens.
+        let mut props = HashMap::new();
+        props.insert(
+            "className".to_string(),
+            JsxPropValue::Expr("sel ? \"clip selected\" : \"clip\"".to_string()),
+        );
+        let node = button_node(props, &rules);
+        assert!(
+            node.dynamic_class_rules
+                .iter()
+                .any(|r| r.required_classes == ["clip", "selected"]),
+            "{:?}",
+            node.dynamic_class_rules
+        );
+    }
+
     #[test]
     fn unstyled_button_keeps_ua_state_defaults() {
         let node = button_node(HashMap::new(), &[]);
@@ -11925,6 +12671,85 @@ mod tests {
             Some("theme == \"dark\" ? \"#ffffff\" : \"#000000\"")
         );
         assert!(!node.reactive_style.contains_key("padding"));
+    }
+
+    #[test]
+    fn css_custom_properties_resolve_from_root() {
+        // Regression: `:root` custom properties were never harvested, so
+        // every `var(--x)` declaration failed its value parser and was
+        // silently dropped (transparent panels, missing accents).
+        let css = morph_parser::parse_css(
+            ":root { --panel: #060b19; --line: rgba(1, 2, 3, 0.5); --alias: var(--panel); } \
+             .panel { background: var(--panel); border: 1px solid var(--line); } \
+             .alias { background: var(--alias); } \
+             .fb { color: var(--missing, #ffffff); } \
+             .gone { color: var(--missing); }",
+        )
+        .unwrap();
+        let (rules, _) = resolve_css_vars(&css.rules, &css.keyframes);
+        let style_for = |selector: &str| {
+            let mut style = IRStyle::new();
+            let (_, rule) = rules.iter().find(|(s, _)| s == selector).unwrap();
+            for (prop, value) in &rule.properties {
+                apply_css_prop(&mut style, prop, value);
+            }
+            style
+        };
+        let panel = style_for(".panel");
+        assert_eq!(panel.bg_color, parse_color("#060b19").unwrap(), "var() background");
+        let expect_border = parse_color("rgba(1, 2, 3, 0.5)").unwrap();
+        for (got, want) in panel.border_color.iter().zip(expect_border.iter()) {
+            assert!((got - want).abs() < 0.01, "var() inside shorthand: {got} vs {want}");
+        }
+        assert_eq!(
+            style_for(".alias").bg_color,
+            parse_color("#060b19").unwrap(),
+            "var() referencing var()"
+        );
+        assert_eq!(
+            style_for(".fb").color,
+            parse_color("#ffffff").unwrap(),
+            "var() fallback"
+        );
+        assert_eq!(
+            style_for(".gone").color,
+            IRStyle::new().color,
+            "unresolved var() declaration dropped"
+        );
+    }
+
+    #[test]
+    fn aspect_ratio_parses_to_canonical_text() {
+        let mut style = IRStyle::new();
+        assert_eq!(
+            apply_css_prop(&mut style, "aspect-ratio", "16 / 9"),
+            Some("aspect_ratio")
+        );
+        assert_eq!(style.aspect_ratio.as_deref(), Some("16 / 9"));
+        assert_eq!(
+            apply_css_prop(&mut style, "aspect-ratio", "1.5"),
+            Some("aspect_ratio")
+        );
+        assert_eq!(style.aspect_ratio.as_deref(), Some("1.5 / 1"));
+        assert_eq!(
+            apply_css_prop(&mut style, "aspect-ratio", "auto"),
+            Some("aspect_ratio")
+        );
+        assert_eq!(style.aspect_ratio, None);
+        assert_eq!(apply_css_prop(&mut style, "aspect-ratio", "wide"), None);
+    }
+
+    #[test]
+    fn static_template_text_keeps_always_present_classes() {
+        assert_eq!(
+            static_template_text("`media-thumb ${item.thumb}`").as_deref(),
+            Some("media-thumb ")
+        );
+        assert_eq!(
+            static_template_text("`a ${cond ? \"x\" : \"y\"} b`").as_deref(),
+            Some("a  b")
+        );
+        assert_eq!(static_template_text("\"plain\""), None);
     }
 
     #[test]

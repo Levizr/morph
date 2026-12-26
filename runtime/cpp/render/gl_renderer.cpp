@@ -592,6 +592,24 @@ float GLRenderer::measureTextWidth(const std::string &text, float fontSize,
 {
     if (text.empty() || fontSize < 1)
         return 0;
+    // Memoized: shaping is deterministic for (text, size, weight,
+    // spacing) until the atlas/font changes, which never happens
+    // mid-session. Layout re-measures the same words per pass.
+    std::string cacheKey;
+    cacheKey.reserve(text.size() + 16);
+    cacheKey.append(text);
+    cacheKey.push_back('\0');
+    {
+        uint32_t fsBits = 0, lsBits = 0;
+        std::memcpy(&fsBits, &fontSize, sizeof(float));
+        std::memcpy(&lsBits, &letterSpacing, sizeof(float));
+        cacheKey.append(reinterpret_cast<const char *>(&fsBits), sizeof(uint32_t));
+        cacheKey.append(reinterpret_cast<const char *>(&lsBits), sizeof(uint32_t));
+        uint8_t wb = static_cast<uint8_t>(fontWeight);
+        cacheKey.append(reinterpret_cast<const char *>(&wb), sizeof(uint8_t));
+    }
+    if (auto hit = m_textWidthCache.find(cacheKey); hit != m_textWidthCache.end())
+        return hit->second;
     int fs = (int)fontSize;
     auto &atlas = getOrCreateAtlas(fs, fontWeight);
 
@@ -604,6 +622,9 @@ float GLRenderer::measureTextWidth(const std::string &text, float fontSize,
         if (i + 1 < shaped.size())
             w += letterSpacing;
     }
+    if (m_textWidthCache.size() > 8192)
+        m_textWidthCache.clear();
+    m_textWidthCache.emplace(std::move(cacheKey), w);
     return w;
 }
 
@@ -924,6 +945,7 @@ void GLRenderer::clear()
 #endif
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     m_stencilClipDepth = 0;
+    m_roundedClipStack.clear();
 }
 
 void GLRenderer::beginClip(float x, float y, float w, float h)
@@ -1004,9 +1026,12 @@ void GLRenderer::beginRoundedClip(float x, float y, float w, float h, const floa
 #ifdef MORPH_FEATURE_TRANSFORM
     applyModel(inst);
 #endif
+    // Remember the shape so endRoundedClip can DECR it back out.
+    m_roundedClipStack.push_back(inst);
     glBindVertexArray(m_vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
     glBufferData(GL_ARRAY_BUFFER, sizeof(Instance), &inst, GL_DYNAMIC_DRAW);
+    m_drawCalls++;
     glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0, 1);
 
     glUniform1i(m_uStencilMode, 0);
@@ -1027,6 +1052,42 @@ void GLRenderer::beginRoundedClip(float x, float y, float w, float h, const floa
 void GLRenderer::endRoundedClip()
 {
     flush(m_proj);
+    // Undo this clip's INCR: redraw the shape testing for exactly the
+    // level this clip raised it to and DECR those fragments back to
+    // the outer level. Skipping this (only lowering the depth counter
+    // and the test func) strands the incremented level inside the
+    // clip's rect for the rest of the frame — any later paint testing
+    // the outer level (a sibling overlay, a playhead, anything drawn
+    // after a rounded clip over its area) is then discarded there.
+    int depthBefore = m_stencilClipDepth;
+    if (!m_roundedClipStack.empty())
+    {
+        Instance inst = m_roundedClipStack.back();
+        m_roundedClipStack.pop_back();
+        if (depthBefore > 0)
+        {
+            int ref = depthBefore | (m_damageStencil ? 0x80 : 0);
+            glEnable(GL_STENCIL_TEST);
+            glStencilFunc(GL_EQUAL, ref, 0xFF);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_DECR);
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthMask(GL_FALSE);
+
+            glUseProgram(m_shader);
+            glUniformMatrix4fv(m_uProj, 1, GL_FALSE, m_proj);
+            glUniform1i(m_uStencilMode, 1);
+            glBindVertexArray(m_vao);
+            glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(Instance), &inst, GL_DYNAMIC_DRAW);
+            m_drawCalls++;
+    glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0, 1);
+            glUniform1i(m_uStencilMode, 0);
+
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glDepthMask(GL_TRUE);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        }
+    }
     m_stencilClipDepth--;
     if (m_stencilClipDepth > 0)
     {
@@ -1095,6 +1156,7 @@ void GLRenderer::stencilDamageMask(const int* rects, int count, const float proj
         glBindBuffer(GL_ARRAY_BUFFER, m_instVBO);
         glBufferData(GL_ARRAY_BUFFER, quads.size() * sizeof(Instance), quads.data(),
                      GL_DYNAMIC_DRAW);
+        m_drawCalls++;
         glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void*)0,
                                 (GLsizei)quads.size());
     }
@@ -1146,6 +1208,7 @@ void GLRenderer::flush(const float proj[16])
             glBufferData(GL_ARRAY_BUFFER, batch.quads.size() * sizeof(Instance),
                          batch.quads.data(), GL_DYNAMIC_DRAW);
 
+            m_drawCalls++;
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
                                     (void *)0, (GLsizei)batch.quads.size());
             break;
@@ -1187,6 +1250,7 @@ void GLRenderer::flush(const float proj[16])
             glBufferData(GL_ARRAY_BUFFER, batch.text.size() * sizeof(TextInstance),
                          batch.text.data(), GL_DYNAMIC_DRAW);
 
+            m_drawCalls++;
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
                                     (void *)0, (GLsizei)batch.text.size());
             break;
@@ -1211,6 +1275,7 @@ void GLRenderer::flush(const float proj[16])
             glBufferData(GL_ARRAY_BUFFER, batch.images.size() * sizeof(ImageInstance),
                          batch.images.data(), GL_DYNAMIC_DRAW);
 
+            m_drawCalls++;
             glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT,
                                     (void *)0, (GLsizei)batch.images.size());
             break;
@@ -1469,6 +1534,7 @@ void GLRenderer::drawGradRect(float x, float y, float w, float h,
 
     glUniform1i(m_gradUStencil, 0);
     glBindVertexArray(m_gradVAO);
+    m_drawCalls++;
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0);
     glBindVertexArray(0);
 }
@@ -1533,6 +1599,7 @@ void GLRenderer::drawBoxShadow(float x, float y, float w, float h,
     glUniform4fv(m_shadowUBox, 1, sbox);
     glUniform4f(m_shadowURadii, radii[0], radii[1], radii[2], radii[3]);
     glBindVertexArray(m_gradVAO);
+    m_drawCalls++;
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (void *)0);
     glBindVertexArray(0);
     // Reset after the draw so later gradient fills using this program

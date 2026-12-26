@@ -436,13 +436,14 @@ void forgeCommit(MorphWindow& win)
         }
     });
 
+    const bool perf = morphPerfEnabled();
+    auto t0 = std::chrono::steady_clock::now();
     win.root()->layoutIfNeeded(
         0.0f, 0.0f, win.contentWidth(), win.contentHeight(), &win.renderer(), &stats);
     stats.fullTreeCount = countNodes(win.root());
+    auto tLayout = std::chrono::steady_clock::now();
 
-#ifdef MORPH_FEATURE_DEV
     syncPaintDirtyTree(win.root());
-#endif
 
     int viewW = win.width();
     int viewH = win.height();
@@ -695,7 +696,11 @@ void forgeCommit(MorphWindow& win)
     state.m_damage = std::move(damage);
     state.m_precise = std::move(precise);
 
+    auto tDamage = std::chrono::steady_clock::now();
     recordPaintTree(win.root(), win.renderer(), stats);
+    auto tRecord = std::chrono::steady_clock::now();
+    int prevDraws = win.renderer().drawCallCount();
+    win.renderer().resetDrawCalls();
 
     auto& channel = win.frameChannel();
     int backIdx = channel.backIndex.load();
@@ -714,6 +719,20 @@ void forgeCommit(MorphWindow& win)
 
     win.root()->flatten(frame, -1);
     stats.culledCount = frame.culledCount;
+    if (perf)
+    {
+        auto tEnd = std::chrono::steady_clock::now();
+        auto ms = [](std::chrono::steady_clock::time_point a,
+                     std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        std::fprintf(stderr,
+                     "[perf-forge] layout=%.2fms damage=%.2fms record=%.2fms flatten=%.2fms "
+                     "nodes=%d laid=%d painted=%d skipped=%d culled=%d prevDraws=%d\n",
+                     ms(t0, tLayout), ms(tLayout, tDamage), ms(tDamage, tRecord),
+                     ms(tRecord, tEnd), stats.fullTreeCount, stats.layoutCount,
+                     stats.paintCount, stats.skippedCount, stats.culledCount, prevDraws);
+    }
 
     channel.frontFrame.store(&frame, std::memory_order_release);
     channel.backIndex.store((backIdx + 1) % 2, std::memory_order_release);

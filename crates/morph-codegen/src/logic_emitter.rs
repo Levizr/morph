@@ -14,8 +14,8 @@ use morph_ir::{IRNode, IRWindow};
 
 use super::node_emitter::{
     css_field_reset, css_to_style_field, css_val_to_cpp, emit_node_with_state,
-    normalize_value_access, translate_condition, translate_js, translate_list_key,
-    translate_snippet,
+    node_type_is_range, normalize_item_access, normalize_value_access, translate_condition,
+    translate_js, translate_list_key, translate_snippet,
 };
 
 /// Generated interop header name (mirrors Python `_STATE_HEADER_NAME`).
@@ -314,8 +314,10 @@ fn translate_expr_with_classes(
         if !body.is_empty() {
             // Same `e.value` → `e["value"]` normalization the build TU
             // applies: morpher parses the access fine but JsObject has no
-            // `.value` member, so the raw form would not compile.
-            return normalize_value_access(&body);
+            // `.value` member, so the raw form would not compile. List-item
+            // reads get the same treatment (`__it.name` → `__it["name"]`):
+            // the factory binds `__it` to a JsValue with no dotted members.
+            return normalize_value_access(&normalize_item_access(&body));
         }
     }
     translate_js(js, &maps.vars).trim().trim_end_matches(';').to_string()
@@ -712,9 +714,15 @@ fn emit_attr_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps,
             lines.push(format!("{indent}    img->markDirty(LayoutDirty);"));
         } else if attr_key == "value" && (node.node_type == "input" || node.node_type == "textarea")
         {
-            lines.push(format!(
-                "{indent}    static_cast<InputNode*>(n)->setValue(morph::str({cpp}));"
-            ));
+            if node_type_is_range(node) {
+                lines.push(format!(
+                    "{indent}    static_cast<InputNode*>(n)->setRangeValue((double)morph::to_number({cpp}));"
+                ));
+            } else {
+                lines.push(format!(
+                    "{indent}    static_cast<InputNode*>(n)->setValue(morph::str({cpp}));"
+                ));
+            }
         } else if attr_key == "value" && node.node_type == "select" {
             lines.push(format!(
                 "{indent}    static_cast<SelectNode*>(n)->setSelectedValue(morph::str({cpp}));"
@@ -745,19 +753,59 @@ fn emit_class_effect(lines: &mut Vec<String>, node: &IRNode, indent: &str) {
         return;
     }
     let id = node.node_id.as_str();
-    let cpp = node.reactive_class.trim().trim_end_matches(';').trim().to_string();
+    // Builder-translated class expressions can carry `__it.name` reads;
+    // lower them to subscript for the JsValue factory binding (see the
+    // build-TU emitter in node_emitter.rs).
+    let cpp = normalize_item_access(node.reactive_class.trim().trim_end_matches(';').trim());
     lines.push(format!("{indent}__effects[__effect_count++] = morph::create_effect([&]() {{"));
     lines.push(format!("{indent}    auto* n = nodes.get(\"{id}\");"));
     lines.push(format!("{indent}    if (!n) return;"));
-    lines.push(format!("{indent}    n->setClassName(morph::str({cpp}));"));
+    if node.dynamic_class_rules.is_empty() {
+        lines.push(format!("{indent}    n->setClassName(morph::str({cpp}));"));
+    } else {
+        // Mirror of the build-TU generic dynamic-class path: restore the
+        // base snapshot, then apply rules whose tokens are present.
+        lines.push(format!("{indent}    std::string __morphCls = morph::str({cpp});"));
+        lines.push(format!("{indent}    n->setClassName(__morphCls);"));
+        lines.push(format!("{indent}    n->beginDynamicClassApply();"));
+        for rule in &node.dynamic_class_rules {
+            let cond = rule
+                .required_classes
+                .iter()
+                .map(|t| {
+                    format!(
+                        "morphHasClassToken(__morphCls, \"{}\")",
+                        t.replace('\\', "\\\\").replace('"', "\\\"")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" && ");
+            lines.push(format!("{indent}    if ({cond}) {{"));
+            for (prop, val) in &rule.styles {
+                for assignment in css_val_to_cpp("n", prop, val, indent) {
+                    lines.push(assignment);
+                }
+            }
+            lines.push(format!("{indent}    }}"));
+        }
+        lines.push(format!("{indent}    n->markDirty(LayoutDirty);"));
+        lines.push(format!("{indent}    n->markDirty(PaintDirty);"));
+    }
     lines.push(format!("{indent}}});"));
 }
 
 /// Direct condition → style effects (no string searching).
 fn emit_conditional_class_effects(lines: &mut Vec<String>, node: &IRNode, indent: &str) {
+    // The generic dynamic-class path (emit_class_effect) supersedes
+    // these when the builder precompiled stylesheet rules for the node.
+    if !node.dynamic_class_rules.is_empty() {
+        return;
+    }
     let id = node.node_id.as_str();
     for effect in &node.class_conditional_effects {
-        let cond_cpp = effect.condition.trim().trim_end_matches(';').trim().to_string();
+        // `__it.` reads lower to subscript for the JsValue factory binding.
+        let cond_cpp =
+            normalize_item_access(effect.condition.trim().trim_end_matches(';').trim());
         lines.push(format!("{indent}__effects[__effect_count++] = morph::create_effect([&]() {{"));
         lines.push(format!("{indent}    auto* n = nodes.get(\"{id}\");"));
         lines.push(format!("{indent}    if (!n) return;"));

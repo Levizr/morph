@@ -10,17 +10,21 @@ void flash::flashCommit(MorphWindow& win)
     // Phase 1-2: Layout + paint (GL context is already current on main thread)
     win.renderer().ensureReady();
 
+    const bool perf = morphPerfEnabled();
+    auto t0 = std::chrono::steady_clock::now();
     auto& stats = win.dirtyStats();
     stats.reset();
     win.root()->layoutIfNeeded(0.0f, 0.0f, win.contentWidth(), win.contentHeight(),
                                &win.renderer(), &stats);
     stats.fullTreeCount = countNodes(win.root());
+    auto tLayout = std::chrono::steady_clock::now();
 
-#ifdef MORPH_FEATURE_DEV
     syncPaintDirtyTree(win.root());
-#endif
 
     recordPaintTree(win.root(), win.renderer(), stats);
+    auto tRecord = std::chrono::steady_clock::now();
+    int prevDraws = win.renderer().drawCallCount();
+    win.renderer().resetDrawCalls();
 
     // Phase 3: Flatten into render frame (no GL needed)
     auto& channel = win.frameChannel();
@@ -40,6 +44,20 @@ void flash::flashCommit(MorphWindow& win)
 
     win.root()->flatten(frame, -1);
     stats.culledCount = frame.culledCount;
+    if (perf)
+    {
+        auto tEnd = std::chrono::steady_clock::now();
+        auto ms = [](std::chrono::steady_clock::time_point a,
+                     std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        std::fprintf(stderr,
+                     "[perf-flash] layout=%.2fms record=%.2fms flatten=%.2fms "
+                     "nodes=%d laid=%d painted=%d skipped=%d culled=%d prevDraws=%d\n",
+                     ms(t0, tLayout), ms(tLayout, tRecord), ms(tRecord, tEnd),
+                     stats.fullTreeCount, stats.layoutCount, stats.paintCount,
+                     stats.skippedCount, stats.culledCount, prevDraws);
+    }
 
     // Phase 4: Atomic swap — compositor will interpolate, then main thread renders
     channel.frontFrame.store(&frame, std::memory_order_release);

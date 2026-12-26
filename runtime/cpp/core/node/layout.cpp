@@ -1,8 +1,9 @@
 #include "../node.h"
 #include "../renderer.h"
-#ifdef MORPH_FEATURE_GRID
+// Unconditional: the translate-placement helpers at its top are
+// shared with the flex branch; the grid container entry stays
+// behind MORPH_FEATURE_GRID inside the header.
 #include "grid_layout.h"
-#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -200,6 +201,7 @@ static bool trySplitInlineItem(std::vector<InlineItem>& items, size_t i,
     if (r == nullptr) return false;
     if (n->type != NodeType::Text && n->type != NodeType::Expr) return false;
     if (it.ws) return false;
+    if (n->whiteSpaceNoWrap()) return false;
     if (n->style.explicitWidth.isSet()) return false;
     // A run that already wrapped into multiple lines (auto width with
     // internal line breaking) keeps its full box. Fragmenting it would
@@ -418,6 +420,83 @@ static CSS::AlignItems effCrossAlign(const MorphStyle& container, const MorphSty
     }
 }
 #endif
+
+// Final placement of one child by an engine (block/flex/grid). A clean
+// subtree re-placed into the identical slot — same constraints, same
+// flex pins, same produced box, nothing moved it since (measure passes
+// at a provisional origin break the post-position check) — only
+// translates; every other case lays out normally and re-stores the slot.
+void MorphNode::layoutChildPlaced(MorphNode* c, float px, float py, float pw, float ph,
+                                  Renderer* r, bool applyMargins)
+{
+    float pinW = c->m_flexUsedWidth;
+    float pinH = c->m_flexUsedHeight;
+    bool clean = !c->isDirty(LayoutDirty) && !c->isDirty(StyleDirty)
+                 && !c->isDirty(SubtreeDirty);
+    bool skip = false;
+    if (clean && c->m_placeSlotW > -1e8f && c->m_placeSlotW == pw && c->m_placeSlotH == ph
+        && c->m_placeApplyMargins == applyMargins
+        && c->m_placeFlexW == pinW && c->m_placeFlexH == pinH
+        && c->w == c->m_placePostW && c->h == c->m_placePostH
+        && c->x == c->m_placePostX && c->y == c->m_placePostY
+        && c->m_computedFontSize >= 0.0f)
+    {
+        bool ok = true;
+#ifdef MORPH_FEATURE_POSITION
+        ok = c->style.position != CSS::Position::Absolute
+             && c->style.position != CSS::Position::Fixed
+             && c->style.position != CSS::Position::Sticky
+             && !c->m_subtreeHasFixed;
+#endif
+        // An ancestor with layout/style dirtiness can change inherited
+        // font metrics under a clean child (SubtreeDirty alone cannot:
+        // it only marks that something below changed).
+        for (MorphNode* a = c->parent; ok && a; a = a->parent)
+            if (a->isDirty(LayoutDirty) || a->isDirty(StyleDirty))
+                ok = false;
+        skip = ok;
+    }
+    if (skip)
+    {
+        float dx = px - c->m_placeSlotX;
+        float dy = py - c->m_placeSlotY;
+        if (dx != 0.0f || dy != 0.0f)
+        {
+            grid_layout::translateSubtree(c, dx, dy);
+            c->m_placePostX += dx;
+            c->m_placePostY += dy;
+        }
+        c->m_placeSlotX = px;
+        c->m_placeSlotY = py;
+        return;
+    }
+    bool wasDirty = !clean;
+    c->layout(px, py, pw, ph, r, applyMargins);
+    if (wasDirty)
+        c->markDirty(PaintDirty);
+    c->m_placeSlotX = px;
+    c->m_placeSlotY = py;
+    c->m_placeSlotW = pw;
+    c->m_placeSlotH = ph;
+    c->m_placeApplyMargins = applyMargins;
+    c->m_placeFlexW = pinW;
+    c->m_placeFlexH = pinH;
+    c->m_placePostW = c->w;
+    c->m_placePostH = c->h;
+    c->m_placePostX = c->x;
+    c->m_placePostY = c->y;
+    // The engine just laid out the whole subtree; clear its stale
+    // SubtreeDirty markers so layoutIfNeeded's walk doesn't redo it.
+    std::vector<MorphNode*> stack{c};
+    while (!stack.empty())
+    {
+        MorphNode* n = stack.back();
+        stack.pop_back();
+        n->clearDirty(SubtreeDirty);
+        for (auto* ch : n->children)
+            stack.push_back(ch);
+    }
+}
 
 void MorphNode::layout(float px, float py, float parentW, float parentH,
                        Renderer* r, bool applyMargins) {
@@ -701,10 +780,13 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     // `%` heights resolve against the containing-block height when
     // definite; against an indefinite (auto) height they behave as
     // auto, per spec. Every other unit resolves unconditionally.
+    bool heightAuto = true;
     if (m_flexUsedHeight >= 0.0f) {
         h = m_flexUsedHeight;
         m_flexUsedHeight = -1.0f;
+        heightAuto = false;
     } else if (style.explicitHeight.isSet() && (!style.explicitHeight.isPercent() || parentH > 0.0f)) {
+        heightAuto = false;
         UnitEnv hEnv = env;
         hEnv.pctBase = parentH;
         float eh = resolveUnits(style.explicitHeight, hEnv);
@@ -730,6 +812,45 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
     // bar). The root's contentH still tracks overflow for page scrolling.
     if (!parent && parentH > 0.0f && !style.explicitHeight.isSet()) {
         h = parentH;
+    }
+
+    // `aspect-ratio`: transfer the definite width to an auto height.
+    // The ratio applies to the box named by box-sizing, mirroring the
+    // explicit-size resolution above. Min/max clamps below still apply.
+    // Preferred-size contributions (flex/grid base sizing) are not
+    // modeled; the transfer happens once the other axis is laid out.
+    if (!inlineBox && parent && heightAuto && w > 0.0f && !style.aspectRatio.empty()) {
+        float ratioW = 0.0f, ratioH = 1.0f;
+        {
+            const char* p = style.aspectRatio.c_str();
+            char* end = nullptr;
+            ratioW = std::strtof(p, &end);
+            if (end != p) {
+                while (*end == ' ' || *end == '\t')
+                    end++;
+                if (*end == '/') {
+                    float v = std::strtof(end + 1, nullptr);
+                    if (v > 0.0f)
+                        ratioH = v;
+                }
+            }
+        }
+        if (ratioW > 0.0f) {
+            bool borderBox = false;
+#ifdef MORPH_FEATURE_BORDER_BOX
+            borderBox = (style.boxSizing == CSS::BoxSizing::BorderBox);
+#endif
+            if (borderBox) {
+                h = w * ratioH / ratioW;
+            } else {
+                float contentW = w - pl - pr - bwL - bwR;
+                if (contentW < 0.0f)
+                    contentW = 0.0f;
+                h = contentW * ratioH / ratioW + pt + pb + bwT + bwB;
+            }
+            if (h < minBoxH)
+                h = minBoxH;
+        }
     }
 
 #ifdef MORPH_FEATURE_POSITION
@@ -839,8 +960,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #ifdef MORPH_FEATURE_DISPLAY_NONE
     if (style.display == CSS::Display::None) {
         w = 0.0f; h = 0.0f;
-        for (auto* c : children)
-            c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+        for (auto* c : children) {
+            if (!grid_layout::measureReusable(c, 0.0f, 0.0f)) {
+                c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+                grid_layout::storeMeasure(c, 0.0f, 0.0f);
+            }
+        }
         contentH = 0.0f;
         contentW = 0.0f;
         scrollXEnabled = false;
@@ -874,7 +999,10 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #endif
 #ifdef MORPH_FEATURE_DISPLAY_NONE
         if (c->style.display == CSS::Display::None) {
-            c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+            if (!grid_layout::measureReusable(c, 0.0f, 0.0f)) {
+                c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+                grid_layout::storeMeasure(c, 0.0f, 0.0f);
+            }
             continue;
         }
 #endif
@@ -952,13 +1080,34 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 return;
             }
             if (c->isWhitespaceOnly()) return;
-            // Measuring must start from the item's own styles/content. A
-            // previous final pass left this container's resolved size on the
-            // node; consuming that here made the next frame's measurement
-            // reuse last frame's width/height instead of re-measuring.
-            c->m_flexUsedWidth = -1.0f;
-            c->m_flexUsedHeight = -1.0f;
-            c->layout(0.0f, 0.0f, cw, 0.0f, r);
+            // Reuse the last measure when constraints are unchanged and
+            // the subtree is version-clean — or the item's size is
+            // parent-assigned definite (pins from the last placement,
+            // checked before they are reset below; see grid_layout.h).
+            if (!grid_layout::measureReusable(c, cw, 0.0f)) {
+                // Measuring must start from the item's own styles/content.
+                // A previous final pass left this container's resolved
+                // size on the node; consuming that here made the next
+                // frame's measurement reuse last frame's width/height
+                // instead of re-measuring.
+                c->m_flexUsedWidth = -1.0f;
+                c->m_flexUsedHeight = -1.0f;
+                // Measure auto-width row items at their shrink-to-fit
+                // width, not the full container width: their subtree
+                // layout centers/aligns content against the box width,
+                // and the post-measure shrink below (w = contentWidth)
+                // would strand that content centered in the wrong box
+                // whenever placement translates instead of re-laying
+                // out (e.g. a centered button label landing ~90px off).
+                float measureW = cw;
+                if (isRow && !c->style.explicitWidth.isSet()) {
+                    float iw = c->contentWidth(r);
+                    if (iw >= 0.0f)
+                        measureW = iw;
+                }
+                c->layout(0.0f, 0.0f, measureW, 0.0f, r);
+                grid_layout::storeMeasure(c, cw, 0.0f);
+            }
 
             if (isRow && !c->style.explicitWidth.isSet()) {
                 // A flex item's auto main size is its content size. Keep a
@@ -1092,18 +1241,83 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             }
 
             if (remaining < 0.0f) {
-                float scaledTotal = 0.0f;
-                for (auto* item : line.fItems) scaledTotal += item->main * item->node->style.flexShrink;
-                if (scaledTotal > 0.0f) {
-                    float toReduce = -remaining;
-                    for (auto* item : line.fItems) {
-                        float scaled = item->main * item->node->style.flexShrink;
-                        float reduction = toReduce * scaled / scaledTotal;
-                        float reduced = std::max(0.0f, item->main - reduction);
-                        if (isRow) item->node->w -= item->main - reduced;
-                        else item->node->h -= item->main - reduced;
-                        item->main = reduced;
+                // Flexbox §9.7 shrink with freezing: items clamped at
+                // their floor stop shrinking and the remaining reduction
+                // redistributes among the rest. The floor is the
+                // explicit min-size when set, else the automatic
+                // minimum size (CSS Flexbox §4.5): min(hypothetical
+                // main size, min-content outer size) — the clamp to
+                // origMain below applies the min(). Automatic minimums
+                // vanish when the item's overflow is not visible
+                // (scroll containers must be able to shrink). Without
+                // this, narrow windows squeeze single-word labels
+                // (tabs, buttons) to nothing; browsers keep them
+                // whole and let the line overflow.
+                const size_t nItems = line.fItems.size();
+                std::vector<float> floors(nItems, 0.0f);
+                std::vector<float> origMain(nItems, 0.0f);
+                for (size_t ii = 0; ii < nItems; ii++) {
+                    auto* item = line.fItems[ii];
+                    origMain[ii] = item->main;
+                    float fl = 0.0f;
+                    if (isRow) {
+                        if (item->node->style.minWidth.isSet()) {
+                            UnitEnv ienv = item->node->unitEnv(cw, r);
+                            fl = resolveUnits(item->node->style.minWidth, ienv)
+                                 + hBonus(item->node, cw, r) + item->ml + item->mr;
+                        } else if (item->node->style.overflowX == CSS::Overflow::Visible) {
+                            float minW = item->node->minContentWidth(r);
+                            if (minW > 0.0f)
+                                fl = minW + item->ml + item->mr;
+                        }
+                    } else {
+                        if (item->node->style.minHeight.isSet()
+                            && (!item->node->style.minHeight.isPercent() || ch > 0.0f)) {
+                            UnitEnv ienv = item->node->unitEnv(ch, r);
+                            fl = resolveUnits(item->node->style.minHeight, ienv)
+                                 + vBonus(item->node, cw, r) + item->mt + item->mb;
+                        } else if (item->node->style.overflowY == CSS::Overflow::Visible) {
+                            float minH = item->node->minContentHeight();
+                            if (minH > 0.0f)
+                                fl = minH + item->mt + item->mb;
+                        }
                     }
+                    floors[ii] = std::clamp(fl, 0.0f, origMain[ii]);
+                }
+                std::vector<char> frozen(nItems, 0);
+                float toReduce = -remaining;
+                while (toReduce > 1e-6f) {
+                    float scaledTotal = 0.0f;
+                    for (size_t ii = 0; ii < nItems; ii++) {
+                        if (!frozen[ii])
+                            scaledTotal += line.fItems[ii]->main
+                                           * line.fItems[ii]->node->style.flexShrink;
+                    }
+                    if (scaledTotal <= 0.0f)
+                        break;
+                    bool progress = false;
+                    float roundReduce = toReduce;
+                    for (size_t ii = 0; ii < nItems; ii++) {
+                        if (frozen[ii]) continue;
+                        auto* item = line.fItems[ii];
+                        float scaled = item->main * item->node->style.flexShrink;
+                        float reduction = roundReduce * scaled / scaledTotal;
+                        float reduced = std::max(floors[ii], item->main - reduction);
+                        float delta = item->main - reduced;
+                        if (delta > 0.0f) progress = true;
+                        if (reduced <= floors[ii] + 1e-6f)
+                            frozen[ii] = 1;
+                        item->main = reduced;
+                        toReduce -= delta;
+                    }
+                    if (!progress)
+                        break;
+                }
+                for (size_t ii = 0; ii < nItems; ii++) {
+                    auto* item = line.fItems[ii];
+                    float reduced = item->main;
+                    if (isRow) item->node->w -= origMain[ii] - reduced;
+                    else item->node->h -= origMain[ii] - reduced;
                 }
             }
 
@@ -1374,16 +1588,34 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // trailing items off-screen). The used main size is pinned
                 // too: explicit width/height would otherwise win on this
                 // final pass and undo flex grow/shrink.
+                float usedW = isRow ? ci->node->w
+                                  : (stretchCross
+                                         ? std::max(0.0f, lineCross - ci->ml - ci->mr)
+                                         : crossDim);
                 if (isRow) {
                     ci->node->m_flexUsedWidth = ci->node->w;
                 } else {
-                    float usedW = stretchCross
-                        ? std::max(0.0f, lineCross - ci->ml - ci->mr)
-                        : crossDim;
                     ci->node->m_flexUsedWidth = usedW;
                     ci->node->m_flexUsedHeight = ci->node->h;
                 }
-                ci->node->layout(childX, childY, childPW, childPH, r, false);
+                // Place by translation when the gather measure already
+                // laid this subtree out at the final size (see
+                // grid_layout.h subtreeFreelyTranslatable). The final
+                // layout call passes applyMargins=false, so the shift
+                // is childX/childY minus the measured origin (margins
+                // were applied by the measure pass at (0,0)).
+                if (std::fabs(ci->node->w - usedW) < 0.01f
+                    && (!isRow || ci->node->style.explicitWidth.isSet()
+                        || std::fabs(childPW - cw) < 0.01f)
+                    && grid_layout::subtreeFreelyTranslatable(ci->node)) {
+                    grid_layout::translateSubtree(ci->node, childX - ci->node->x,
+                                                  childY - ci->node->y);
+                    ci->node->m_flexUsedWidth = -1.0f;
+                    ci->node->m_flexUsedHeight = -1.0f;
+                    ci->node->markDirty(PaintDirty);
+                } else {
+                    layoutChildPlaced(ci->node, childX, childY, childPW, childPH, r, false);
+                }
                 ci->node->m_computedMargin[0] = savedCM[0];
                 ci->node->m_computedMargin[1] = savedCM[1];
                 ci->node->m_computedMargin[2] = savedCM[2];
@@ -1398,6 +1630,13 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                     float availH = lineCross - ci->mt - ci->mb;
                     if (availH < 0.0f) availH = 0.0f;
                     if (availH > ci->node->h) ci->node->h = availH;
+                }
+                // Stretch adjustments above mutate w/h after placement;
+                // keep the placement slot's produced box in sync or the
+                // next pass's identical-slot check can never match.
+                if (ci->node->m_placeSlotW > -1e8f) {
+                    ci->node->m_placePostW = ci->node->w;
+                    ci->node->m_placePostH = ci->node->h;
                 }
 
                 float outerH = ci->node->h;
@@ -1464,14 +1703,24 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #ifdef MORPH_FEATURE_GRID
     if (style.display == CSS::Display::Grid) {
         // Grid containers lay out every in-flow child (items are
-        // blockified, like flex). Definite height only when explicitly
-        // set against a positive content size.
+        // blockified, like flex). Definite height when explicitly set
+        // against a positive content size, or pinned by the parent
+        // (flex-grow / grid stretch set h before dispatch) — mirroring
+        // flex containers, which accept a pinned height as definite.
+        // Without the pinned case, a flex-sized grid's `1fr` rows
+        // content-size instead of filling the container.
         bool gridHeightDefinite =
-            style.explicitHeight.isSet() && ch > 0.0f;
+            (style.explicitHeight.isSet() || h > 0.0f) && ch > 0.0f;
         grid_layout::layoutGridContainer(this, normal, cx, cy, cw, ch,
                                          gridHeightDefinite, env, r,
                                          maxBottom, maxRight);
-        if (!style.explicitWidth.isSet() && maxRight > cx + cw) {
+        // Auto-grow to overflowing tracks only with no definite
+        // available width (pure measure contexts pass parentW == 0).
+        // With a definite width (explicit, flex-pinned, or block fill
+        // against a positive parent width) the box stays put and
+        // tracks overflow it, like a browser — growing the box past
+        // its containing block pushed siblings off-window.
+        if (!style.explicitWidth.isSet() && parentW <= 0.0f && maxRight > cx + cw) {
             float autoW = maxRight - x + pr + bwR;
             if (autoW > w) w = autoW;
         }
@@ -1508,9 +1757,18 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #endif
             std::vector<InlineItem> items;
             for (auto* c : currentInline) {
+                // Word fragments are rebuilt by positionItems below on
+                // every pass; whole-run text paints from `lines`, so
+                // clearing here is always safe.
                 if (c->type == NodeType::Text || c->type == NodeType::Expr)
                     c->m_frags.clear();
-                c->layout(0.0f, 0.0f, cw, 0.0f, r);
+                // Reuse the last measure (box + lines) when content and
+                // constraints are unchanged; positionItems below
+                // re-places from cached w/h either way.
+                if (!grid_layout::measureReusable(c, cw, 0.0f)) {
+                    c->layout(0.0f, 0.0f, cw, 0.0f, r);
+                    grid_layout::storeMeasure(c, cw, 0.0f);
+                }
                 float iw = 0.0f;
                 if (c->style.explicitWidth.isSet()) {
                     iw = c->w;
@@ -1831,7 +2089,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                                && pt == 0.0f && bwT == 0.0f && !bfc)
                                   ? curY - ownMt
                                   : curY;
-                c->layout(cx, provY, cw, ch, r);
+                layoutChildPlaced(c, cx, provY, cw, ch, r);
 
                 // Effective margins include margins collapsed up from the
                 // child's own children (stored in m_computedMargin by the
@@ -1851,12 +2109,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 else
                     py = (curY - prevMb) + collapsedMt - ownMt;
                 if (py != provY)
-                    c->layout(cx, py, cw, ch, r);
+                    layoutChildPlaced(c, cx, py, cw, ch, r);
                 prevMb = cmb;
 #else
                 float cmt = ownMt;
                 float cmb = ownMb;
-                c->layout(cx, curY + cmt, cw, ch, r);
+                layoutChildPlaced(c, cx, curY + cmt, cw, ch, r);
 #endif
 
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
@@ -1892,7 +2150,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             float provY = (!firstBlockChild && pt == 0.0f && bw == 0.0f && !bfc)
                               ? curY - ownMt
                               : curY;
-            c->layout(cx, provY, cw, ch, r);
+            layoutChildPlaced(c, cx, provY, cw, ch, r);
 
             float passMt = c->m_computedMargin[0];
             float passMb = c->m_computedMargin[2];
@@ -1905,12 +2163,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             else
                 py = (curY - prevMb) + collapsedMt - ownMt;
             if (py != provY)
-                c->layout(cx, py, cw, ch, r);
+                layoutChildPlaced(c, cx, py, cw, ch, r);
             prevMb = cmb;
 #else
             float cmt = ownMt;
             float cmb = ownMb;
-            c->layout(cx, curY + cmt, cw, ch, r);
+            layoutChildPlaced(c, cx, curY + cmt, cw, ch, r);
 #endif
 
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
@@ -1935,51 +2193,10 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 after_children:
 
 #ifdef MORPH_FEATURE_POSITION
-    // Absolute children position themselves relative to their containing
-    // block (m_absCb*, resolved inside layout) — out of flow, so they don't
-    // affect this node's height. Each records its static (flow-slot)
-    // position first: the content-box origin, or the bottom margin edge of
-    // the last preceding in-flow block sibling. Inline runs are skipped
-    // (line-box accounting would be needed for exactness there).
-    for (auto* c : absChildren) {
-        float sx = cx, sy = cy;
-        for (auto* s : children) {
-            if (s == c) break;
-            if (s->style.display == CSS::Display::None) continue;
-            if (s->style.position == CSS::Position::Absolute
-                || s->style.position == CSS::Position::Fixed)
-                continue;
-            if (s->isWhitespaceOnly()) continue;
-            if (s->style.display == CSS::Display::Inline
-                || s->type == NodeType::Text || s->type == NodeType::Expr)
-                continue;
-            sy = s->y + s->h + s->m_computedMargin[2];
-        }
-        c->m_staticX = sx;
-        c->m_staticY = sy;
-        c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
-    }
-    // Fixed children are positioned relative to the viewport.
-    for (auto* c : fixedChildren) {
-        for (MorphNode* p = this; p; p = p->parent)
-            p->m_subtreeHasFixed = true;
-        float sx = cx, sy = cy;
-        for (auto* s : children) {
-            if (s == c) break;
-            if (s->style.display == CSS::Display::None) continue;
-            if (s->style.position == CSS::Position::Absolute
-                || s->style.position == CSS::Position::Fixed)
-                continue;
-            if (s->isWhitespaceOnly()) continue;
-            if (s->style.display == CSS::Display::Inline
-                || s->type == NodeType::Text || s->type == NodeType::Expr)
-                continue;
-            sy = s->y + s->h + s->m_computedMargin[2];
-        }
-        c->m_staticX = sx;
-        c->m_staticY = sy;
-        c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
-    }
+    // Absolute/fixed children are laid out after this node's height is
+    // final (below), so their containing block sees the grown height —
+    // capturing it here gave `bottom: 0` boxes (e.g. a playhead) a
+    // zero-height CB inside auto-height positioned ancestors.
 #endif
 
     if (!style.explicitHeight.isSet()) {
@@ -2062,6 +2279,72 @@ after_children:
     // horizontally, so no collapsed-through adjustment applies).
     contentW = maxRight - cx + pl + pr + bw * 2.0f;
     if (contentW < w) contentW = w;
+
+#ifdef MORPH_FEATURE_POSITION
+    // Out-of-flow children, now that this node's box is final: refresh
+    // the containing block handed to direct children (the propagation
+    // above captured the pre-growth height), then place abs/fixed
+    // children. Each records its static (flow-slot) position first:
+    // the content-box origin, or the bottom margin edge of the last
+    // preceding in-flow block sibling. Inline runs are skipped
+    // (line-box accounting would be needed for exactness there).
+    {
+        float cbX2, cbY2, cbW2, cbH2;
+        if (isPositioned()) {
+            cbX2 = x + bwL; cbY2 = y + bwT;
+            cbW2 = w - bwL - bwR; cbH2 = h - bwT - bwB;
+            if (cbW2 < 0.0f) cbW2 = 0.0f;
+            if (cbH2 < 0.0f) cbH2 = 0.0f;
+        } else {
+            cbX2 = m_absCbX; cbY2 = m_absCbY;
+            cbW2 = m_absCbW; cbH2 = m_absCbH;
+        }
+        for (auto* c : children) {
+            c->m_absCbX = cbX2; c->m_absCbY = cbY2;
+            c->m_absCbW = cbW2; c->m_absCbH = cbH2;
+            c->m_winW = m_winW; c->m_winH = m_winH;
+        }
+    }
+    for (auto* c : absChildren) {
+        float sx = cx, sy = cy;
+        for (auto* s : children) {
+            if (s == c) break;
+            if (s->style.display == CSS::Display::None) continue;
+            if (s->style.position == CSS::Position::Absolute
+                || s->style.position == CSS::Position::Fixed)
+                continue;
+            if (s->isWhitespaceOnly()) continue;
+            if (s->style.display == CSS::Display::Inline
+                || s->type == NodeType::Text || s->type == NodeType::Expr)
+                continue;
+            sy = s->y + s->h + s->m_computedMargin[2];
+        }
+        c->m_staticX = sx;
+        c->m_staticY = sy;
+        c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+    }
+    // Fixed children are positioned relative to the viewport.
+    for (auto* c : fixedChildren) {
+        for (MorphNode* p = this; p; p = p->parent)
+            p->m_subtreeHasFixed = true;
+        float sx = cx, sy = cy;
+        for (auto* s : children) {
+            if (s == c) break;
+            if (s->style.display == CSS::Display::None) continue;
+            if (s->style.position == CSS::Position::Absolute
+                || s->style.position == CSS::Position::Fixed)
+                continue;
+            if (s->isWhitespaceOnly()) continue;
+            if (s->style.display == CSS::Display::Inline
+                || s->type == NodeType::Text || s->type == NodeType::Expr)
+                continue;
+            sy = s->y + s->h + s->m_computedMargin[2];
+        }
+        c->m_staticX = sx;
+        c->m_staticY = sy;
+        c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+    }
+#endif
 
 #ifdef MORPH_FEATURE_MARGIN_COLLAPSE
     // Pass collapsed-through margins up to our parent (parent–child margin
@@ -2179,10 +2462,8 @@ after_children:
 
     clearDirty(LayoutDirty);
     clearDirty(StyleDirty);
-#ifdef MORPH_FEATURE_DEV
-    // Dev: paint dirtiness is established by the geometry diff after the
-    // layout pass (window.cpp syncPaintDirtyTree), not blanket here.
-#else
-    markDirty(PaintDirty);
-#endif
+    // No blanket PaintDirty here: callers decide (layoutIfNeeded marks
+    // self-dirty nodes, layoutChildPlaced marks was-dirty placements,
+    // and the committers' geometry+color diff marks everything that
+    // actually moved or recolored).
 }

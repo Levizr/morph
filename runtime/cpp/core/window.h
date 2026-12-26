@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdlib>
 #include <functional>
 #include "vendor/glad/glad.h"
 #include <GLFW/glfw3.h>
@@ -9,10 +10,27 @@
 #include "compositor.h"
 #include "../renderers/renderer.h"
 #include "render_frame.h"
+#if defined(MORPH_GFX_SOKOL_GLCORE) && defined(MORPH_GFX_SOKOL_FIRST)
+// Sokol-present builds only (chain head is sokol's OpenGL backend): the
+// window presents through SokolRenderer on the shared GLFW GL context.
+// Every other build — including sokol compiled-but-not-first — keeps the
+// Morph GLRenderer path exactly as before.
+#include "gfx/sokol_renderer.h"
+#define MORPH_SOKOL_PRESENT 1
+#endif
 
 // Forward-declared (used only as an optional pointer in render signatures).
 // Full definition lives in renderers/forge/damage.h.
 struct DamageSet;
+
+// MORPH_PERF=1: committers log per-phase timings + DirtyStats per commit.
+inline bool morphPerfEnabled()
+{
+    static int s_enabled = -1;
+    if (s_enabled < 0)
+        s_enabled = std::getenv("MORPH_PERF") != nullptr ? 1 : 0;
+    return s_enabled != 0;
+}
 
 // Optional hook for dev tools to observe which nodes are repainted each frame.
 // Left null in production builds — zero cost. Dev runtime sets it at startup.
@@ -32,6 +50,16 @@ class MorphWindow
     GLFWwindow *m_handle = nullptr;
     MorphNode *m_root = nullptr;
     GLRenderer m_renderer; // fallback renderer (single-threaded path)
+#ifdef MORPH_SOKOL_PRESENT
+    morph::gfx::SokolRenderer m_sokolRenderer;
+    bool m_sokolTried = false;
+    bool m_sokolReady = false;
+    // Phase 2 present via sokol on the shared GL context (flash-style
+    // full redraw). Returns false when sokol is unavailable (setup
+    // failed / GL-only overlay requested) so the caller falls through
+    // to the Morph GL path below. Defined under MORPH_SOKOL_PRESENT.
+    bool presentFrameSokol();
+#endif
     Compositor *m_compositor = nullptr;
 #ifdef MORPH_FEATURE_CURSOR
     GLFWcursor *m_handCursor = nullptr;
@@ -222,14 +250,14 @@ public:
     MorphNode* root() const { return m_root; }
 
 private:
-    void renderNode(const RenderFrame *frame, int nodeIdx,
+    void renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
                     const DamageSet *damageClip = nullptr,
                     float scrollOffset = 0.0f,
                     int skipIdx = -1,
                     float scrollOffsetX = 0.0f);
-    static void drawOpsForNode(GLRenderer &r, const RenderFrame *frame, int nodeIdx,
+    static void drawOpsForNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
                                float ox, float oy);
-    static void drawScrollbar(GLRenderer &r, const FlatRenderNode &node,
+    static void drawScrollbar(Renderer &r, const FlatRenderNode &node,
                               float sx, float sy, float sw, float sh);
 
     DirtyStats m_dirtyStats;
@@ -272,9 +300,7 @@ public:
 // (window.cpp) and the flash renderer. Non-static so renderers can call them.
 int countNodes(MorphNode *n);
 void recordPaintTree(MorphNode *n, Renderer &r, DirtyStats &stats);
-#ifdef MORPH_FEATURE_DEV
 void syncPaintDirtyTree(MorphNode *n);
-#endif
 
 // ── Clipboard (GLFW-backed, cross-platform) ─────────────────────
 // Declared in clipboard.h, implemented in window.cpp.

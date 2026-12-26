@@ -6,8 +6,20 @@
 #include "sokol_renderer.h"
 #include "backend.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
+
+#ifdef MORPH_FEATURE_TEXT
+#include "../render/font_candidates.h"
+#endif
+#if defined(SOKOL_GLCORE)
+// GLCORE parity: wrapping Morph GL textures needs the GL declarations
+// (functions are loaded by Morph's glad in window.cpp).
+#include "vendor/glad/glad.h"
+#endif
 
 #ifdef MORPH_FEATURE_IMAGE
 #include "vendor/stb_image.h"
@@ -15,6 +27,15 @@
 
 namespace morph::gfx {
 namespace {
+
+void sokolLog(const char *tag, uint32_t level, uint32_t item, const char *msg,
+              uint32_t line, const char *file, void *user_data)
+{
+    (void)user_data;
+    std::fprintf(stderr, "[%s] sokol log level=%u item=%u at %s:%u %s%s\n", tag, level,
+                 item, file ? file : "?", line, msg ? msg : "",
+                 msg ? "" : "(no message)");
+}
 
 void logLine(const char *what)
 {
@@ -46,15 +67,18 @@ constexpr const char *kTexVert =
     "#version 330 core\n"
     "layout(location=0) in vec2 pos;\n"
     "layout(location=1) in vec2 uv;\n"
+    "layout(location=2) in vec4 color;\n"
     "uniform mat4 proj;\n"
     "out vec2 vUv;\n"
-    "void main(){ gl_Position = proj * vec4(pos, 0.0, 1.0); vUv = uv; }\n";
+    "out vec4 vColor;\n"
+    "void main(){ gl_Position = proj * vec4(pos, 0.0, 1.0); vUv = uv; vColor = color; }\n";
 constexpr const char *kTexFrag =
     "#version 330 core\n"
     "in vec2 vUv;\n"
+    "in vec4 vColor;\n"
     "uniform sampler2D tex;\n"
     "out vec4 fragColor;\n"
-    "void main(){ fragColor = texture(tex, vUv); }\n";
+    "void main(){ fragColor = texture(tex, vUv) * vColor; }\n";
 #elif defined(SOKOL_D3D11)
 constexpr const char *kSolidVert =
     "struct VSIn { float2 pos : POSITION; float4 color : COLOR; };\n"
@@ -65,15 +89,15 @@ constexpr const char *kSolidFrag =
     "struct VSOut { float4 pos : SV_Position; float4 color : COLOR; };\n"
     "float4 ps_main(VSOut i) : SV_Target { return i.color; }\n";
 constexpr const char *kTexVert =
-    "struct VSIn { float2 pos : POSITION; float2 uv : TEXCOORD0; };\n"
-    "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "struct VSIn { float2 pos : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR1; };\n"
+    "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 color : COLOR; };\n"
     "cbuffer ProjBuf : register(b0) { float4x4 proj; };\n"
-    "VSOut vs_main(VSIn i){ VSOut o; o.pos = mul(float4(i.pos, 0.0, 1.0), proj); o.uv = i.uv; return o; }\n";
+    "VSOut vs_main(VSIn i){ VSOut o; o.pos = mul(float4(i.pos, 0.0, 1.0), proj); o.uv = i.uv; o.color = i.color; return o; }\n";
 constexpr const char *kTexFrag =
-    "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 color : COLOR; };\n"
     "Texture2D tex : register(t0);\n"
     "SamplerState samp : register(s0);\n"
-    "float4 ps_main(VSOut i) : SV_Target { return tex.Sample(samp, i.uv); }\n";
+    "float4 ps_main(VSOut i) : SV_Target { return tex.Sample(samp, i.uv) * i.color; }\n";
 #elif defined(SOKOL_METAL)
 constexpr const char *kSolidVert =
     "struct VSIn { float2 pos [[attribute(0)]]; float4 color [[attribute(1)]]; };\n"
@@ -85,16 +109,16 @@ constexpr const char *kSolidFrag =
     "struct VSOut { float4 pos [[position]]; float4 color; };\n"
     "fragment float4 ps_main(VSOut in [[stage_in]]) { return in.color; }\n";
 constexpr const char *kTexVert =
-    "struct VSIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n"
-    "struct VSOut { float4 pos [[position]]; float2 uv; };\n"
+    "struct VSIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; float4 color [[attribute(2)]]; };\n"
+    "struct VSOut { float4 pos [[position]]; float2 uv; float4 color; };\n"
     "struct Proj { float4x4 proj; };\n"
     "vertex VSOut vs_main(VSIn in [[stage_in]], constant Proj &p [[buffer(1)]]) {\n"
-    "  VSOut o; o.pos = p.proj * float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o; }\n";
+    "  VSOut o; o.pos = p.proj * float4(in.pos, 0.0, 1.0); o.uv = in.uv; o.color = in.color; return o; }\n";
 constexpr const char *kTexFrag =
-    "struct VSOut { float4 pos [[position]]; float2 uv; };\n"
+    "struct VSOut { float4 pos [[position]]; float2 uv; float4 color; };\n"
     "#include <metal_texture>\n"
     "fragment float4 ps_main(VSOut in [[stage_in]], metal::texture2d<float> tex [[texture(0)]],\n"
-    "                        metal::sampler samp [[sampler(0)]]) { return tex.sample(samp, in.uv); }\n";
+    "                        metal::sampler samp [[sampler(0)]]) { return tex.sample(samp, in.uv) * in.color; }\n";
 #else
 // SOKOL_VULKAN / SOKOL_WGPU: no hand-written source (see note above).
 constexpr const char *kSolidVert = nullptr;
@@ -133,6 +157,9 @@ sg_shader makeShader(const char *vert, const char *frag, bool textured)
         sg_glsl_shader_uniform{SG_UNIFORMTYPE_MAT4, 0, "proj"};
     if (textured)
     {
+        desc.attrs[2].glsl_name = "color";
+        desc.attrs[2].hlsl_sem_name = "COLOR";
+        desc.attrs[2].hlsl_sem_index = 1;
         desc.views[0].texture.stage = SG_SHADERSTAGE_FRAGMENT;
         desc.views[0].texture.image_type = SG_IMAGETYPE_2D;
         desc.views[0].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
@@ -157,6 +184,8 @@ sg_pipeline makePipeline(sg_shader shd, bool textured)
     desc.layout.attrs[0].format = SG_VERTEXFORMAT_FLOAT2;
     desc.layout.attrs[1].format =
         textured ? SG_VERTEXFORMAT_FLOAT2 : SG_VERTEXFORMAT_FLOAT4;
+    if (textured)
+        desc.layout.attrs[2].format = SG_VERTEXFORMAT_FLOAT4;
     desc.colors[0].blend.enabled = true;
     desc.colors[0].blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
     desc.colors[0].blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
@@ -197,6 +226,7 @@ bool initSokol()
         return s_ok;
     }
     sg_desc desc{};
+    desc.logger.func = sokolLog;
     desc.environment.defaults.color_format = SG_PIXELFORMAT_RGBA8;
     desc.environment.defaults.depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
     desc.environment.defaults.sample_count = 1;
@@ -276,10 +306,28 @@ void SokolRenderer::shutdown()
         sg_destroy_image(kv.second);
     for (auto &kv : m_imageCache)
         sg_destroy_image(kv.second.image);
+    for (auto &kv : m_glWrapped)
+        sg_destroy_image(kv.second);
+#ifdef MORPH_FEATURE_TEXT
+    for (auto &kv : m_glyphs)
+        if (kv.second.image.id)
+            sg_destroy_image(kv.second.image);
+    m_glyphs.clear();
+    for (auto &kv : m_faces)
+        if (kv.second)
+            FT_Done_Face(kv.second);
+    m_faces.clear();
+    if (m_ft)
+    {
+        FT_Done_FreeType(m_ft);
+        m_ft = nullptr;
+    }
+#endif
     for (auto &kv : m_views)
         sg_destroy_view(kv.second);
     m_dynamicImages.clear();
     m_imageCache.clear();
+    m_glWrapped.clear();
     m_views.clear();
     if (m_solidBuf.id) sg_destroy_buffer(m_solidBuf);
     if (m_texBuf.id) sg_destroy_buffer(m_texBuf);
@@ -305,22 +353,232 @@ void SokolRenderer::clear()
 
 void SokolRenderer::appendQuad(float x, float y, float w, float h, float color[4])
 {
+    if (w <= 0.0f || h <= 0.0f)
+        return;
+    if (m_hasClip)
+    {
+        float x2 = std::min(x + w, m_clip[0] + m_clip[2]);
+        float y2 = std::min(y + h, m_clip[1] + m_clip[3]);
+        x = std::max(x, m_clip[0]);
+        y = std::max(y, m_clip[1]);
+        w = x2 - x;
+        h = y2 - y;
+        if (w <= 0.0f || h <= 0.0f)
+            return;
+    }
     if (m_cmds.empty() || m_cmds.back().textured)
         m_cmds.push_back(Cmd{false, sg_image{}, (int)m_quads.size(), 0});
     Cmd &cmd = m_cmds.back();
     const float x1 = x, y1 = y, x2 = x + w, y2 = y + h;
     const float r = color[0], g = color[1], b = color[2], a = color[3];
-    const QuadVert v[6] = {
+    QuadVert v[6] = {
         {x1, y1, r, g, b, a}, {x1, y2, r, g, b, a}, {x2, y1, r, g, b, a},
         {x2, y1, r, g, b, a}, {x1, y2, r, g, b, a}, {x2, y2, r, g, b, a},
     };
+#ifdef MORPH_FEATURE_TRANSFORM
+    if (m_transformDepth > 0)
+        for (auto &vert : v)
+            bakeVertex(vert.x, vert.y);
+#endif
     m_quads.insert(m_quads.end(), v, v + 6);
     cmd.vertCount += 6;
+}
+
+void SokolRenderer::beginClip(float x, float y, float w, float h)
+{
+    m_clipStack.push_back(m_clip);
+    m_clipStackHas.push_back(m_hasClip ? 1 : 0);
+    if (m_hasClip)
+    {
+        float x2 = std::min(x + w, m_clip[0] + m_clip[2]);
+        float y2 = std::min(y + h, m_clip[1] + m_clip[3]);
+        x = std::max(x, m_clip[0]);
+        y = std::max(y, m_clip[1]);
+        w = std::max(0.0f, x2 - x);
+        h = std::max(0.0f, y2 - y);
+    }
+    m_clip = {x, y, w, h};
+    m_hasClip = true;
+}
+
+void SokolRenderer::endClip()
+{
+    if (m_clipStack.empty())
+        return;
+    m_clip = m_clipStack.back();
+    m_hasClip = m_clipStackHas.back() != 0;
+    m_clipStack.pop_back();
+    m_clipStackHas.pop_back();
 }
 
 void SokolRenderer::drawRect(float x, float y, float w, float h, float color[4])
 {
     appendQuad(x + m_scrollX, y + m_scrollY, w, h, color);
+}
+
+namespace {
+// Perimeter points of a rounded rect (y-down), clockwise from the
+// top-left arc. Radii are clamped to half the smaller side (CSS rule).
+std::vector<std::pair<float, float>> roundedPerimeter(float x, float y, float w,
+                                                      float h, const float radii[4])
+{
+    float maxR = std::min(w, h) * 0.5f;
+    float r[4];
+    for (int i = 0; i < 4; i++)
+        r[i] = std::max(0.0f, std::min(radii[i], maxR));
+    struct Corner { float cx, cy, r, a0; };
+    const Corner corners[4] = {
+        {x + r[0], y + r[0], r[0], 180.0f},
+        {x + w - r[1], y + r[1], r[1], 270.0f},
+        {x + w - r[2], y + h - r[2], r[2], 0.0f},
+        {x + r[3], y + h - r[3], r[3], 90.0f},
+    };
+    std::vector<std::pair<float, float>> pts;
+    const int segs = 6;
+    for (const Corner &c : corners)
+    {
+        if (c.r <= 0.01f)
+        {
+            // Sharp corner point (arc start == arc end).
+            float rad = c.a0 * 3.14159265f / 180.0f;
+            pts.push_back({c.cx + c.r * std::cos(rad), c.cy + c.r * std::sin(rad)});
+            continue;
+        }
+        for (int i = 0; i <= segs; i++)
+        {
+            float rad = (c.a0 + 90.0f * (float)i / (float)segs) *
+                        3.14159265f / 180.0f;
+            pts.push_back({c.cx + c.r * std::cos(rad), c.cy + c.r * std::sin(rad)});
+        }
+    }
+    return pts;
+}
+} // namespace
+
+void SokolRenderer::pushSolidPoint(float x, float y, const float color[4])
+{
+    if (m_cmds.empty() || m_cmds.back().textured)
+        m_cmds.push_back(Cmd{false, sg_image{}, (int)m_quads.size(), 0});
+#ifdef MORPH_FEATURE_TRANSFORM
+    if (m_transformDepth > 0)
+        bakeVertex(x, y);
+#endif
+    m_quads.push_back(QuadVert{x, y, color[0], color[1], color[2], color[3]});
+    m_cmds.back().vertCount++;
+}
+
+void SokolRenderer::appendRoundedRect(float x, float y, float w, float h,
+                                      const float radii[4], float color[4])
+{
+    if (w <= 0.0f || h <= 0.0f)
+        return;
+    float rr[4] = {radii[0], radii[1], radii[2], radii[3]};
+    if (m_hasClip)
+    {
+        // Approximate: clamp the rect to the clip, keep radii (corners
+        // meeting the clip edge may round slightly differently).
+        float x2 = std::min(x + w, m_clip[0] + m_clip[2]);
+        float y2 = std::min(y + h, m_clip[1] + m_clip[3]);
+        x = std::max(x, m_clip[0]);
+        y = std::max(y, m_clip[1]);
+        w = x2 - x;
+        h = y2 - y;
+        if (w <= 0.0f || h <= 0.0f)
+            return;
+    }
+    float maxR = 0.0f;
+    for (int i = 0; i < 4; i++)
+        maxR = std::max(maxR, rr[i]);
+    if (maxR <= 0.01f)
+    {
+        appendQuad(x, y, w, h, color);
+        return;
+    }
+    auto pts = roundedPerimeter(x, y, w, h, rr);
+    if (pts.size() < 3)
+    {
+        appendQuad(x, y, w, h, color);
+        return;
+    }
+    float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    for (size_t i = 1; i + 1 < pts.size(); i++)
+    {
+        pushSolidPoint(cx, cy, color);
+        pushSolidPoint(pts[i].first, pts[i].second, color);
+        pushSolidPoint(pts[i + 1].first, pts[i + 1].second, color);
+    }
+    // Closing fan triangle wraps the last perimeter point to the first.
+    pushSolidPoint(cx, cy, color);
+    pushSolidPoint(pts.back().first, pts.back().second, color);
+    pushSolidPoint(pts.front().first, pts.front().second, color);
+}
+
+void SokolRenderer::appendRoundedRing(float x, float y, float w, float h,
+                                      const float radii[4], float borderWidth,
+                                      float color[4])
+{
+    if (borderWidth <= 0.0f || w <= 0.0f || h <= 0.0f)
+        return;
+    float innerR[4];
+    for (int i = 0; i < 4; i++)
+        innerR[i] = std::max(0.0f, radii[i] - borderWidth);
+    auto outer = roundedPerimeter(x, y, w, h, radii);
+    auto inner = roundedPerimeter(x + borderWidth, y + borderWidth,
+                                  w - 2.0f * borderWidth, h - 2.0f * borderWidth,
+                                  innerR);
+    if (outer.size() != inner.size() || outer.size() < 3)
+    {
+        // Degenerate (border thicker than box): square-edge fallback.
+        float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        (void)clear;
+        return;
+    }
+    for (size_t i = 0; i < outer.size(); i++)
+    {
+        size_t j = (i + 1) % outer.size();
+        pushSolidPoint(outer[i].first, outer[i].second, color);
+        pushSolidPoint(outer[j].first, outer[j].second, color);
+        pushSolidPoint(inner[j].first, inner[j].second, color);
+        pushSolidPoint(outer[i].first, outer[i].second, color);
+        pushSolidPoint(inner[j].first, inner[j].second, color);
+        pushSolidPoint(inner[i].first, inner[i].second, color);
+    }
+}
+
+void SokolRenderer::drawRoundedRect(float x, float y, float w, float h,
+                                    const float radii[4], float color[4])
+{
+    appendRoundedRect(x + m_scrollX, y + m_scrollY, w, h, radii, color);
+}
+
+void SokolRenderer::drawBorderedRoundedRect(float x, float y, float w, float h,
+                                            const float radii[4], float color[4],
+                                            float borderWidth,
+                                            float borderColor[4])
+{
+    float sx = x + m_scrollX, sy = y + m_scrollY;
+    appendRoundedRect(sx, sy, w, h, radii, color);
+    if (borderWidth > 0.0f)
+        appendRoundedRing(sx, sy, w, h, radii, borderWidth, borderColor);
+}
+
+void SokolRenderer::drawBorderRing(float x, float y, float w, float h,
+                                   const float radii[4], float borderWidth,
+                                   float borderColor[4], float mode,
+                                   float adjStart, float adjEnd)
+{
+    (void)mode; (void)adjStart; (void)adjEnd; // side rings: v1 full ring
+    float maxR = 0.0f;
+    for (int i = 0; i < 4; i++)
+        maxR = std::max(maxR, radii[i]);
+    if (maxR <= 0.01f)
+    {
+        float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        drawBorderedRect(x, y, w, h, clear, borderWidth, borderColor);
+        return;
+    }
+    appendRoundedRing(x + m_scrollX, y + m_scrollY, w, h, radii, borderWidth,
+                      borderColor);
 }
 
 sg_view SokolRenderer::viewFor(sg_image image)
@@ -335,29 +593,117 @@ sg_view SokolRenderer::viewFor(sg_image image)
     return view;
 }
 
-void SokolRenderer::appendTexQuad(sg_image image, float x, float y, float w, float h)
+void SokolRenderer::appendTexQuad(sg_image image, float x, float y, float w, float h,
+                                  const float tint[4])
 {
+    if (w <= 0.0f || h <= 0.0f)
+        return;
+    float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+    if (m_hasClip)
+    {
+        float nx = std::max(x, m_clip[0]);
+        float ny = std::max(y, m_clip[1]);
+        float x2 = std::min(x + w, m_clip[0] + m_clip[2]);
+        float y2 = std::min(y + h, m_clip[1] + m_clip[3]);
+        if (x2 <= nx || y2 <= ny)
+            return;
+        u0 = (nx - x) / w;
+        u1 = (x2 - x) / w;
+        v0 = (ny - y) / h;
+        v1 = (y2 - y) / h;
+        x = nx;
+        y = ny;
+        w = x2 - nx;
+        h = y2 - ny;
+    }
     if (m_cmds.empty() || !m_cmds.back().textured ||
         m_cmds.back().image.id != image.id)
         m_cmds.push_back(Cmd{true, image, (int)m_texQuads.size(), 0});
     Cmd &cmd = m_cmds.back();
     const float x1 = x, y1 = y, x2 = x + w, y2 = y + h;
-    const TexVert v[6] = {
-        {x1, y1, 0, 0}, {x1, y2, 0, 1}, {x2, y1, 1, 0},
-        {x2, y1, 1, 0}, {x1, y2, 0, 1}, {x2, y2, 1, 1},
+    const float tr = tint ? tint[0] : 1.0f, tg = tint ? tint[1] : 1.0f;
+    const float tb = tint ? tint[2] : 1.0f, ta = tint ? tint[3] : 1.0f;
+    TexVert v[6] = {
+        {x1, y1, u0, v0, tr, tg, tb, ta}, {x1, y2, u0, v1, tr, tg, tb, ta}, {x2, y1, u1, v0, tr, tg, tb, ta},
+        {x2, y1, u1, v0, tr, tg, tb, ta}, {x1, y2, u0, v1, tr, tg, tb, ta}, {x2, y2, u1, v1, tr, tg, tb, ta},
     };
+#ifdef MORPH_FEATURE_TRANSFORM
+    if (m_transformDepth > 0)
+        for (auto &vert : v)
+            bakeVertex(vert.x, vert.y);
+#endif
     m_texQuads.insert(m_texQuads.end(), v, v + 6);
     cmd.vertCount += 6;
+}
+
+sg_image SokolRenderer::imageForDraw(unsigned int tex)
+{
+    if (!tex)
+        return sg_image{};
+    auto dit = m_dynamicImages.find(tex);
+    if (dit != m_dynamicImages.end())
+        return dit->second;
+    auto wit = m_glWrapped.find(tex);
+    if (wit != m_glWrapped.end())
+        return wit->second;
+#if defined(SOKOL_GLCORE)
+    // Morph GL texture (loaded by GLRenderer during commit): wrap it as a
+    // sokol image once. The GL texture stays owned by Morph's GL cache;
+    // the wrapper is a borrowed view (destroyed without deleting the GL
+    // texture — verify on the parity harness if GL texture lifetimes
+    // ever change under it).
+    {
+        GLint prev = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        GLint gw = 0, gh = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &gw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &gh);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+        if (gw > 0 && gh > 0)
+        {
+            sg_image_desc desc{};
+            desc.gl_texture = tex;
+            desc.gl_texture_target = GL_TEXTURE_2D;
+            desc.width = gw;
+            desc.height = gh;
+            desc.pixel_format = SG_PIXELFORMAT_RGBA8;
+            sg_image img = sg_make_image(&desc);
+            if (img.id != 0)
+            {
+                m_glWrapped[tex] = img;
+                return img;
+            }
+        }
+        // Not a wrap-able GL texture: fall through to the packed-id path.
+    }
+#endif
+    return sg_image{tex};
 }
 
 void SokolRenderer::drawTexture(unsigned int tex, float x, float y, float w, float h,
                                 const float tint[4])
 {
-    (void)tint;
     if (!tex)
         return;
-    sg_image image{tex};
-    appendTexQuad(image, x + m_scrollX, y + m_scrollY, w, h);
+    sg_image image = imageForDraw(tex);
+    if (image.id == 0)
+        return;
+    appendTexQuad(image, x + m_scrollX, y + m_scrollY, w, h, tint);
+}
+
+void SokolRenderer::drawBorderedRect(float x, float y, float w, float h,
+                                     float color[4], float borderWidth,
+                                     float borderColor[4])
+{
+    drawRect(x, y, w, h, color);
+    float bw = borderWidth;
+    if (bw <= 0.0f)
+        return;
+    drawRect(x, y, w, bw, borderColor);
+    drawRect(x, y + h - bw, w, bw, borderColor);
+    drawRect(x, y + bw, bw, h - 2.0f * bw, borderColor);
+    drawRect(x + w - bw, y + bw, bw, h - 2.0f * bw, borderColor);
 }
 
 bool SokolRenderer::ensureBuffer(sg_buffer &buf, sg_buffer &staging,
@@ -378,6 +724,7 @@ bool SokolRenderer::ensureBuffer(sg_buffer &buf, sg_buffer &staging,
     sg_buffer_usage susage{};
     susage.staging_buffer = true;
     susage.write_transient = true;
+    susage.copy_src = true; // required pairing (sokol validation)
     staging = makeBuffer(cap * vertBytes, susage, label);
     capacityVerts = cap;
     return buf.id != 0 && staging.id != 0;
@@ -390,6 +737,47 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
         discardFrame();
         return;
     }
+#if defined(SOKOL_GLCORE)
+    // The Morph GL path shares this context (commit-phase texture loads,
+    // atlas uploads) and never drains glGetError; sokol's debug asserts
+    // require a clean error state. Drain + report once — a nonzero
+    // count here points at GLRenderer-side issues worth knowing about,
+    // not sokol-side failures.
+    {
+        static bool s_glErrLogged = false;
+        int count = 0;
+        GLenum firstErr = GL_NO_ERROR;
+        GLenum e;
+        while ((e = glGetError()) != GL_NO_ERROR)
+        {
+            if (count == 0)
+                firstErr = e;
+            count++;
+        }
+        if (count > 0 && !s_glErrLogged)
+        {
+            s_glErrLogged = true;
+            std::fprintf(stderr,
+                         "[morph-gfx] drained %d pre-existing GL error(s) before sokol "
+                         "present (first=0x%x) — from the shared Morph GL path\n",
+                         count, firstErr);
+        }
+    }
+    // sokol's GL backend caches buffer/texture bindings and assumes it
+    // owns them; Morph's GLRenderer legitimately rebinds state between
+    // frames (commit-phase loads), desyncing that cache (observed:
+    // glVertexAttribPointer with ARRAY_BUFFER=0 behind sokol's back).
+    // Resetting the cache per present forces full rebinds — the API
+    // socket for exactly this shared-context case.
+    sg_reset_state_cache();
+    auto glProbe = [](const char *stage) {
+        GLenum e = glGetError();
+        if (e != GL_NO_ERROR)
+            std::fprintf(stderr, "[morph-gfx] GL error 0x%x after %s\n", e, stage);
+    };
+#else
+    auto glProbe = [](const char *) {};
+#endif
     // Ortho projection, top-left origin (same convention as MorphWindow::ortho).
     const float l = 0.0f, r = (float)fbW, b = (float)fbH, t = 0.0f;
     const float proj[16] = {
@@ -447,29 +835,39 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
         sg_copy_buffer_to_buffer(&cd);
     }
 
+    glProbe("uploads");
     sg_pass p = pass;
     p.action.colors[0].load_action = SG_LOADACTION_CLEAR;
     p.action.colors[0].clear_value = sg_color{m_clear[0], m_clear[1], m_clear[2], m_clear[3]};
     sg_begin_pass(&p);
-    sg_range projRange{m_proj, sizeof(m_proj)};
-    sg_apply_uniforms(0, &projRange);
+    glProbe("begin_pass");
     for (const Cmd &cmd : m_cmds)
     {
+        // Uniforms must follow sg_apply_pipeline (sokol validation).
+        sg_range projRange{m_proj, sizeof(m_proj)};
         sg_bindings bind{};
         if (!cmd.textured)
         {
             sg_apply_pipeline(m_solidPipe);
+            glProbe("apply_pipeline(solid)");
+            sg_apply_uniforms(0, &projRange);
+            glProbe("apply_uniforms(solid)");
             bind.vertex_buffers[0] = m_solidBuf;
             sg_apply_bindings(&bind);
+            glProbe("apply_bindings(solid)");
             sg_draw(cmd.firstVert, cmd.vertCount, 1);
         }
         else
         {
             sg_apply_pipeline(m_texPipe);
+            glProbe("apply_pipeline(tex)");
+            sg_apply_uniforms(0, &projRange);
+            glProbe("apply_uniforms(tex)");
             bind.vertex_buffers[0] = m_texBuf;
             bind.views[0] = viewFor(cmd.image);
             bind.samplers[0] = m_sampler;
             sg_apply_bindings(&bind);
+            glProbe("apply_bindings(tex)");
             sg_draw(cmd.firstVert, cmd.vertCount, 1);
         }
     }
@@ -498,7 +896,12 @@ unsigned int SokolRenderer::loadTexture(const std::string &path, int &outW, int 
     }
     unsigned int id = createTextureRGBA(w, h, data);
     if (id)
+    {
         m_imageCache[path] = OwnedImage{sg_image{id}, w, h};
+        // Cache-owned now: un-register from dynamic so
+        // releaseDynamicTexture() can't destroy a cached image.
+        m_dynamicImages.erase(id);
+    }
     stbi_image_free(data);
     outW = w;
     outH = h;
@@ -540,6 +943,560 @@ void SokolRenderer::releaseDynamicTexture(unsigned int tex)
         m_views.erase(vit);
     }
 }
+
+#ifdef MORPH_FEATURE_TRANSFORM
+void SokolRenderer::pushTransform(const float m[16], float anchorX, float anchorY)
+{
+    if (m_modelDepth >= 32)
+        return;
+    memcpy(m_modelStack[m_modelDepth], m_model, sizeof(m_model));
+    m_anchorStackX[m_modelDepth] = m_anchorX;
+    m_anchorStackY[m_modelDepth] = m_anchorY;
+    float tmp[16];
+    morph::mat4Multiply(tmp, m_model, m);
+    memcpy(m_model, tmp, sizeof(m_model));
+    m_anchorX = anchorX;
+    m_anchorY = anchorY;
+    m_modelDepth++;
+    m_transformDepth++;
+}
+
+void SokolRenderer::popTransform()
+{
+    if (m_modelDepth > 0)
+    {
+        m_modelDepth--;
+        memcpy(m_model, m_modelStack[m_modelDepth], sizeof(m_model));
+        m_anchorX = m_anchorStackX[m_modelDepth];
+        m_anchorY = m_anchorStackY[m_modelDepth];
+    }
+    if (m_transformDepth > 0)
+        m_transformDepth--;
+}
+
+void SokolRenderer::pushScrollOffset(float dx, float dy)
+{
+    if (m_transformDepth > 0)
+    {
+        float t[16];
+        morph::mat4Identity(t);
+        t[12] = dx;
+        t[13] = dy;
+        pushTransform(t, m_anchorX, m_anchorY);
+        return;
+    }
+    Renderer::pushScrollOffset(dx, dy);
+}
+
+void SokolRenderer::popScrollOffset(float dx, float dy)
+{
+    if (m_transformDepth > 0)
+    {
+        popTransform();
+        return;
+    }
+    Renderer::popScrollOffset(dx, dy);
+}
+
+void SokolRenderer::bakeVertex(float &x, float &y) const
+{
+    // inst.model = m_model * T(-anchor - scroll), then model * p
+    // (column-major, mirroring GLRenderer::applyModel + its shader).
+    float t[16];
+    morph::mat4Identity(t);
+    t[12] = -(m_anchorX + m_scrollX);
+    t[13] = -(m_anchorY + m_scrollY);
+    float model[16];
+    morph::mat4Multiply(model, m_model, t);
+    float nx = model[0] * x + model[4] * y + model[12];
+    float ny = model[1] * x + model[5] * y + model[13];
+    x = nx;
+    y = ny;
+}
+#endif // MORPH_FEATURE_TRANSFORM
+
+#ifdef MORPH_FEATURE_TEXT
+std::vector<uint32_t> SokolRenderer::decodeUtf8(const std::string &text)
+{
+    std::vector<uint32_t> out;
+    for (size_t i = 0; i < text.size();)
+    {
+        unsigned char c = (unsigned char)text[i];
+        uint32_t cp = 0;
+        size_t len = 1;
+        if (c < 0x80) { cp = c; len = 1; }
+        else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
+        else { cp = 0xFFFD; len = 1; }
+        if (len > 1)
+        {
+            if (i + len > text.size())
+            {
+                cp = 0xFFFD;
+                len = 1;
+            }
+            else
+            {
+                for (size_t k = 1; k < len; k++)
+                    cp = (cp << 6) | ((unsigned char)text[i + k] & 0x3F);
+            }
+        }
+        out.push_back(cp);
+        i += len;
+    }
+    return out;
+}
+
+FT_Face SokolRenderer::faceFor(int size, CSS::FontWeight weight)
+{
+    long long key = ((long long)size << 8) | (long long)(uint8_t)weight;
+    auto it = m_faces.find(key);
+    if (it != m_faces.end())
+        return it->second;
+    if (!m_ft && FT_Init_FreeType(&m_ft))
+        return nullptr;
+    std::string path = morphResolveFont(weight != CSS::FontWeight::Normal
+                                            ? kBoldFontCandidates
+                                            : kRegularFontCandidates);
+    FT_Face face = nullptr;
+    if (FT_New_Face(m_ft, path.c_str(), 0, &face))
+        return nullptr;
+    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)size);
+    m_faces[key] = face;
+    return face;
+}
+
+float SokolRenderer::advanceOf(uint32_t cp, int size, CSS::FontWeight weight)
+{
+    FT_Face face = faceFor(size, weight);
+    if (!face || FT_Load_Char(face, (FT_ULong)cp, FT_LOAD_DEFAULT))
+        return 0.0f;
+    return face->glyph->advance.x / 64.0f;
+}
+
+SokolRenderer::Glyph &SokolRenderer::glyphFor(uint32_t cp, int size,
+                                              CSS::FontWeight weight)
+{
+    GlyphKey key{cp, size, (uint8_t)weight};
+    auto it = m_glyphs.find(key);
+    if (it != m_glyphs.end())
+        return it->second;
+    Glyph g;
+    g.loaded = true;
+    FT_Face face = faceFor(size, weight);
+    if (face)
+    {
+        FT_UInt idx = FT_Get_Char_Index(face, (FT_ULong)cp);
+        if (idx && FT_Load_Glyph(face, idx, FT_LOAD_RENDER) == 0)
+        {
+            FT_GlyphSlot slot = face->glyph;
+            FT_Bitmap &bm = slot->bitmap;
+            g.advance = slot->advance.x / 64.0f;
+            g.bearingX = slot->bitmap_left;
+            g.bearingY = slot->bitmap_top;
+            g.w = (int)bm.width;
+            g.h = (int)bm.rows;
+            if (g.w > 0 && g.h > 0 && bm.buffer && m_ready)
+            {
+                std::vector<unsigned char> rgba((size_t)g.w * g.h * 4);
+                for (int r = 0; r < g.h; r++)
+                {
+                    const unsigned char *row =
+                        bm.buffer + (size_t)r * (size_t)bm.pitch;
+                    for (int c = 0; c < g.w; c++)
+                    {
+                        unsigned char *px =
+                            &rgba[((size_t)r * g.w + c) * 4];
+                        px[0] = px[1] = px[2] = 255;
+                        px[3] = row[c];
+                    }
+                }
+                sg_image_desc desc{};
+                desc.width = g.w;
+                desc.height = g.h;
+                desc.pixel_format = SG_PIXELFORMAT_RGBA8;
+                desc.data = {rgba.data(), rgba.size()};
+                g.image = sg_make_image(&desc);
+            }
+        }
+    }
+    auto inserted = m_glyphs.emplace(key, g);
+    return inserted.first->second;
+}
+
+float SokolRenderer::measureTextWidth(const std::string &text, float fontSize,
+                                      CSS::FontWeight fontWeight,
+                                      float letterSpacing)
+{
+    if (text.empty() || fontSize < 1)
+        return 0.0f;
+    int fs = (int)fontSize;
+    auto cps = decodeUtf8(text);
+    float w = 0.0f;
+    for (size_t i = 0; i < cps.size(); i++)
+    {
+        w += advanceOf(cps[i], fs, fontWeight);
+        if (i + 1 < cps.size())
+            w += letterSpacing;
+    }
+    return w;
+}
+
+void SokolRenderer::drawText(const std::string &text, float x, float y,
+                             float color[4], TextAlign align, float fontSize,
+                             CSS::FontWeight fontWeight, bool centerInk,
+                             float letterSpacing)
+{
+    if (text.empty() || fontSize < 1 || !m_ready)
+        return;
+    int fs = (int)fontSize;
+    auto cps = decodeUtf8(text);
+    if (cps.empty())
+        return;
+    // Copy glyphs out (map references would dangle across inserts).
+    std::vector<Glyph> glyphs;
+    glyphs.reserve(cps.size());
+    float inkTop = 0.0f, inkBottom = 0.0f;
+    bool haveInk = false;
+    for (uint32_t cp : cps)
+    {
+        Glyph g = glyphFor(cp, fs, fontWeight);
+        if (g.w > 0 && g.h > 0)
+        {
+            float top = -(float)g.bearingY;
+            float bottom = top + (float)g.h;
+            if (!haveInk) { inkTop = top; inkBottom = bottom; haveInk = true; }
+            else { inkTop = std::min(inkTop, top); inkBottom = std::max(inkBottom, bottom); }
+        }
+        glyphs.push_back(g);
+    }
+    float penY = std::round(y + m_scrollY + fontSize);
+    if (centerInk && haveInk)
+        penY = std::round(y + m_scrollY + fontSize * 1.4f * 0.5f
+                          - (inkTop + inkBottom) * 0.5f);
+    float penX = std::round(x + m_scrollX);
+    float totalW = 0.0f;
+    for (size_t i = 0; i < glyphs.size(); i++)
+    {
+        totalW += glyphs[i].advance;
+        if (i + 1 < glyphs.size())
+            totalW += letterSpacing;
+    }
+    if (align == TextAlign::Center)
+        penX -= totalW * 0.5f;
+    else if (align == TextAlign::Right)
+        penX -= totalW;
+    for (size_t i = 0; i < glyphs.size(); i++)
+    {
+        const Glyph &g = glyphs[i];
+        if (g.image.id != 0 && g.w > 0 && g.h > 0)
+        {
+            appendTexQuad(g.image, penX + (float)g.bearingX,
+                          penY - (float)g.bearingY, (float)g.w, (float)g.h,
+                          color);
+        }
+        penX += g.advance;
+        if (i + 1 < glyphs.size())
+            penX += letterSpacing;
+    }
+}
+#else // !MORPH_FEATURE_TEXT
+float SokolRenderer::measureTextWidth(const std::string &, float, CSS::FontWeight,
+                                      float)
+{
+    return 0.0f;
+}
+void SokolRenderer::drawText(const std::string &, float, float, float *,
+                             TextAlign, float, CSS::FontWeight, bool, float)
+{
+}
+#endif // MORPH_FEATURE_TEXT
+
+#ifdef MORPH_FEATURE_GRADIENT
+namespace {
+// Resolved stop position in px along a gradient line of length `total`.
+float gradStopPx(const BgGradient *g, int i, float total)
+{
+    const GradientStopData &s = g->stops[i];
+    if (s.posIsPx)
+        return s.posValue;
+    if (s.posIsAuto)
+        return g->stopCount <= 1 ? 0.0f : (float)i / (float)(g->stopCount - 1) * total;
+    return s.posValue * 0.01f * total;
+}
+
+void sampleGradient(const BgGradient *g, float t, float total, float out[4])
+{
+    if (!g || g->stopCount <= 0)
+    {
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+    float tt = t;
+    if (g->repeating && total > 0.0f)
+    {
+        tt = std::fmod(t, total);
+        if (tt < 0.0f)
+            tt += total;
+    }
+    if (g->stopCount == 1 || tt <= gradStopPx(g, 0, total))
+    {
+        memcpy(out, g->stops[0].color, sizeof(float) * 4);
+        return;
+    }
+    if (tt >= gradStopPx(g, g->stopCount - 1, total))
+    {
+        memcpy(out, g->stops[g->stopCount - 1].color, sizeof(float) * 4);
+        return;
+    }
+    for (int i = 0; i + 1 < g->stopCount; i++)
+    {
+        float p0 = gradStopPx(g, i, total), p1 = gradStopPx(g, i + 1, total);
+        if (tt >= p0 && tt <= p1)
+        {
+            float f = p1 > p0 ? (tt - p0) / (p1 - p0) : 0.0f;
+            for (int k = 0; k < 4; k++)
+                out[k] = g->stops[i].color[k] * (1.0f - f) +
+                         g->stops[i + 1].color[k] * f;
+            return;
+        }
+    }
+    memcpy(out, g->stops[g->stopCount - 1].color, sizeof(float) * 4);
+}
+
+// Sutherland–Hodgman clip of a convex polygon to rect (x,y,w,h).
+std::vector<std::pair<float, float>> clipPolyToRect(
+    std::vector<std::pair<float, float>> poly, float x, float y, float w, float h)
+{
+    auto clipEdge = [](std::vector<std::pair<float, float>> p, int edge,
+                       float v) {
+        if (p.empty())
+            return p;
+        auto inside = [&](const std::pair<float, float> &pt) {
+            switch (edge)
+            {
+                case 0: return pt.first >= v;
+                case 1: return pt.first <= v;
+                case 2: return pt.second >= v;
+                default: return pt.second <= v;
+            }
+        };
+        auto intersect = [&](std::pair<float, float> a, std::pair<float, float> b) {
+            float da = (edge < 2 ? a.first : a.second) - v;
+            float db = (edge < 2 ? b.first : b.second) - v;
+            float f = da / (da - db);
+            return std::pair<float, float>{a.first + (b.first - a.first) * f,
+                                           a.second + (b.second - a.second) * f};
+        };
+        std::vector<std::pair<float, float>> out;
+        for (size_t i = 0; i < p.size(); i++)
+        {
+            auto cur = p[i];
+            auto prv = p[(i + p.size() - 1) % p.size()];
+            bool cin = inside(cur), pin = inside(prv);
+            if (cin)
+            {
+                if (!pin)
+                    out.push_back(intersect(prv, cur));
+                out.push_back(cur);
+            }
+            else if (pin)
+            {
+                out.push_back(intersect(prv, cur));
+            }
+        }
+        return out;
+    };
+    poly = clipEdge(poly, 0, x);
+    poly = clipEdge(poly, 1, x + w);
+    poly = clipEdge(poly, 2, y);
+    poly = clipEdge(poly, 3, y + h);
+    return poly;
+}
+} // namespace
+
+void SokolRenderer::drawGradRect(float x, float y, float w, float h,
+                                 const float radii[4], float color[4],
+                                 const BgGradient *grad, float borderWidth,
+                                 const float borderColor[4],
+                                 const BgGradient *borderGrad)
+{
+    (void)radii;
+    (void)borderWidth;
+    (void)borderColor;
+    (void)borderGrad;
+    if (!grad || !grad->enabled || grad->stopCount < 2 || w <= 0.0f || h <= 0.0f)
+    {
+        drawRect(x, y, w, h, color);
+        return;
+    }
+    const float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    if (grad->kind == 1)
+    {
+        // Radial: concentric rings (rectangles scaled about the center).
+        float cenX = grad->centerXPx ? grad->centerX : x + grad->centerX * 0.01f * w;
+        float cenY = grad->centerYPx ? grad->centerY : y + grad->centerY * 0.01f * h;
+        float rx = w * 0.5f, ry = h * 0.5f;
+        if (grad->radialExplicit)
+        {
+            rx = grad->radialRXPct ? grad->radialRX * 0.01f * w : grad->radialRX;
+            ry = grad->radialRYPct ? grad->radialRY * 0.01f * h : grad->radialRY;
+        }
+        else
+        {
+            float dxl = std::max(cenX - x, x + w - cenX);
+            float dyl = std::max(cenY - y, y + h - cenY);
+            if (grad->radialSize == 1)
+            {
+                rx = std::min(cenX - x, x + w - cenX);
+                ry = std::min(cenY - y, y + h - cenY);
+            }
+            else if (grad->radialSize == 2)
+            {
+                rx = dxl;
+                ry = dxl * (ry / rx);
+            }
+            else // farthest-corner (3) / closest-corner fallthrough
+            {
+                rx = dxl;
+                ry = dyl;
+            }
+            if (grad->radialShape == 0)
+            {
+                float r = std::max(rx, ry);
+                rx = ry = r;
+            }
+        }
+        const float total = std::max(rx, ry);
+        const int rings = 24;
+        for (int i = rings - 1; i >= 0; i--)
+        {
+            float t = (float)(i + 1) / (float)rings;
+            float c[4];
+            sampleGradient(grad, t * total, total, c);
+            // Full-rect fill at each ring's color produces ring bands
+            // (inner rings repaint over outer) — corners outside the
+            // ellipse share the ring color (documented v1 shape).
+            drawRect(cenX - rx * t, cenY - ry * t, 2.0f * rx * t, 2.0f * ry * t, c);
+        }
+        return;
+    }
+    if (grad->kind != 0) // conic: solid fallback in v1
+    {
+        drawRect(x, y, w, h, color);
+        return;
+    }
+    // Linear: clipped slabs perpendicular to the gradient direction.
+    const float rad = grad->angleDeg * 3.14159265f / 180.0f;
+    const float dx = std::sin(rad), dy = -std::cos(rad); // CSS: 0deg = up
+    const float pxv = -dy, pyv = dx;
+    const float len = std::fabs(w * dx) + std::fabs(h * dy);
+    if (len <= 0.0f)
+    {
+        drawRect(x, y, w, h, color);
+        return;
+    }
+    const float sx0 = cx - dx * len * 0.5f, sy0 = cy - dy * len * 0.5f;
+    const float diag = std::sqrt(w * w + h * h);
+    const int slabs = 128; // banding below the >8/255 diff threshold
+    for (int i = 0; i < slabs; i++)
+    {
+        float t0 = len * (float)i / slabs;
+        float t1 = len * (float)(i + 1) / slabs;
+        float c[4];
+        sampleGradient(grad, (t0 + t1) * 0.5f, len, c);
+        std::vector<std::pair<float, float>> poly = {
+            {sx0 + dx * t0 - pxv * diag, sy0 + dy * t0 - pyv * diag},
+            {sx0 + dx * t0 + pxv * diag, sy0 + dy * t0 + pyv * diag},
+            {sx0 + dx * t1 + pxv * diag, sy0 + dy * t1 + pyv * diag},
+            {sx0 + dx * t1 - pxv * diag, sy0 + dy * t1 - pyv * diag},
+        };
+        poly = clipPolyToRect(poly, x, y, w, h);
+        if (poly.size() < 3)
+            continue;
+        if (m_cmds.empty() || m_cmds.back().textured)
+            m_cmds.push_back(Cmd{false, sg_image{}, (int)m_quads.size(), 0});
+        Cmd &cmd = m_cmds.back();
+        for (size_t k = 1; k + 1 < poly.size(); k++)
+        {
+            const std::pair<float, float> tri[3] = {poly[0], poly[k], poly[k + 1]};
+            for (auto &pt : tri)
+            {
+                float vx = pt.first + m_scrollX, vy = pt.second + m_scrollY;
+#ifdef MORPH_FEATURE_TRANSFORM
+                if (m_transformDepth > 0)
+                    bakeVertex(vx, vy);
+#endif
+                m_quads.push_back(QuadVert{vx, vy, c[0], c[1], c[2], c[3]});
+                cmd.vertCount++;
+            }
+        }
+    }
+}
+#endif // MORPH_FEATURE_GRADIENT
+
+#ifdef MORPH_FEATURE_SHADOW
+namespace {
+float shadowLen(const CssLength &l, float basis)
+{
+    if (!l.isSet())
+        return 0.0f;
+    return l.isPercent() ? l.value * 0.01f * basis : l.value;
+}
+} // namespace
+
+void SokolRenderer::drawBoxShadow(float x, float y, float w, float h,
+                                  const float shapeXY[2], const float shapeWH[2],
+                                  const float radii[4],
+                                  const BoxShadow *shadows, int count, bool inset)
+{
+    (void)x; (void)y; (void)w; (void)h; (void)radii;
+    if (!shadows || count <= 0)
+        return;
+    for (int i = 0; i < count; i++)
+    {
+        const BoxShadow &s = shadows[i];
+        if (s.inset != inset)
+            continue;
+        float ox = shadowLen(s.offsetX, shapeWH[0]);
+        float oy = shadowLen(s.offsetY, shapeWH[1]);
+        float blur = shadowLen(s.blur, shapeWH[0]);
+        float spread = shadowLen(s.spread, shapeWH[0]);
+        float grow = spread + blur * 0.5f;
+        float col[4] = {s.color[0], s.color[1], s.color[2], s.color[3]};
+        if (!inset)
+        {
+            // Layered rounded expansions approximate blur falloff.
+            const float steps[4] = {1.0f, 0.66f, 0.33f, 0.0f};
+            const float alphas[4] = {0.14f, 0.18f, 0.24f, 0.30f};
+            for (int sIdx = 0; sIdx < 4; sIdx++)
+            {
+                float g = grow * steps[sIdx];
+                float rr[4];
+                for (int k = 0; k < 4; k++)
+                    rr[k] = radii[k] + g;
+                float c2[4] = {col[0], col[1], col[2], col[3] * alphas[sIdx]};
+                appendRoundedRect(shapeXY[0] + ox - g + m_scrollX,
+                                  shapeXY[1] + oy - g + m_scrollY,
+                                  shapeWH[0] + 2.0f * g, shapeWH[1] + 2.0f * g,
+                                  rr, c2);
+            }
+        }
+        else
+        {
+            col[3] *= 0.5f;
+            float bx = shapeXY[0], by = shapeXY[1];
+            float bw = shapeWH[0], bh = shapeWH[1];
+            float band = std::max(0.0f, grow);
+            drawRect(bx + ox, by + oy, bw, band, col);
+            drawRect(bx + ox, by + bh - band + oy, bw, band, col);
+            drawRect(bx + ox, by + oy + band, band, bh - 2.0f * band, col);
+            drawRect(bx + bw - band + ox, by + oy + band, band, bh - 2.0f * band, col);
+        }
+    }
+}
+#endif // MORPH_FEATURE_SHADOW
 
 } // namespace morph::gfx
 

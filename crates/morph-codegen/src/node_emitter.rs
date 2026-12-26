@@ -1912,17 +1912,52 @@ pub fn emit_node_with_state(
                     lines.push(format!("{}{}->cols = {};", indent, node.node_id, cols));
                 }
             }
-            if let Some(v) = node.attrs.get("value") {
-                let esc = v
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\t', "\\t");
-                lines.push(format!("{}{}->setValue(\"{}\");", indent, node.node_id, esc));
-            }
-            if let Some(ph) = node.attrs.get("placeholder") {
-                let esc = ph.replace('\\', "\\\\").replace('"', "\\\"");
-                lines.push(format!("{}{}->placeholder = \"{}\";", indent, node.node_id, esc));
+            let is_range = node_type_is_range(node);
+            if is_range {
+                let num_attr = |key: &str, default: f64| -> f64 {
+                    node.attrs
+                        .get(key)
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .unwrap_or(default)
+                };
+                let fmt_num = |v: f64| -> String {
+                    if v == v.trunc() && v.abs() < 1e15 {
+                        format!("{}", v as i64)
+                    } else {
+                        format!("{v}")
+                    }
+                };
+                lines.push(format!(
+                    "{}{}->initRange({}, {}, {});",
+                    indent,
+                    node.node_id,
+                    fmt_num(num_attr("min", 0.0)),
+                    fmt_num(num_attr("max", 100.0)),
+                    fmt_num(num_attr("step", 1.0))
+                ));
+                if let Some(v) =
+                    node.attrs.get("value").and_then(|v| v.trim().parse::<f64>().ok())
+                {
+                    lines.push(format!(
+                        "{}{}->setRangeValue({});",
+                        indent,
+                        node.node_id,
+                        fmt_num(v)
+                    ));
+                }
+            } else {
+                if let Some(v) = node.attrs.get("value") {
+                    let esc = v
+                        .replace('\\', "\\\\")
+                        .replace('"', "\\\"")
+                        .replace('\n', "\\n")
+                        .replace('\t', "\\t");
+                    lines.push(format!("{}{}->setValue(\"{}\");", indent, node.node_id, esc));
+                }
+                if let Some(ph) = node.attrs.get("placeholder") {
+                    let esc = ph.replace('\\', "\\\\").replace('"', "\\\"");
+                    lines.push(format!("{}{}->placeholder = \"{}\";", indent, node.node_id, esc));
+                }
             }
             if let Some(t) = node.attrs.get("type") {
                 lines.push(format!(
@@ -2112,7 +2147,10 @@ pub fn emit_node_with_state(
             )
             .map_or_else(
                 || translate_js(&ev.target, state_map),
-                |body| normalize_value_access(&body),
+                // Same normalization as translate_text_expr: morpher emits
+                // `__it.name` for list-item member reads, but the factory
+                // binds `__it` to a JsValue, which only supports subscript.
+                |body| normalize_value_access(&normalize_item_access(&body)),
             );
             // Inside a list-item factory `__it` / `__index` alias the
             // persistent per-row binding (`JsValue& __it = __b.item`), so a
@@ -2536,6 +2574,13 @@ fn set_style_at(
         lines.push(format!("{ind}.bgColor[2] = {:.4}f;", s.bg_color[2]));
         lines.push(format!("{ind}.bgColor[3] = {:.4}f;", s.bg_color[3]));
     }
+    if let Some(c) = s.accent_color {
+        lines.push(format!("{ind}.accentColor[0] = {:.4}f;", c[0]));
+        lines.push(format!("{ind}.accentColor[1] = {:.4}f;", c[1]));
+        lines.push(format!("{ind}.accentColor[2] = {:.4}f;", c[2]));
+        lines.push(format!("{ind}.accentColor[3] = {:.4}f;", c[3]));
+        lines.push(format!("{ind}.accentColorSet = true;"));
+    }
     if features.contains("gradient") {
         if let Some(g) = &s.bg_gradient {
             lines.push(format!("{ind}.bgGradientSet = true;"));
@@ -2668,6 +2713,18 @@ fn set_style_at(
     }
     if let Some(v) = s.max_height {
         lines.extend(emit_length(&format!("{ind}.maxHeight"), v));
+    }
+    if let Some(ratio) = &s.aspect_ratio {
+        lines.push(format!(
+            "{ind}.aspectRatio = \"{}\";",
+            ratio.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
+    }
+    if !s.white_space.is_empty() && s.white_space != "normal" {
+        lines.push(format!(
+            "{ind}.whiteSpace = \"{}\";",
+            s.white_space.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
     }
     if s.overflow_x != "visible" {
         let lit = keyword_literal("overflow-x", &s.overflow_x).unwrap();
@@ -3799,12 +3856,19 @@ fn emit_hover_animations(
     lines.join("\n")
 }
 
+/// True for `<input type="range">` nodes (the runtime's range mode).
+pub(crate) fn node_type_is_range(node: &IRNode) -> bool {
+    node.node_type == "input"
+        && node.attrs.get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("range"))
+}
+
 /// CSS property → (C++ style field name, value type). Matches Python's
 /// `_CSS_TO_STYLE_FIELD` in logic_emitter.py so reactive styles and
 /// conditional-class effects write to the same C++ style fields.
 pub(crate) fn css_to_style_field(css_prop: &str) -> Option<(&'static str, &'static str)> {
     Some(match css_prop {
         "background-color" => ("bgColor", "color"),
+        "accent-color" => ("accentColor", "color"),
         "color" => ("color", "color"),
         "border-color" => ("borderColor", "color"),
         "list-style-type" => ("listStyleType", "string"),
@@ -3872,6 +3936,15 @@ pub(crate) fn css_field_reset(node_var: &str, field_name: &str, indent: &str) ->
                 .into_iter()
                 .map(|s| format!("{indent}        {prefix}{s}"))
                 .collect()
+        }
+        "accentColor" => {
+            let mut v: Vec<String> =
+                ["[0] = 0.0000f;", "[1] = 0.0000f;", "[2] = 0.0000f;", "[3] = 0.0000f;"]
+                    .into_iter()
+                    .map(|s| format!("{indent}        {prefix}{s}"))
+                    .collect();
+            v.push(format!("{indent}        {node_var}->style.accentColorSet = false;"));
+            v
         }
         "scrollbarTrackColor" => {
             vec!["[0] = 0.8500f;", "[1] = 0.8500f;", "[2] = 0.8500f;", "[3] = 0.0000f;"]
@@ -4077,6 +4150,14 @@ pub(crate) fn css_val_to_cpp(
         }
         return out;
     }
+    if css_prop == "aspect-ratio" {
+        // Canonical ratio text rides the style verbatim (parsed at
+        // layout time); `auto` clears it.
+        let v = css_val.trim();
+        let text = if v.eq_ignore_ascii_case("auto") { "" } else { v };
+        let esc = text.replace('\\', "\\\\").replace('"', "\\\"");
+        return vec![format!("{indent}        {node_var}->style.aspectRatio = \"{esc}\";")];
+    }
     if css_prop == "overflow-x" || css_prop == "overflow-y" {
         let field = if css_prop == "overflow-x" { "overflowX" } else { "overflowY" };
         if let Some(lit) = keyword_literal(css_prop, css_val.trim()) {
@@ -4138,9 +4219,35 @@ pub(crate) fn css_val_to_cpp(
             let esc = css_val.replace('\\', "\\\\").replace('"', "\\\"");
             vec![format!("{indent}        morph::setCssTransform({node_var}->style, \"{esc}\", {node_var}->w, {node_var}->h);")]
         }
+        "gradient" => {
+            // `background` / `background-image`: a gradient layer fills
+            // bgGradient; a solid color fills bgColor and clears it.
+            if let Some(g) = morph_ir::gradient::parse_gradient(css_val) {
+                let mut out =
+                    vec![format!("{indent}        {node_var}->style.bgGradientSet = true;")];
+                for line in emit_gradient(&format!("{node_var}->style.bgGradient."), &g) {
+                    out.push(format!("{indent}        {line}"));
+                }
+                out
+            } else if let Some((r, g, b, a)) = parse_color_val(css_val) {
+                vec![
+                    format!("{indent}        {node_var}->style.bgGradient = BgGradient();"),
+                    format!("{indent}        {node_var}->style.bgGradientSet = false;"),
+                    format!("{indent}        {node_var}->style.bgColor[0] = {r:.4}f;"),
+                    format!("{indent}        {node_var}->style.bgColor[1] = {g:.4}f;"),
+                    format!("{indent}        {node_var}->style.bgColor[2] = {b:.4}f;"),
+                    format!("{indent}        {node_var}->style.bgColor[3] = {a:.4}f;"),
+                ]
+            } else {
+                vec![]
+            }
+        }
         _ => vec![],
     };
     let mut out = out;
+    if field_name == "accentColor" && !out.is_empty() {
+        out.push(format!("{indent}        {node_var}->style.accentColorSet = true;"));
+    }
     if field_name == "color" && !out.is_empty() {
         // A reactive color is explicit from now on. Without clearing the
         // build-time inheritance marker, text paint walks past it to the
@@ -4380,9 +4487,15 @@ fn emit_reactive_effects(
             } else if attr_key == "value"
                 && (node.node_type == "input" || node.node_type == "textarea")
             {
-                lines.push(format!(
-                    "{indent}    static_cast<InputNode*>({id})->setValue(morph::str({cpp}));"
-                ));
+                if node_type_is_range(node) {
+                    lines.push(format!(
+                        "{indent}    static_cast<InputNode*>({id})->setRangeValue((double)morph::to_number({cpp}));"
+                    ));
+                } else {
+                    lines.push(format!(
+                        "{indent}    static_cast<InputNode*>({id})->setValue(morph::str({cpp}));"
+                    ));
+                }
             } else if attr_key == "value" && node.node_type == "select" {
                 lines.push(format!(
                     "{indent}    static_cast<SelectNode*>({id})->setSelectedValue(morph::str({cpp}));"
@@ -4408,20 +4521,60 @@ fn emit_reactive_effects(
     }
 
     // ── Reactive className (a translated C++ string expression from the
-    // builder; used verbatim like Python's `morph::str(<expr>)` contract) ──
+    // builder; used verbatim like Python's `morph::str(<expr>)` contract,
+    // except list-item member reads: the builder's morpher pass emits
+    // `__it.name`, which must lower to `__it["name"]` for the JsValue
+    // binding — same rule translate_text_expr applies to text effects) ──
     if !node.reactive_class.is_empty() {
-        let cpp = node.reactive_class.trim().trim_end_matches(';').trim();
+        let cpp = normalize_item_access(node.reactive_class.trim().trim_end_matches(';').trim());
         lines.push(open_effect(id, &cpp));
-        lines.push(format!("{indent}    {id}->setClassName(morph::str({cpp}));"));
+        if node.dynamic_class_rules.is_empty() {
+            lines.push(format!("{indent}    {id}->setClassName(morph::str({cpp}));"));
+        } else {
+            // Fully-dynamic className: restore the build-time base style,
+            // then apply every precompiled stylesheet rule whose tokens
+            // are present — the browser cascade, token by token. This
+            // supersedes conditional-class effects for the node (the
+            // same branches are covered by token presence).
+            lines.push(format!("{indent}    std::string __morphCls = morph::str({cpp});"));
+            lines.push(format!("{indent}    {id}->setClassName(__morphCls);"));
+            lines.push(format!("{indent}    {id}->beginDynamicClassApply();"));
+            for rule in &node.dynamic_class_rules {
+                let cond = rule
+                    .required_classes
+                    .iter()
+                    .map(|t| {
+                        format!(
+                            "morphHasClassToken(__morphCls, \"{}\")",
+                            t.replace('\\', "\\\\").replace('"', "\\\"")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                lines.push(format!("{indent}    if ({cond}) {{"));
+                for (prop, val) in &rule.styles {
+                    for a in css_val_to_cpp(id, prop, val, indent) {
+                        lines.push(a);
+                    }
+                }
+                lines.push(format!("{indent}    }}"));
+            }
+            lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+            lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
+        }
         lines.push(close_effect.to_string());
     }
 
     // ── Conditional class style effects (direct condition → style) ──
-    if !node.class_conditional_effects.is_empty() {
+    // Skipped when the generic dynamic-class path above covers the node.
+    if node.dynamic_class_rules.is_empty() && !node.class_conditional_effects.is_empty() {
         for eff in &node.class_conditional_effects {
             // Conditions arrive translated from the builder (ambient state
-            // already mapped); use verbatim so C++ is never re-translated.
-            let cond_cpp = eff.condition.trim().trim_end_matches(';').trim().to_string();
+            // already mapped); use verbatim so C++ is never re-translated,
+            // except list-item member reads (`__it.name` → `__it["name"]`),
+            // which the JsValue factory binding requires.
+            let cond_cpp =
+                normalize_item_access(eff.condition.trim().trim_end_matches(';').trim());
             lines.push(open_effect(id, &cond_cpp));
             lines.push(format!("{indent}    {id}->interruptStateTransitions();"));
             lines.push(format!("{indent}    if ({cond_cpp}) {{"));
@@ -4970,6 +5123,29 @@ mod tests {
         node.node_type = "__text__".into();
         node.style.display = "block".into();
         assert_eq!(conditional_wrapper_display(&node), "CSS::Display::Inline");
+    }
+
+    #[test]
+    fn gradient_and_accent_values_emit_cpp() {
+        // Conditional/dynamic class effects route `background` through
+        // css_val_to_cpp: gradients must fill bgGradient (not drop),
+        // solids must fill bgColor and clear any gradient.
+        let grad = css_val_to_cpp(
+            "node_0001",
+            "background",
+            "linear-gradient(180deg, rgba(14, 165, 233, 0.42), rgba(3, 105, 161, 0.55))",
+            "",
+        );
+        assert!(grad.iter().any(|l| l.contains("bgGradientSet = true")), "{grad:?}");
+        assert!(grad.iter().any(|l| l.contains("bgGradient.enabled = true")), "{grad:?}");
+
+        let solid = css_val_to_cpp("node_0001", "background", "#112233", "");
+        assert!(solid.iter().any(|l| l.contains("bgGradientSet = false")), "{solid:?}");
+        assert!(solid.iter().any(|l| l.contains("bgColor[0]")), "{solid:?}");
+
+        let accent = css_val_to_cpp("node_0001", "accent-color", "#38bdf8", "");
+        assert!(accent.iter().any(|l| l.contains("accentColor[0]")), "{accent:?}");
+        assert!(accent.iter().any(|l| l.contains("accentColorSet = true")), "{accent:?}");
     }
 
     #[test]

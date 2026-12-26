@@ -167,6 +167,10 @@ inline bool parseCssLength(const std::string& s, CssLength& out)
 struct StyleBase {
     float bgColor[4] = {0,0,0,0};
     float color[4]   = {0,0,0,1};
+    // `accent-color` for range/checkbox/radio controls; unset = auto
+    // (platform default accent), painted by the control itself.
+    float accentColor[4] = {0,0,0,0};
+    bool accentColorSet = false;
     CssLength borderRadius = pxLen(0.0f);
     // Per-corner radius longhands (clockwise from top-left); unset
     // falls back to borderRadius.
@@ -182,6 +186,14 @@ struct StyleBase {
     bool marginAuto[4] = {false,false,false,false};
     CssLength explicitWidth;
     CssLength explicitHeight;
+    // Canonical `aspect-ratio` text ("16 / 9"); empty = unset. Parsed at
+    // layout time like grid track lists: a definite width transfers to
+    // an auto height (and vice versa only via preferred-size inputs,
+    // which this engine does not model).
+    std::string aspectRatio;
+    // Canonical `white-space` keyword ("normal" default when empty);
+    // "nowrap"/"pre" suppress soft wrapping (inherited, like font).
+    std::string whiteSpace;
     CssLength minWidth;
     CssLength maxWidth;
     CssLength minHeight;

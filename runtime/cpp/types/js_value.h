@@ -1379,6 +1379,16 @@ inline bool operator<=(const JsNumber& a, const JsValue& b) { return b.is_number
 inline bool operator<=(const JsValue& a, const JsNumber& b) { return a.is_number() && std::get<JsNumber>(a.inner) <= b; }
 inline bool operator>=(const JsNumber& a, const JsValue& b) { return b.is_number() && a >= std::get<JsNumber>(b.inner); }
 inline bool operator>=(const JsValue& a, const JsNumber& b) { return a.is_number() && std::get<JsNumber>(a.inner) >= b; }
+// std::string <-> JsValue equality: generated code compares signal reads
+// (`state.get()`, a std::string) against row fields (`__it["name"]`, a
+// JsValue). Without these exact overloads the comparison is ambiguous
+// between the JsString and JsNumber conversion paths. Same semantics as
+// the JsNumber forms above: only equal when the JsValue holds a string
+// with the same content.
+inline bool operator==(const std::string& a, const JsValue& b) { return b.is_string() && a == b.as_string(); }
+inline bool operator==(const JsValue& a, const std::string& b) { return a.is_string() && a.as_string() == b; }
+inline bool operator!=(const std::string& a, const JsValue& b) { return !(a == b); }
+inline bool operator!=(const JsValue& a, const std::string& b) { return !(a == b); }
 
 // std::formatter specializations for Js* types live in
 // "types/js_value_format.h" and are included by default via "js_types.h".

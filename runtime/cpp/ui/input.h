@@ -12,6 +12,8 @@
 #include <chrono>
 #include <cstring>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 class InputNode : public MorphNode {
 public:
@@ -23,7 +25,170 @@ public:
     int maxLength = 524288;
     int minLength = -1;          // -1 = unset; validation-only, never blocks typing
     bool disabled = false;
-    std::string inputType = "text";   // "text" | "password"
+    std::string inputType = "text";   // "text" | "password" | "range"
+    // ── <input type="range"> ──────────────────────────────────────
+    // Browser semantics: value sanitizes (clamp to [min,max], snap to
+    // step from min, default = midpoint), the `value` string mirrors
+    // the numeric value so `e.target.value` works for handlers, drags
+    // and arrow keys fire input/change like text edits.
+    bool isRange = false;
+    double rangeMin = 0.0;
+    double rangeMax = 100.0;
+    double rangeStep = 1.0;
+    double rangeValue = 50.0;
+
+    double sanitizeRangeValue(double v) const {
+        double lo = rangeMin, hi = rangeMax;
+        if (hi < lo) hi = lo;
+        if (std::isnan(v)) return lo;
+        v = std::clamp(v, lo, hi);
+        // The maximum is always a valid value, even off the step grid.
+        if (v >= hi) return hi;
+        double st = (rangeStep > 0.0 && !std::isnan(rangeStep)) ? rangeStep : 1.0;
+        double snapped = lo + std::round((v - lo) / st) * st;
+        if (snapped < lo) snapped = lo;
+        if (snapped > hi) snapped = hi;
+        return snapped;
+    }
+    std::string formatRangeValue() const {
+        double v = rangeValue == 0.0 ? 0.0 : rangeValue; // fold -0
+        char buf[40];
+        std::snprintf(buf, sizeof(buf), "%.10g", v);
+        return buf;
+    }
+    void syncRangeValueString() { value = formatRangeValue(); }
+    void initRange(double mn, double mx, double st) {
+        rangeMin = std::isnan(mn) ? 0.0 : mn;
+        rangeMax = std::isnan(mx) ? 100.0 : mx;
+        if (rangeMax < rangeMin) rangeMax = rangeMin;
+        rangeStep = (st > 0.0 && !std::isnan(st)) ? st : 1.0;
+        isRange = true;
+        inputType = "range";
+        rangeValue = sanitizeRangeValue(rangeMin + (rangeMax - rangeMin) * 0.5);
+        syncRangeValueString();
+        markDirty(PaintDirty);
+    }
+    // Programmatic set (controlled components): sanitizes like the DOM
+    // value IDL setter and never fires events.
+    void setRangeValue(double v) {
+        if (!isRange) return;
+        double s = sanitizeRangeValue(v);
+        bool changed = s != rangeValue;
+        rangeValue = s;
+        syncRangeValueString();
+        if (changed) markDirty(PaintDirty);
+    }
+    // ── Range geometry/paint ──────────────────────────────────────
+    static constexpr float kRangeThumbD = 16.0f;
+    static constexpr float kRangeTrackH = 4.0f;
+    struct RangeGeom {
+        float left = 0, right = 0, centerY = 0, thumbCX = 0;
+        float travel() const { return right - left - kRangeThumbD; }
+    };
+    RangeGeom rangeGeometry() const {
+        RangeGeom g;
+        float bwL = 0.0f, bwR = 0.0f, bwT = 0.0f, bwB = 0.0f;
+#ifdef MORPH_FEATURE_BORDER
+        UnitEnv env = const_cast<InputNode*>(this)->unitEnv(0.0f, nullptr);
+        bwL = getBorderWidth(style, 3, env);
+        bwR = getBorderWidth(style, 1, env);
+        bwT = getBorderWidth(style, 0, env);
+        bwB = getBorderWidth(style, 2, env);
+#endif
+        g.left = x + bwL + m_computedPadding[3];
+        g.right = x + w - bwR - m_computedPadding[1];
+        float top = y + bwT + m_computedPadding[0];
+        float bottom = y + h - bwB - m_computedPadding[2];
+        g.centerY = (top + bottom) * 0.5f;
+        float frac = (rangeMax > rangeMin)
+                         ? (float)((rangeValue - rangeMin) / (rangeMax - rangeMin))
+                         : 0.0f;
+        frac = std::clamp(frac, 0.0f, 1.0f);
+        float travel = g.travel() > 0.0f ? g.travel() : 0.0f;
+        g.thumbCX = g.left + kRangeThumbD * 0.5f + frac * travel;
+        return g;
+    }
+    double rangeValueFromX(float mx) const {
+        RangeGeom g = rangeGeometry();
+        float travel = g.travel();
+        double frac = 0.0;
+        if (travel > 0.0f)
+            frac = (double)((mx - (g.left + kRangeThumbD * 0.5f)) / travel);
+        else
+            frac = mx < g.thumbCX ? 0.0 : 1.0;
+        frac = std::clamp(frac, 0.0, 1.0);
+        return rangeMin + frac * (rangeMax - rangeMin);
+    }
+    void rangeColors(float track[4], float fill[4], float thumb[4]) const {
+        float dim = disabled ? 0.45f : 1.0f;
+        if (style.accentColorSet) {
+            for (int i = 0; i < 4; i++) {
+                fill[i] = style.accentColor[i];
+                thumb[i] = style.accentColor[i];
+                track[i] = style.accentColor[i];
+            }
+            track[3] *= 0.30f;
+        } else {
+            float tc[4] = {0.72f, 0.72f, 0.72f, 1.0f};
+            float fc[4] = {0.42f, 0.42f, 0.42f, 1.0f};
+            float uc[4] = {0.94f, 0.94f, 0.94f, 1.0f};
+            memcpy(track, tc, sizeof(float) * 4);
+            memcpy(fill, fc, sizeof(float) * 4);
+            memcpy(thumb, uc, sizeof(float) * 4);
+        }
+        track[3] *= dim;
+        fill[3] *= dim;
+        thumb[3] *= dim;
+    }
+    void appendRangeOps(float sx, float sy, float sw, float sh) {
+        (void)sx; (void)sy; (void)sw; (void)sh;
+        RangeGeom g = rangeGeometry();
+        float track[4], fill[4], thumb[4];
+        rangeColors(track, fill, thumb);
+        float trackW = g.right - g.left;
+        if (trackW <= 0.0f) return;
+        float tr[4] = {kRangeTrackH * 0.5f, kRangeTrackH * 0.5f,
+                       kRangeTrackH * 0.5f, kRangeTrackH * 0.5f};
+        float fillW = g.thumbCX - g.left;
+        DrawOp trackOp;
+        trackOp.setRounded(g.left, g.centerY - kRangeTrackH * 0.5f, trackW,
+                           kRangeTrackH, tr, track);
+        m_displayList.push_back(trackOp);
+        if (fillW > 0.0f) {
+            DrawOp fillOp;
+            fillOp.setRounded(g.left, g.centerY - kRangeTrackH * 0.5f, fillW,
+                              kRangeTrackH, tr, fill);
+            m_displayList.push_back(fillOp);
+        }
+        float ur[4] = {kRangeThumbD * 0.5f, kRangeThumbD * 0.5f,
+                       kRangeThumbD * 0.5f, kRangeThumbD * 0.5f};
+        DrawOp thumbOp;
+        thumbOp.setRounded(g.thumbCX - kRangeThumbD * 0.5f,
+                           g.centerY - kRangeThumbD * 0.5f, kRangeThumbD,
+                           kRangeThumbD, ur, thumb);
+        m_displayList.push_back(thumbOp);
+    }
+    void drawRangeDirect(Renderer& r, float sx, float sy, float sw, float sh) {
+        (void)sx; (void)sy; (void)sw; (void)sh;
+        RangeGeom g = rangeGeometry();
+        float track[4], fill[4], thumb[4];
+        rangeColors(track, fill, thumb);
+        float trackW = g.right - g.left;
+        if (trackW <= 0.0f) return;
+        float tr[4] = {kRangeTrackH * 0.5f, kRangeTrackH * 0.5f,
+                       kRangeTrackH * 0.5f, kRangeTrackH * 0.5f};
+        r.drawRoundedRect(g.left, g.centerY - kRangeTrackH * 0.5f, trackW,
+                          kRangeTrackH, tr, track);
+        float fillW = g.thumbCX - g.left;
+        if (fillW > 0.0f)
+            r.drawRoundedRect(g.left, g.centerY - kRangeTrackH * 0.5f, fillW,
+                              kRangeTrackH, tr, fill);
+        float ur[4] = {kRangeThumbD * 0.5f, kRangeThumbD * 0.5f,
+                       kRangeThumbD * 0.5f, kRangeThumbD * 0.5f};
+        r.drawRoundedRect(g.thumbCX - kRangeThumbD * 0.5f,
+                          g.centerY - kRangeThumbD * 0.5f, kRangeThumbD,
+                          kRangeThumbD, ur, thumb);
+    }
     // ── <textarea> ────────────────────────────────────────────────
     // Multiline mode shares this editor's selection/undo/clipboard code;
     // only layout and rendering branch. Fixed-height box with soft word
@@ -198,6 +363,13 @@ public:
     }
 
     void setValue(const std::string& v) {
+        if (isRange) {
+            char* end = nullptr;
+            double parsed = std::strtod(v.c_str(), &end);
+            if (end != v.c_str())
+                setRangeValue(parsed);
+            return;
+        }
         // Sanitize + cap to browser limit to prevent OOM via JS/IPC.
         std::string nv = sanitizeValue(v);
         if (utf16Length(nv) > BROWSER_MAX_LENGTH) nv = truncateUTF16(nv, BROWSER_MAX_LENGTH);
@@ -358,6 +530,7 @@ public:
     std::chrono::steady_clock::time_point m_lastUpdate{};
     bool m_caretOn = true;
     bool m_dragSelecting = false;
+    bool m_rangeDragging = false;
 #ifdef MORPH_FEATURE_TEXTAREA
     // Vertical scrollbar drag (multiline): offset from thumb top to grab
     // point, so the thumb never jumps when the drag starts.
@@ -487,6 +660,25 @@ public:
 
     virtual bool onKeyEvent(const MorphEvent& e) override {
         if (disabled) return false;
+        if (isRange) {
+            double step = rangeStep > 0.0 ? rangeStep : 1.0;
+            double span = rangeMax - rangeMin;
+            if (keyIs(e.key, "left") || keyIs(e.key, "arrowleft") ||
+                keyIs(e.key, "down") || keyIs(e.key, "arrowdown")) {
+                setRangeFromUserValue(rangeValue - step);
+                return true;
+            }
+            if (keyIs(e.key, "right") || keyIs(e.key, "arrowright") ||
+                keyIs(e.key, "up") || keyIs(e.key, "arrowup")) {
+                setRangeFromUserValue(rangeValue + step);
+                return true;
+            }
+            if (keyIs(e.key, "home")) { setRangeFromUserValue(rangeMin); return true; }
+            if (keyIs(e.key, "end")) { setRangeFromUserValue(rangeMax); return true; }
+            if (keyIs(e.key, "pageup")) { setRangeFromUserValue(rangeValue + span * 0.1); return true; }
+            if (keyIs(e.key, "pagedown")) { setRangeFromUserValue(rangeValue - span * 0.1); return true; }
+            return false; // let global keydown handlers see other keys
+        }
         const std::string& k = e.key;
         bool ctrl = (e.mods & 0x02) != 0;   // GLFW_MOD_CONTROL
         bool shift = (e.mods & 0x01) != 0;  // GLFW_MOD_SHIFT
@@ -573,6 +765,7 @@ public:
     }
 
     virtual void onTextChar(unsigned int codepoint) override {
+        if (isRange) return;
         // Reject C0 controls, DEL and UTF-16 surrogates (never valid scalars).
         if (disabled || codepoint < 0x20 || codepoint == 0x7F ||
             (codepoint >= 0xD800 && codepoint <= 0xDFFF))
@@ -587,6 +780,7 @@ public:
         // otherwise the global mouse capture would stay stuck on this node.
         if (e.type == EventType::MouseUp) {
             m_dragSelecting = false;
+            m_rangeDragging = false;
             m_wordDragMode = false;
 #ifdef MORPH_FEATURE_TEXTAREA
             m_sbDragging = false;
@@ -622,6 +816,13 @@ public:
                 return true;
             }
             if (e.type == EventType::MouseDown) {
+                if (isRange) {
+                    m_rangeDragging = true;
+                    MorphNode::s_mouseCapture = this;
+                    setRangeFromUserValue(rangeValueFromX(e.x));
+                    if (!isAlive(this)) return true;
+                    return true;
+                }
 #ifdef MORPH_FEATURE_TEXTAREA
                 // Trailing scrollbar: thumb drag / track jump, never a
                 // caret placement.
@@ -662,6 +863,11 @@ public:
                 return true;
             }
 #endif
+            else if (e.type == EventType::MouseMove && isRange && m_rangeDragging) {
+                setRangeFromUserValue(rangeValueFromX(e.x));
+                if (!isAlive(this)) return true;
+                return true;
+            }
             else if (e.type == EventType::MouseMove && m_dragSelecting) {
                 if (multiline) {
                     float left, top, right, bottom;
@@ -685,6 +891,7 @@ public:
 
     virtual void update(float dt) override {
         MorphNode::update(dt);
+        if (isRange) return; // no caret to blink
         // Wall-clock delta for edit idle/undo grouping. `dt` can be 0 on the
         // first pump after the main loop blocked for a long time, but the
         // user's pause still has to count.
@@ -1084,6 +1291,7 @@ public:
     // placeholder text + selection highlight + caret directly, clipped to
     // the content box.
     void drawTextAndCaret(Renderer& r) {
+        if (isRange) return;
         computeTextLayout(r);
 
         if (multiline) {
@@ -1149,6 +1357,7 @@ public:
     // + caret ride FlatRenderNode overlay fields drawn by renderNode between
     // this node's background and its text, clipped to the content box.
     int flattenExtra(RenderFrame& frame, FlatRenderNode& fn) override {
+        if (isRange) return 0; // track/thumb ride the display list
         fn.clipText = true;
         fn.caretY = m_caretYPos;
         fn.caretH = m_overlayH;
@@ -1226,13 +1435,19 @@ public:
         m_displayList.push_back(bg);
 #endif
 
+        if (isRange)
+            appendRangeOps(sx, sy, sw, sh);
+
 #ifdef MORPH_FEATURE_INPUT
-        // Text layout cache for flattenExtra; selection/caret ride the
-        // FlatRenderNode overlay fields (see flattenExtra).
-        computeTextLayout(r);
+        if (!isRange)
+        {
+            // Text layout cache for flattenExtra; selection/caret ride the
+            // FlatRenderNode overlay fields (see flattenExtra).
+            computeTextLayout(r);
 #ifdef MORPH_FEATURE_TEXTAREA
-        appendTextScrollbarOps();
+            appendTextScrollbarOps();
 #endif
+        }
 #endif
     }
 
@@ -1451,6 +1666,15 @@ public:
         }
 #endif
 #endif
+        if (isRange) {
+            drawRangeDirect(r, sx, sy, sw, sh);
+            for (auto* child : children)
+                child->draw(r);
+#ifdef MORPH_FEATURE_TRANSFORM
+            if (pushedSelf) r.popTransform();
+#endif
+            return;
+        }
 #ifdef MORPH_FEATURE_SCROLL
         if (scrollsVertically(sh) || scrollsHorizontally(sw)) {
 #ifdef MORPH_FEATURE_TRANSFORM
@@ -1581,6 +1805,18 @@ private:
         if (onChange) onChange(evt);
         if (!isAlive(this)) return false;
         return true;
+    }
+
+    // User-driven range set (drag/keyboard): sanitizes, mirrors the
+    // value string, fires input+change like a text edit. Callers must
+    // not touch `this` afterwards without an isAlive check.
+    void setRangeFromUserValue(double v) {
+        double s = sanitizeRangeValue(v);
+        if (s == rangeValue) return;
+        rangeValue = s;
+        syncRangeValueString();
+        markDirty(PaintDirty);
+        fireValueEvents("input");
     }
 
     bool valueChanged() {

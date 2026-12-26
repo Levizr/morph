@@ -11,9 +11,195 @@
 // Out of scope (documented): subgrid (rejected at parse), baseline
 // alignment (maps to start), `order` (DOM order, like flex here).
 
+// Translate-placement helpers live outside the GRID guard: the flex
+// branch uses them too, and flex-only builds must still compile.
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace grid_layout
+{
+
+// ── Translate placement (perf) ───────────────────────────────────
+// Measure passes lay items out at (0,0); placing them used to lay the
+// whole subtree out again at the final origin — container nesting
+// multiplied that into ~100x redundant layout calls per frame.
+// When the measured size already equals the placed size, shifting
+// the subtree rects is equivalent and far cheaper. Only used when
+// the subtree's layout cannot depend on the containing block beyond
+// a uniform shift: no %-lengths (base differs measure vs place), no
+// out-of-flow or sticky boxes (anchored elsewhere), no transforms or
+// transitions (own-box/animation state).
+static bool subtreeFreelyTranslatable(MorphNode* n)
+{
+    std::vector<MorphNode*> stack{n};
+    while (!stack.empty())
+    {
+        MorphNode* c = stack.back();
+        stack.pop_back();
+        auto pct = [](const CssLength& l) { return l.isSet() && l.isPercent(); };
+        if (pct(c->style.explicitWidth) || pct(c->style.explicitHeight)
+            || pct(c->style.minWidth) || pct(c->style.minHeight)
+            || pct(c->style.maxWidth) || pct(c->style.maxHeight))
+            return false;
+        for (int i = 0; i < 4; i++)
+            if (pct(c->style.margin[i]) || pct(c->style.padding[i]))
+                return false;
+#ifdef MORPH_FEATURE_POSITION
+        if (c->style.position == CSS::Position::Absolute
+            || c->style.position == CSS::Position::Fixed
+            || c->style.position == CSS::Position::Sticky)
+            return false;
+#endif
+#ifdef MORPH_FEATURE_TRANSFORM
+        if (c->style.transformSet)
+            return false;
+#endif
+        if (c->m_isTransitioning || c->m_hasLayoutTransition)
+            return false;
+        for (auto* ch : c->children)
+            stack.push_back(ch);
+    }
+    return true;
+}
+
+static void translateSubtree(MorphNode* n, float dx, float dy)
+{
+    std::vector<MorphNode*> stack{n};
+    while (!stack.empty())
+    {
+        MorphNode* c = stack.back();
+        stack.pop_back();
+        c->x += dx;
+        c->y += dy;
+#ifdef MORPH_FEATURE_POSITION
+        c->m_flowX += dx;
+        c->m_flowY += dy;
+        c->m_staticX += dx;
+        c->m_staticY += dy;
+#endif
+        for (auto& frag : c->m_frags)
+        {
+            frag.x += dx;
+            frag.y += dy;
+        }
+        for (auto* ch : c->children)
+            stack.push_back(ch);
+    }
+}
+
+// True when no node in the subtree carries layout/style dirtiness
+// (paint-only dirtiness ignored: it never changes sizes).
+static bool subtreeLayoutClean(MorphNode* n)
+{
+    std::vector<MorphNode*> stack{n};
+    while (!stack.empty())
+    {
+        MorphNode* c = stack.back();
+        stack.pop_back();
+        if (c->isDirty(LayoutDirty) || c->isDirty(StyleDirty) || c->isDirty(SubtreeDirty))
+            return false;
+        for (auto* ch : c->children)
+            stack.push_back(ch);
+    }
+    return true;
+}
+
+// A clean subtree last measured at identical constraints (available
+// size + viewport size, which drive vw/vh units) keeps its rects;
+// re-measuring it would only reproduce them.
+static bool measureReusable(MorphNode* c, float w, float h)
+{
+    // Inherited-font guard for version-based reuse: an ancestor with
+    // pending layout/style dirtiness may be changing font metrics
+    // under this subtree (version bumps walk up, not down). The
+    // definite-size path below is immune (parent-assigned size).
+    auto fontOk = [&]() {
+        if (c->m_computedFontSize < 0.0f)
+            return false;
+        for (MorphNode* a = c->parent; a; a = a->parent)
+            if (a->isDirty(LayoutDirty) || a->isDirty(StyleDirty))
+                return false;
+        return true;
+    };
+    for (int slot = 0; slot < 2; slot++)
+    {
+        float sW = slot == 0 ? c->m_lastMeasureW : c->m_lastMeasureW2;
+        float sH = slot == 0 ? c->m_lastMeasureH : c->m_lastMeasureH2;
+        float sResW = slot == 0 ? c->m_lastMeasureResW : c->m_lastMeasureResW2;
+        float sResH = slot == 0 ? c->m_lastMeasureResH : c->m_lastMeasureResH2;
+        // Slot 1 is an older measure: the node's live w/h (and text
+        // lines) belong to whichever layout ran last, so a slot-1 hit
+        // is only valid when it produced the identical box.
+        if (slot == 1 && !(sResW == c->w && sResH == c->h))
+            continue;
+        uint32_t sVer = slot == 0 ? c->m_measureVersion : c->m_measureVersion2;
+        if (sVer != c->m_layoutVersion)
+            continue;
+#ifdef MORPH_FEATURE_POSITION
+        float sWinW = slot == 0 ? c->m_lastMeasureWinW : c->m_lastMeasureWinW2;
+        float sWinH = slot == 0 ? c->m_lastMeasureWinH : c->m_lastMeasureWinH2;
+        if (!(std::fabs(sWinW - c->m_winW) < 0.01f
+              && std::fabs(sWinH - c->m_winH) < 0.01f))
+            continue;
+#endif
+        if (!fontOk())
+            continue;
+        bool exactW = std::fabs(sW - w) < 0.01f;
+        bool exactH = std::fabs(sH - h) < 0.01f;
+        if (exactW && exactH)
+            return true;
+        // Relaxed reuse: neither the stored nor the requested width
+        // constrained the stored result (stored width strictly above
+        // the produced width = unwrapped/unclamped then; requested
+        // width at/above the produced width = unconstrained now),
+        // with no %-lengths in the subtree that could re-resolve
+        // differently. Height here is the unconstrained (0) axis at
+        // the gather sites.
+        if (h == 0.0f && sH == 0.0f && sW > sResW + 0.01f
+            && w >= sResW - 0.01f && subtreeFreelyTranslatable(c))
+            return true;
+    }
+    // Definite outer size (flex pin or grid stretch assigned by the
+    // parent): the measured size cannot depend on dirty content, so
+    // re-measuring a dirty-path subtree would only reproduce it. This
+    // is what stops ancestor gathers from re-laying-out the whole
+    // subtree at (0,0) on every interaction frame.
+    bool defW = c->m_flexUsedWidth >= 0.0f || c->m_gridStretchW;
+    bool defH = c->m_flexUsedHeight >= 0.0f || c->m_gridStretchH;
+    return defW && defH;
+}
+
+static void storeMeasure(MorphNode* c, float w, float h)
+{
+    // Shift slot 0 into slot 1 (multi-site measures at different
+    // constraints within a pass keep both results resident).
+    c->m_measureVersion2 = c->m_measureVersion;
+    c->m_lastMeasureW2 = c->m_lastMeasureW;
+    c->m_lastMeasureH2 = c->m_lastMeasureH;
+    c->m_lastMeasureResW2 = c->m_lastMeasureResW;
+    c->m_lastMeasureResH2 = c->m_lastMeasureResH;
+#ifdef MORPH_FEATURE_POSITION
+    c->m_lastMeasureWinW2 = c->m_lastMeasureWinW;
+    c->m_lastMeasureWinH2 = c->m_lastMeasureWinH;
+    c->m_lastMeasureWinW = c->m_winW;
+    c->m_lastMeasureWinH = c->m_winH;
+#endif
+    c->m_measureVersion = c->m_layoutVersion;
+    c->m_lastMeasureW = w;
+    c->m_lastMeasureH = h;
+    c->m_lastMeasureResW = c->w;
+    c->m_lastMeasureResH = c->h;
+}
+
+} // namespace grid_layout
+
 #ifdef MORPH_FEATURE_GRID
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -369,11 +555,40 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
         int spanC = 1, spanR = 1;
     };
     std::vector<WorkItem> items;
-    for (auto* c : normal)
-    {
+    // A layout-transparent wrapper (the keyed ListContainer) has no box
+    // of its own. Flatten its in-flow children into this grid as items
+    // so cards flow through the real tracks, matching a browser's
+    // direct-child DOM (mirrors the flex branch). Out-of-flow
+    // descendants keep the wrapper as their containing block, so
+    // leave those wrappers in the normal item path.
+    std::vector<MorphNode*> transparentWrappers;
+    std::function<bool(MorphNode*)> canFlatten = [&](MorphNode* n) {
+        for (auto* gc : n->children) {
+            if (gc->style.display == CSS::Display::None)
+                continue;
+#ifdef MORPH_FEATURE_POSITION
+            if (gc->style.position == CSS::Position::Absolute
+                || gc->style.position == CSS::Position::Fixed)
+                return false;
+#endif
+            if (gc->isLayoutTransparent() && !canFlatten(gc))
+                return false;
+        }
+        return true;
+    };
+    std::function<void(MorphNode*)> gatherItem = [&](MorphNode* c) {
+        if (c->isLayoutTransparent() && canFlatten(c)) {
+            transparentWrappers.push_back(c);
+            for (auto* gc : c->children) {
+                if (gc->style.display == CSS::Display::None)
+                    continue;
+                gatherItem(gc);
+            }
+            return;
+        }
         if (c->isWhitespaceOnly())
         {
-            continue;
+            return;
         }
         // Measure pass (mirrors the flex branch): provisional layout, then
         // intrinsic content size. Clear any previously injected stretch
@@ -388,7 +603,11 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             c->style.explicitHeight.value = -1e9f;
             c->m_gridStretchH = false;
         }
-        c->layout(0.0f, 0.0f, cw > 0.0f ? cw : 0.0f, 0.0f, r);
+        if (!measureReusable(c, cw > 0.0f ? cw : 0.0f, 0.0f))
+        {
+            c->layout(0.0f, 0.0f, cw > 0.0f ? cw : 0.0f, 0.0f, r);
+            storeMeasure(c, cw > 0.0f ? cw : 0.0f, 0.0f);
+        }
         float cW = c->contentWidth(r);
         if (cW < 0.0f)
         {
@@ -451,7 +670,9 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
         splitPlacement(c->style.gridRow, it.rsL, it.reL);
         it.area = c->style.gridArea;
         items.push_back(it);
-    }
+    };
+    for (auto* c : normal)
+        gatherItem(c);
 
     // auto-fill/fit expansion needs the inner width: expand repeats in the
     // column list (rows rarely repeat-auto; same helper both axes).
@@ -1273,7 +1494,11 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             // Definite heights don't need measuring.
             if (!it.node->style.explicitHeight.isSet())
             {
-                it.node->layout(0.0f, 0.0f, w, heightDefinite ? ch : 0.0f, r);
+                if (!measureReusable(it.node, w, heightDefinite ? ch : 0.0f))
+                {
+                    it.node->layout(0.0f, 0.0f, w, heightDefinite ? ch : 0.0f, r);
+                    storeMeasure(it.node, w, heightDefinite ? ch : 0.0f);
+                }
                 it.contentH = it.node->h > 0.0f ? it.node->h : 0.0f;
             }
         }
@@ -1293,6 +1518,13 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
     // Track starts (content-box relative) + content distribution.
     std::vector<float> colStarts(nCols, 0.0f), rowStarts(nRows, 0.0f);
     computeStarts(colStarts, colSizes, colCollapsed, nCols, colGap, 0.0f, 0.0f);
+    // Rows too: distributeContent below recomputes starts when it
+    // actually distributes free space, but early-returns (leaving the
+    // zero-initialized starts) when free <= 0 — exactly the common
+    // definite case where `fr` tracks fill the container precisely.
+    // Without this, every row past the first starts at 0 and overlaps
+    // the first row.
+    computeStarts(rowStarts, rowSizes, rowCollapsed, nRows, rowGap, 0.0f, 0.0f);
     // Align-content/justify-content: free space distribution. `stretch`
     // grows auto-sized tracks (verified vs Chrome); fixed-only grids
     // pack like `start`.
@@ -1606,6 +1838,24 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
         }
         bool widthSet = c->style.explicitWidth.isSet();
         bool heightSet = c->style.explicitHeight.isSet();
+        // Padding/border allowance for resolving %-sizes against the
+        // area (content-box sizes ignore the allowance, like layout()).
+        float padBorW = 0.0f, padBorH = 0.0f;
+        bool borderBox = false;
+        {
+            UnitEnv cEnv = c->unitEnv(cw, r);
+            padBorW = resolveUnits(c->style.padding[3], cEnv) +
+                      resolveUnits(c->style.padding[1], cEnv);
+            padBorH = resolveUnits(c->style.padding[0], cEnv) +
+                      resolveUnits(c->style.padding[2], cEnv);
+#ifdef MORPH_FEATURE_BORDER
+            padBorW += getBorderWidth(c->style, 3, cEnv) + getBorderWidth(c->style, 1, cEnv);
+            padBorH += getBorderWidth(c->style, 0, cEnv) + getBorderWidth(c->style, 2, cEnv);
+#endif
+#ifdef MORPH_FEATURE_BORDER_BOX
+            borderBox = (c->style.boxSizing == CSS::BoxSizing::BorderBox);
+#endif
+        }
         float fw = iw, fh = ih;
         if (jv != 0 || widthSet)
         {
@@ -1614,8 +1864,22 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             // smaller area, verified vs Chrome).
             if (widthSet)
             {
-                // Explicit widths were honored in the measure pass.
-                fw = c->w;
+                if (c->style.explicitWidth.isPercent())
+                {
+                    // `%` resolves against the grid area. The measure
+                    // pass resolved it against the container width, so
+                    // the measured size is wrong whenever the area is
+                    // narrower (or wider) than the container.
+                    UnitEnv wEnv = c->unitEnv(cw, r);
+                    wEnv.pctBase = iw;
+                    float v = resolveUnits(c->style.explicitWidth, wEnv);
+                    fw = borderBox ? v : v + padBorW;
+                }
+                else
+                {
+                    // Explicit widths were honored in the measure pass.
+                    fw = c->w;
+                }
             }
             else
             {
@@ -1628,7 +1892,18 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
         }
         if (av != 0 || heightSet)
         {
-            if (heightSet)
+            if (heightSet && c->style.explicitHeight.isPercent())
+            {
+                // `%` resolves against the grid area (see width above).
+                // The measure pass ran with parentH = 0, so a percent
+                // height measured as content height; using it here
+                // would defeat definite `fr` tracks entirely.
+                UnitEnv hEnv = c->unitEnv(cw, r);
+                hEnv.pctBase = ih;
+                float v = resolveUnits(c->style.explicitHeight, hEnv);
+                fh = borderBox ? v : v + padBorH;
+            }
+            else if (heightSet)
             {
                 fh = c->h;
             }
@@ -1692,16 +1967,69 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
                 fy = ay + mt + free;
             }
         }
-        c->layout(fx, fy, fw, fh, r);
+        // Stretched auto-sized items get their definite area size
+        // injected before layout (like flex pinning), so %-heights
+        // and fr tracks inside resolve in this pass instead of
+        // collapsing to content height until a later relayout.
+        // Author min/max the area would violate keep the item's own
+        // sizing (only px min/max can be compared here; anything else
+        // blocks forcing).
+        auto axisForceOk = [](const CssLength& mn, const CssLength& mx, float area) {
+            if (mn.isSet() && (mn.isPercent() || mn.unit != LengthUnit::Px || mn.value > area))
+                return false;
+            if (mx.isSet()
+                && (mx.isPercent() || mx.unit != LengthUnit::Px || mx.value < area))
+                return false;
+            return true;
+        };
+        bool stretchW = (jv == 0 && !widthSet
+                         && axisForceOk(c->style.minWidth, c->style.maxWidth, fw));
+        bool stretchH =
+            (av == 0 && !heightSet && axisForceOk(c->style.minHeight, c->style.maxHeight, fh));
+        if (stretchW)
+        {
+            float ehW = borderBox ? fw : fw - padBorW;
+            if (ehW < 0.0f)
+                ehW = 0.0f;
+            c->style.explicitWidth = pxLen(ehW);
+            c->m_gridStretchW = true;
+        }
+        if (stretchH)
+        {
+            float ehH = borderBox ? fh : fh - padBorH;
+            if (ehH < 0.0f)
+                ehH = 0.0f;
+            c->style.explicitHeight = pxLen(ehH);
+            c->m_gridStretchH = true;
+        }
+        // Place by translation when the measure passes already laid
+        // this subtree out at exactly the placed size (see
+        // subtreeFreelyTranslatable). Measure origin is (0,0) with
+        // margins applied; the place origin adds fx/fy plus margins.
+        if (!stretchW && !stretchH && std::fabs(c->w - fw) < 0.01f
+            && std::fabs(c->h - fh) < 0.01f && subtreeFreelyTranslatable(c))
+        {
+            translateSubtree(c, fx + ml - c->x, fy + mt - c->y);
+            c->markDirty(PaintDirty);
+        }
+        else
+        {
+            c->layoutChildPlaced(c, fx, fy, fw, fh, r);
+        }
         // Stretch fills the area exactly — even overriding an explicit
         // size (verified vs Chrome; grid differs from flex here).
-        // Larger content overflows (min-width:auto), never shrinks.
+        // An auto-sized stretched item also takes the area size as its
+        // box when its content is larger (content overflows the box;
+        // author min/max already clamped the layout above, so only
+        // unset-min/max axes are forced here). Without this the item
+        // keeps its content height and paints over following rows
+        // even when its own overflow clips — the box must be the area.
         // Persist into style (not just the member): later standalone
         // relayouts of this child must recompute the stretched size
         // instead of collapsing to content height. Stored as a
         // content-box value (layout adds padding/border back for
         // content-box sizing), so the relayout lands on the same box.
-        if ((jv == 0 && c->w < fw) || (av == 0 && c->h < fh))
+        if ((jv == 0 && c->w < fw) || (av == 0 && c->h < fh) || stretchW || stretchH)
         {
             UnitEnv cEnv = c->unitEnv(cw, r);
             float cpl = resolveUnits(c->style.padding[3], cEnv);
@@ -1720,7 +2048,7 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
 #ifdef MORPH_FEATURE_BORDER_BOX
             borderBox = (c->style.boxSizing == CSS::BoxSizing::BorderBox);
 #endif
-            if (jv == 0 && c->w < fw)
+            if (stretchW || (jv == 0 && c->w < fw))
             {
                 c->w = fw;
                 float ehW = borderBox ? fw : fw - cpl - cpr - cbwL - cbwR;
@@ -1731,7 +2059,7 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
                 c->style.explicitWidth = pxLen(ehW);
                 c->m_gridStretchW = true;
             }
-            if (av == 0 && c->h < fh)
+            if (stretchH || (av == 0 && c->h < fh))
             {
                 c->h = fh;
                 float ehH = borderBox ? fh : fh - cpt - cpb - cbwT - cbwB;
@@ -1742,6 +2070,13 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
                 c->style.explicitHeight = pxLen(ehH);
                 c->m_gridStretchH = true;
             }
+        }
+        // Stretch persistence above mutates w/h after placement; keep
+        // the placement slot's produced box in sync (see flex branch).
+        if (c->m_placeSlotW > -1e8f)
+        {
+            c->m_placePostW = c->w;
+            c->m_placePostH = c->h;
         }
         float cb = c->y + c->h + (it.mbAuto ? 0.0f : it.mb);
         if (cb > maxBottom)
@@ -1754,6 +2089,64 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             maxRight = rb;
         }
     }
+    // Rebuild each transparent wrapper's box from the items it owns
+    // (mirrors the flex branch; innermost first). The wrapper paints
+    // nothing; the box exists for hit testing and clipping.
+    for (auto it = transparentWrappers.rbegin(); it != transparentWrappers.rend(); ++it)
+    {
+        MorphNode* wrapper = *it;
+        bool any = false;
+        float ux0 = 0.0f, uy0 = 0.0f, ux1 = 0.0f, uy1 = 0.0f;
+        for (auto* c : wrapper->children)
+        {
+            if (c->style.display == CSS::Display::None)
+                continue;
+            if (c->isWhitespaceOnly())
+                continue;
+            if (!any)
+            {
+                ux0 = c->x;
+                uy0 = c->y;
+                ux1 = c->x + c->w;
+                uy1 = c->y + c->h;
+                any = true;
+            }
+            else
+            {
+                if (c->x < ux0)
+                    ux0 = c->x;
+                if (c->y < uy0)
+                    uy0 = c->y;
+                if (c->x + c->w > ux1)
+                    ux1 = c->x + c->w;
+                if (c->y + c->h > uy1)
+                    uy1 = c->y + c->h;
+            }
+        }
+        if (any)
+        {
+            wrapper->x = ux0;
+            wrapper->y = uy0;
+            wrapper->w = ux1 - ux0;
+            wrapper->h = uy1 - uy0;
+        }
+        else
+        {
+            wrapper->x = cx;
+            wrapper->y = cy;
+            wrapper->w = 0.0f;
+            wrapper->h = 0.0f;
+        }
+        wrapper->contentW = wrapper->w;
+        wrapper->contentH = wrapper->h;
+        wrapper->clearDirty(LayoutDirty);
+        wrapper->clearDirty(StyleDirty);
+        wrapper->clearDirty(SubtreeDirty);
+        wrapper->markDirty(PaintDirty);
+        for (auto* c : wrapper->children)
+            c->markDirty(PaintDirty);
+    }
+
 }
 
 } // namespace grid_layout

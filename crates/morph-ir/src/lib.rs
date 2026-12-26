@@ -27,7 +27,8 @@ pub use grid::{
     GridLine, GridRepeatCount, GridTrackList, GridTrackMax, GridTrackMin, GridTrackSize,
 };
 pub use node::{
-    IRAnimation, IRConditionalClassEffect, IREvent, IRKeyframe, IRMediaStyle, IRNode, IRWindow,
+    IRAnimation, IRConditionalClassEffect, IRDynamicClassRule, IREvent, IRKeyframe, IRMediaStyle,
+    IRNode, IRWindow,
 };
 pub use serializer::IRSerializer;
 pub use shadow::{IRBoxShadow, MAX_BOX_SHADOWS};

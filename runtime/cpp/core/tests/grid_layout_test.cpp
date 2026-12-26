@@ -392,8 +392,41 @@ static void testSpaceBetween()
     CHECK(near(items[2]->x, 500.0f), "space-between last x");
 }
 
+// Regression: definite-height grid whose fr row fills the container
+// exactly (free space == 0 after distribution). Row starts were never
+// computed on that path (distributeContent early-returns), so every
+// row past the first started at 0 and overlapped the first row.
+static void testDefiniteFrRowsFillExactly()
+{
+    LayoutNode* g = makeGrid("1fr", "1fr 250", 6.0f);
+    g->style.explicitHeight.value = 539.0f;
+    LayoutNode* top = makeItem();
+    LayoutNode* bottom = makeItem();
+    attach(g, top);
+    attach(g, bottom);
+    layoutRoot(g, 788.0f);
+    CHECK(near(top->y, 0.0f), "definite fr row0 y");
+    CHECK(near(top->h, 283.0f), "definite fr row0 h");
+    CHECK(near(bottom->y, 289.0f), "definite fr row1 y");
+    CHECK(near(bottom->h, 250.0f), "definite fr row1 h");
+}
+
+// aspect-ratio transfers a definite width to an auto height.
+static void testAspectRatioTransfersToHeight()
+{
+    LayoutNode* root = new LayoutNode();
+    LayoutNode* box = makeItem(160.0f);
+    box->style.aspectRatio = "16 / 9";
+    attach(root, box);
+    layoutRoot(root);
+    CHECK(near(box->w, 160.0f), "aspect w");
+    CHECK(near(box->h, 90.0f), "aspect h from width");
+}
+
 int main()
 {
+    testDefiniteFrRowsFillExactly();
+    testAspectRatioTransfersToHeight();
     testFrTracks();
     testGap();
     testSpans();

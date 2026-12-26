@@ -170,6 +170,10 @@ impl IRSerializer {
             s.bg_gradient.as_ref().map_or(Value::Null, Self::gradient),
         );
         out.insert("bg_gradient_set".to_string(), Value::from(s.bg_gradient.is_some()));
+        out.insert(
+            "accent_color".to_string(),
+            s.accent_color.map_or(Value::Null, |c| floats(&c)),
+        );
         out.insert("color".to_string(), floats(&s.color));
         out.insert("width".to_string(), opt_length(s.width));
         out.insert("min_width".to_string(), opt_length(s.min_width));
@@ -177,6 +181,11 @@ impl IRSerializer {
         out.insert("height".to_string(), opt_length(s.height));
         out.insert("min_height".to_string(), opt_length(s.min_height));
         out.insert("max_height".to_string(), opt_length(s.max_height));
+        out.insert(
+            "aspect_ratio".to_string(),
+            s.aspect_ratio.as_ref().map_or(Value::Null, |v| Value::String(v.clone())),
+        );
+        out.insert("white_space".to_string(), Value::String(s.white_space.clone()));
         out.insert("margin".to_string(), lengths(&s.margin));
         out.insert(
             "margin_auto".to_string(),
@@ -600,6 +609,37 @@ impl IRSerializer {
         }
         if !n.reactive_class.is_empty() {
             out.insert("reactive_class".to_string(), Value::String(n.reactive_class.clone()));
+        }
+        if !n.dynamic_class_rules.is_empty() {
+            out.insert(
+                "dynamic_class_rules".to_string(),
+                Value::Array(
+                    n.dynamic_class_rules
+                        .iter()
+                        .map(|r| {
+                            Value::Array(vec![
+                                Value::Array(
+                                    r.required_classes
+                                        .iter()
+                                        .map(|c| Value::String(c.clone()))
+                                        .collect(),
+                                ),
+                                Value::Array(
+                                    r.styles
+                                        .iter()
+                                        .map(|(p, v)| {
+                                            Value::Array(vec![
+                                                Value::String(p.clone()),
+                                                Value::String(v.clone()),
+                                            ])
+                                        })
+                                        .collect(),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            );
         }
         if !n.reactive_style.is_empty() {
             out.insert("reactive_style".to_string(), string_map(&n.reactive_style));

@@ -1010,6 +1010,9 @@ MorphWindow::~MorphWindow()
         // (member destruction) or on a foreign context would free the
         // surviving windows' same-numbered objects.
         glfwMakeContextCurrent(m_handle);
+#ifdef MORPH_SOKOL_PRESENT
+        m_sokolRenderer.shutdown();
+#endif
         m_renderer.shutdown();
 #ifdef MORPH_RENDERER_FORGE
         forge::forgetWindow(*this);
@@ -1103,6 +1106,23 @@ void MorphWindow::commitFrame()
     {
         return;
     }
+#ifdef MORPH_SOKOL_PRESENT
+    // Forge-on-sokol is a later phase: retained tiles/layers are GL
+    // objects. Until then every sokol-present frame commits flash-style
+    // (full redraw) — explicit, logged once, never silent.
+    {
+        static bool s_sokolLogged = false;
+        if (!s_sokolLogged)
+        {
+            s_sokolLogged = true;
+            std::fprintf(stderr,
+                         "[morph-gfx] sokol present active: flash-style full redraw "
+                         "(forge-on-sokol is a later phase)\n");
+        }
+        flash::flashCommit(*this);
+        return;
+    }
+#endif
 #ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
     static RenderMode s_lastMode = RenderMode::Flash;
     RenderMode curMode = activeRenderMode();
@@ -1128,7 +1148,7 @@ void MorphWindow::commitFrame()
 #endif
 }
 
-void MorphWindow::drawOpsForNode(GLRenderer &r, const RenderFrame *frame, int nodeIdx,
+void MorphWindow::drawOpsForNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
                                  float ox, float oy)
 {
     const auto &node = frame->nodes[nodeIdx];
@@ -1318,7 +1338,7 @@ void MorphWindow::drawOpsForNode(GLRenderer &r, const RenderFrame *frame, int no
     }
 }
 
-void MorphWindow::drawScrollbar(GLRenderer &r, const FlatRenderNode &node,
+void MorphWindow::drawScrollbar(Renderer &r, const FlatRenderNode &node,
                                 float sx, float sy, float sw, float sh)
 {
     float sbw = node.scrollbarWidth;
@@ -1417,7 +1437,7 @@ static bool frameHasTransformedAncestor(const RenderFrame *frame, int nodeIdx)
     return false;
 }
 
-void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
+void MorphWindow::renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
                              const DamageSet *damageClip, float scrollOffset,
                              int skipIdx, float scrollOffsetX)
 {
@@ -1466,7 +1486,7 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
     // flatten pass computed a screen-space AABB (cullX/Y/W/H) that already
     // accounts for every ancestor transform and scroll, so cull against that
     // instead of the untransformed box.
-    bool underTransform = m_renderer.transformStackActive();
+    bool underTransform = r.transformStackActive();
     bool transformed = underTransform || node.transformSet;
 #else
     bool transformed = false;
@@ -1490,7 +1510,7 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
             if ((overflowClipped || radiusClip) && !visitFixed)
                 return;
             for (int childIdx : node.children)
-                renderNode(frame, childIdx, damageClip, scrollOffset, skipIdx, scrollOffsetX);
+                renderNode(r, frame, childIdx, damageClip, scrollOffset, skipIdx, scrollOffsetX);
             return;
         }
     }
@@ -1506,7 +1526,7 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
         if ((overflowClipped || radiusClip) && !visitFixed)
             return;
         for (int childIdx : node.children)
-            renderNode(frame, childIdx, damageClip, scrollOffset, skipIdx);
+            renderNode(r, frame, childIdx, damageClip, scrollOffset, skipIdx);
         return;
     }
 
@@ -1535,7 +1555,7 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
             if ((overflowClipped || radiusClip) && !visitFixed)
                 return;
             for (int childIdx : node.children)
-                renderNode(frame, childIdx, damageClip, scrollOffset, skipIdx, scrollOffsetX);
+                renderNode(r, frame, childIdx, damageClip, scrollOffset, skipIdx, scrollOffsetX);
             return;
         }
     }
@@ -1585,20 +1605,20 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
             morph::mat4Identity(m);
             morph::mat4Multiply(tmp, rel, m);
         }
-        m_renderer.pushTransform(tmp, sx, sy);
+        r.pushTransform(tmp, sx, sy);
         pushedTransform = true;
     }
 #endif
 
     // 1. Draw self (background from display list)
-    drawOpsForNode(m_renderer, frame, nodeIdx, node.animOffsetX, node.animOffsetY);
+    drawOpsForNode(r, frame, nodeIdx, node.animOffsetX, node.animOffsetY);
 
     // 1b. Input edit overlay: selection highlight + caret, then the field's
     // text — all clipped to the content box so nothing paints outside the
     // field (browser behavior). Text ops ride the same clip.
     bool inputClip = node.clipText;
     if (inputClip)
-        m_renderer.beginClip(sx + node.textClipPadX, sy,
+        r.beginClip(sx + node.textClipPadX, sy,
                              sw - 2.0f * node.textClipPadX, sh);
     if (!node.selRects.empty())
     {
@@ -1608,7 +1628,7 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
         {
             float left = std::min(sr.x0, sr.x1);
             float right = std::max(sr.x0, sr.x1);
-            m_renderer.drawRect(left + node.animOffsetX,
+            r.drawRect(left + node.animOffsetX,
                                 sr.y + node.animOffsetY,
                                 right - left, sr.h, sc);
         }
@@ -1619,7 +1639,7 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
         float right = std::max(node.selX0, node.selX1);
         float sc[4] = {node.selColor[0], node.selColor[1],
                        node.selColor[2], node.selColor[3]};
-        m_renderer.drawRect(left + node.animOffsetX,
+        r.drawRect(left + node.animOffsetX,
                             node.caretY + node.animOffsetY,
                             right - left, node.caretH, sc);
     }
@@ -1627,7 +1647,7 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
     {
         float cc[4] = {node.caretColor[0], node.caretColor[1],
                        node.caretColor[2], node.caretColor[3]};
-        m_renderer.drawRect(node.caretX + node.animOffsetX,
+        r.drawRect(node.caretX + node.animOffsetX,
                             node.caretY + node.animOffsetY,
                             2.0f, node.caretH, cc);
     }
@@ -1647,17 +1667,17 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
         else if (to.align == CSS::TextAlign::Right)
             align = TextAlign::Right;
 #ifdef MORPH_FEATURE_TEXT_SHADOW
-        paintTextShadows(m_renderer, to.shadows, to.text, tx, ty, to.color,
+        paintTextShadows(r, to.shadows, to.text, tx, ty, to.color,
                          align, to.fontSize, to.fontWeight, to.centerInk != 0,
                          to.letterSpacing);
 #endif
-        m_renderer.drawText(to.text, tx, ty, const_cast<float *>(to.color),
+        r.drawText(to.text, tx, ty, const_cast<float *>(to.color),
                             align, to.fontSize,
                             to.fontWeight,
                             to.centerInk != 0, to.letterSpacing);
     }
     if (inputClip)
-        m_renderer.endClip();
+        r.endClip();
 
     // 2. Clip setup
     if (overflowClipped || radiusClip)
@@ -1669,19 +1689,19 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
         if (overflowClipped)
         {
             if (transformed)
-                m_renderer.beginRoundedClip(sx, sy, sw, sh, kSharpRadii);
+                r.beginRoundedClip(sx, sy, sw, sh, kSharpRadii);
             else
-                m_renderer.beginClip(sx, sy, sw, sh);
+                r.beginClip(sx, sy, sw, sh);
         }
         if (radiusClip)
-            m_renderer.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
+            r.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
     }
 
     // 3. Scroll push + children
     float nodeScrollX = (node.scrollXEnabled && node.contentW > sw) ? node.scrollX : 0.0f;
     float nodeScrollY = (node.scrollYEnabled && node.contentH > sh) ? node.scrollY : 0.0f;
     if (scrolling)
-        m_renderer.pushScrollOffset(-nodeScrollX, -nodeScrollY);
+        r.pushScrollOffset(-nodeScrollX, -nodeScrollY);
     float childScroll = scrollOffset + (scrolling ? nodeScrollY : 0.0f);
     float childScrollX = scrollOffsetX + (scrolling ? nodeScrollX : 0.0f);
     for (int childIdx : node.children)
@@ -1697,16 +1717,16 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
         float csx = childScrollX;
         if (exempt && scrolling)
         {
-            m_renderer.popScrollOffset(-nodeScrollX, -nodeScrollY);
+            r.popScrollOffset(-nodeScrollX, -nodeScrollY);
             cs -= nodeScrollY;
             csx -= nodeScrollX;
         }
         if (exempt)
         {
             if (radiusClip)
-                m_renderer.endRoundedClip();
+                r.endRoundedClip();
             if (overflowClipped)
-                m_renderer.endClip();
+                r.endClip();
         }
         if (scrolling && !transformed)
         {
@@ -1721,51 +1741,115 @@ void MorphWindow::renderNode(const RenderFrame *frame, int nodeIdx,
             if (childVisX + child.w > nodeLeft && childVisX < nodeLeft + sw &&
                 childVisY + child.h > nodeTop && childVisY < nodeTop + sh)
             {
-                renderNode(frame, childIdx, damageClip, cs, skipIdx, csx);
+                renderNode(r, frame, childIdx, damageClip, cs, skipIdx, csx);
             }
         }
         else
         {
-            renderNode(frame, childIdx, damageClip, cs, skipIdx, csx);
+            renderNode(r, frame, childIdx, damageClip, cs, skipIdx, csx);
         }
         if (exempt)
         {
             if (overflowClipped)
-                m_renderer.beginClip(sx, sy, sw, sh);
+                r.beginClip(sx, sy, sw, sh);
             if (radiusClip)
-                m_renderer.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
+                r.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
         }
         if (exempt && scrolling)
-            m_renderer.pushScrollOffset(-nodeScrollX, -nodeScrollY);
+            r.pushScrollOffset(-nodeScrollX, -nodeScrollY);
     }
     if (scrolling)
-        m_renderer.popScrollOffset(-nodeScrollX, -nodeScrollY);
+        r.popScrollOffset(-nodeScrollX, -nodeScrollY);
 
     // 4. Clip teardown
     if (overflowClipped || radiusClip)
     {
         if (radiusClip)
-            m_renderer.endRoundedClip();
+            r.endRoundedClip();
         if (overflowClipped)
-            m_renderer.endClip();
+            r.endClip();
     }
 
     // 5. Scrollbar
     if (scrolling)
     {
-        drawScrollbar(m_renderer, node, sx, sy, sw, sh);
+        drawScrollbar(r, node, sx, sy, sw, sh);
     }
 
 #ifdef MORPH_FEATURE_TRANSFORM
     if (pushedTransform)
-        m_renderer.popTransform();
+        r.popTransform();
 #endif
 }
+
+#ifdef MORPH_SOKOL_PRESENT
+// Flash-style full redraw through SokolRenderer into the GLFW window's
+// default framebuffer (sokol GLCORE swapchain = framebuffer 0). Returns
+// false only when sokol setup failed — the caller then runs the Morph
+// GL path for this frame (and every later one: tried-once latch).
+bool MorphWindow::presentFrameSokol()
+{
+    if (!m_sokolTried)
+    {
+        m_sokolTried = true;
+        m_sokolReady = m_sokolRenderer.init();
+        std::fprintf(stderr,
+                     "[morph-gfx] sokol present %s — %s\n",
+                     m_sokolReady ? "active (glcore)" : "unavailable",
+                     m_sokolReady ? "Morph OpenGL loader/context shared"
+                                  : "falling back to Morph OpenGL path");
+    }
+    if (!m_sokolReady)
+        return false;
+
+    m_frameChannel.waitForInterpolation();
+    auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
+
+    sg_swapchain sc{};
+    sc.invalid = false;
+    sc.width = m_width;
+    sc.height = m_height;
+    sc.sample_count = 1;
+    sc.color_format = SG_PIXELFORMAT_RGBA8;
+    sc.depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
+    sc.gl.framebuffer = 0;
+    sg_pass pass{};
+    pass.swapchain = sc;
+
+    float clear[4];
+    bodyClearColor(clear);
+    m_sokolRenderer.setClearColor(clear[0], clear[1], clear[2], clear[3]);
+    m_sokolRenderer.setFBHeight(m_height);
+
+    // Rootless window: present() with no draws is a clear-only frame.
+    if (frame)
+    {
+        for (size_t i = 0; i < frame->nodes.size(); i++)
+        {
+            if (frame->nodes[i].parentId == -1)
+                renderNode(m_sokolRenderer, frame, (int)i);
+        }
+    }
+    m_sokolRenderer.present(pass, m_width, m_height);
+    maybeScreenshot();
+    glfwSwapBuffers(m_handle);
+    clearPendingRender();
+    return true;
+}
+#endif
 
 void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> overlayFn)
 {
     if (!m_handle)
         return;
+
+#ifdef MORPH_SOKOL_PRESENT
+    // Sokol chain head (GLCORE parity): present through SokolRenderer on
+    // the shared GL context. Any GL-only overlay (devtools) opts out to
+    // the GL path below. Setup failure also falls through (once logged).
+    if (!overlayFn && presentFrameSokol())
+        return;
+#endif
 
     if (!m_root)
     {
@@ -1821,15 +1905,25 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
     m_renderer.setProjection(proj);
 
     // Render the flat node tree (compositor has already interpolated animations)
+    const bool perfPresent = morphPerfEnabled();
+    auto tPresent0 = std::chrono::steady_clock::now();
     for (size_t i = 0; i < frame->nodes.size(); i++)
     {
         if (frame->nodes[i].parentId == -1)
         {
-            renderNode(frame, (int)i);
+            renderNode(m_renderer, frame, (int)i);
         }
     }
 
     m_renderer.flush(proj);
+    if (perfPresent)
+    {
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tPresent0)
+                        .count();
+        std::fprintf(stderr, "[perf-present] %.2fms draws=%d\n", ms,
+                     m_renderer.drawCallCount());
+    }
     if (overlayFn)
     {
         overlayFn(m_renderer, m_dirtyStats);
@@ -1844,6 +1938,8 @@ void MorphWindow::drawFrameNodes(const DamageSet *damageClip)
     auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
     if (!frame)
         return;
+    const bool perf = morphPerfEnabled();
+    auto t0 = std::chrono::steady_clock::now();
 
     glViewport(0, 0, m_width, m_height);
     m_renderer.setFBHeight(m_height);
@@ -1874,12 +1970,20 @@ void MorphWindow::drawFrameNodes(const DamageSet *damageClip)
     for (size_t i = 0; i < frame->nodes.size(); i++)
     {
         if (frame->nodes[i].parentId == -1)
-            renderNode(frame, (int)i, damageClip);
+            renderNode(m_renderer, frame, (int)i, damageClip);
     }
     m_renderer.flush(proj);
     if (damageClip && !damageClip->empty())
     {
         m_renderer.endDamageStencil();
+    }
+    if (perf)
+    {
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count();
+        std::fprintf(stderr, "[perf-present] %.2fms draws=%d\n", ms,
+                     m_renderer.drawCallCount());
     }
 }
 
@@ -1914,7 +2018,7 @@ void MorphWindow::drawFrameNodesExcluding(int skipIdx, const DamageSet *damageCl
     for (size_t i = 0; i < frame->nodes.size(); i++)
     {
         if (frame->nodes[i].parentId == -1)
-            renderNode(frame, (int)i, damageClip, 0.0f, skipIdx);
+            renderNode(m_renderer, frame, (int)i, damageClip, 0.0f, skipIdx);
     }
     m_renderer.flush(proj);
     if (damageClip && !damageClip->empty())
@@ -1987,9 +2091,7 @@ void MorphWindow::render(std::function<void(GLRenderer &, DirtyStats &)> overlay
         m_root->layoutIfNeeded(0.0f, 0.0f, contentWidth(), contentHeight(),
                                &m_renderer, &m_dirtyStats);
         m_dirtyStats.fullTreeCount = countNodes(m_root);
-#ifdef MORPH_FEATURE_DEV
         syncPaintDirtyTree(m_root);
-#endif
         recordPaintTree(m_root, m_renderer, m_dirtyStats);
         m_renderer.clear();
         m_renderer.setProjection(proj);
@@ -2083,14 +2185,12 @@ static void clearAllDirty(MorphNode *n)
         clearAllDirty(c);
 }
 
-#ifdef MORPH_FEATURE_DEV
 void syncPaintDirtyTree(MorphNode *n)
 {
     n->syncPaintDirtyAfterLayout();
     for (auto *c : n->children)
         syncPaintDirtyTree(c);
 }
-#endif
 
 void recordPaintTree(MorphNode *n, Renderer &r, DirtyStats &stats)
 {

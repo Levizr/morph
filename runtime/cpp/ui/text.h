@@ -232,7 +232,7 @@ public:
             float mw = resolveUnits(style.maxWidth, unitEnv(parentW, r));
             if (mw > 0.0f && wrapW > mw) wrapW = mw;
         }
-        if (r && wrapW > 0.0f) {
+        if (r && wrapW > 0.0f && !whiteSpaceNoWrap()) {
             // Split by newlines first, then word-wrap each paragraph
             size_t paraStart = 0;
             while (paraStart < text.size()) {
@@ -426,6 +426,62 @@ public:
             return tw + pl + pr;
         }
         return MorphNode::contentWidth(r);
+    }
+
+    // Min-content width: longest word (soft breaks allow wrapping at
+    // spaces and after hyphens), or the full line under nowrap/pre.
+    float minContentWidth(Renderer* r) override {
+        if (!r)
+            return MorphNode::minContentWidth(r);
+        UnitEnv twEnv = unitEnv(0.0f, r);
+        float pl = resolveUnits(style.padding[3], twEnv);
+        float pr = resolveUnits(style.padding[1], twEnv);
+        bool noWrap = style.whiteSpace == "nowrap" || style.whiteSpace == "pre";
+        float tw = 0.0f;
+        size_t start = 0;
+        while (start <= text.size()) {
+            size_t end = text.find('\n', start);
+            if (end == std::string::npos) end = text.size();
+            float lw = 0.0f;
+            if (noWrap) {
+                lw = r->measureTextWidth(text.substr(start, end - start),
+                                         _effFontSize(), _effFontWeight(),
+                                         _effLetterSpacing(r));
+            } else {
+                size_t ws = start;
+                while (ws <= end) {
+                    size_t we = ws;
+                    while (we < end && text[we] != ' ' && text[we] != '\t')
+                    {
+                        we++;
+                        // Soft break opportunity after a hyphen.
+                        if (we < end && text[we - 1] == '-')
+                            break;
+                    }
+                    if (we > ws) {
+                        float ww = r->measureTextWidth(text.substr(ws, we - ws),
+                                                       _effFontSize(), _effFontWeight(),
+                                                       _effLetterSpacing(r));
+                        if (ww > lw) lw = ww;
+                    }
+                    if (we >= end) break;
+                    ws = we + 1; // skip the space (or re-scan after hyphen)
+                    if (text[we] != ' ' && text[we] != '\t')
+                        ws = we;
+                }
+            }
+            if (lw > tw) tw = lw;
+            if (end == text.size()) break;
+            start = end + 1;
+        }
+        return tw + pl + pr;
+    }
+
+    float minContentHeight() override {
+        float lh = _effFontSize() * 1.4f;
+        UnitEnv env = unitEnv(0.0f, nullptr);
+        return lh + resolveUnits(style.padding[0], env)
+               + resolveUnits(style.padding[2], env);
     }
 
 private:

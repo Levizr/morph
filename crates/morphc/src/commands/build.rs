@@ -212,9 +212,11 @@ pub(crate) fn run(
             .join(" → "),
     );
     if let Some(backend) = gfx_sokol {
+        let gfx_first = gfx_chain.iter().find(|b| b.supported_on_host()) == gfx_sokol.as_ref();
         crate::logger::log_dim(&format!(
-            "  sokol backend compiled in: {} (Morph OpenGL remains the fallback)",
-            backend.as_str()
+            "  sokol backend compiled in: {}{} (Morph OpenGL remains the fallback)",
+            backend.as_str(),
+            if gfx_first { " — chain head, sokol presents" } else { "" }
         ));
     }
     // Entry window: the entry component wrapped in its layout chain,
@@ -632,7 +634,9 @@ pub(crate) fn run(
     // Graphics: defines the sokol TUs + link libs iff a sokol backend was
     // selected. OpenGL-only chains contribute nothing here — the compile
     // and link lines are byte-identical to a pre-graphics build.
-    fs.note_graphics(gfx_sokol.map(|b| b.as_str()));
+    let gfx_first = gfx_sokol.is_some()
+        && gfx_chain.iter().find(|b| b.supported_on_host()) == gfx_sokol.as_ref();
+    fs.note_graphics(gfx_sokol.map(|b| b.as_str()), gfx_first);
     let defines = fs.required_defines();
     // Exceptions are opt-in per app: fetch rejects, regex guards, and
     // lowered user try/catch need landing pads (~16KB static). Plain

@@ -172,6 +172,14 @@ private:
     GLint m_uProj = -1;
     GLint m_uStencilMode = -1;
     int m_stencilClipDepth = 0;
+    int m_drawCalls = 0;
+    // Shapes pushed by beginRoundedClip (model applied), popped by
+    // endRoundedClip to DECR the stencil back down. Without the DECR,
+    // a finished clip's interior keeps its incremented level for the
+    // rest of the frame, and later paint testing the outer level is
+    // discarded exactly over the clip's rect (e.g. a z-indexed
+    // playhead vanishing over rounded clips).
+    std::vector<Instance> m_roundedClipStack;
     // Damage mask for retained compositing (forge partial present): when
     // set, surviving pixels carry bit 0x80 and every raster pass tests
     // for it, so paint outside the damage set is impossible no matter
@@ -279,6 +287,13 @@ private:
     FT_Library m_ft = nullptr;
     std::unordered_map<AtlasKey, FontAtlas, AtlasKeyHash> m_atlases;
 
+    // Memoized measureTextWidth results. Layout measures the same words
+    // on every pass (container measure + place passes re-measure whole
+    // subtrees), and HarfBuzz shaping dominated frame time at scale.
+    // Key packs text + size/weight/letter-spacing bits. Cleared wholesale
+    // past a cap so long sessions with unbounded strings stay bounded.
+    std::unordered_map<std::string, float> m_textWidthCache;
+
     // Emoji font atlas (shared across all sizes, re-created per size on demand)
     std::unordered_map<int, FontAtlas> m_emojiAtlases; // keyed by fontSize
 
@@ -384,6 +399,11 @@ public:
     // Release GL objects on the current context (see .cpp). Idempotent.
     void shutdown();
     bool ensureReady();
+
+    // Draw submissions since the last resetDrawCalls() (diagnostics:
+    // MORPH_PERF commit logs read it to spot flush-heavy frames).
+    int drawCallCount() const { return m_drawCalls; }
+    void resetDrawCalls() { m_drawCalls = 0; }
 
     void setProjection(const float proj[16]) { memcpy(m_proj, proj, sizeof(m_proj)); }
 

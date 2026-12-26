@@ -2987,35 +2987,61 @@ struct __MorphSlotHost {
     MorphNode* child = nullptr;
     void copy_style() {
         if (!host || !child) return;
-        host->style.display = child->style.display;
+        // The host is a transparent stand-in: it takes the child's
+        // place in the parent's formatting context (item-role props:
+        // flex grow/basis, grid placement, size constraints) while the
+        // child itself keeps its own container formatting inside it.
+        // Copying the child's display/templates would double-apply
+        // them — a copied `grid-template-rows: 1fr 250px` on the host
+        // squeezes the workspace into the host's `1fr` row and wastes
+        // the 250px track on empty space.
+        //
+        // Size role: otherwise a page root at `height: 100%`
+        // resolves against an auto-height host and collapses.
+        // Percent explicit sizes are not copied verbatim (host and
+        // child would both take the same % of nested containing
+        // blocks: 50% of 50%). The child keeps its percent and
+        // resolves it against the host, so the host takes 100% and
+        // the composition lands on the intended size; this also makes
+        // copy_style idempotent across remounts. Percent min/max
+        // stay on the child only (resolved against the host height).
+        auto take_size = [](CssLength& dst, const CssLength& src) {
+            if (src.isSet() && src.isPercent()) {
+                CssLength full;
+                full.value = 100.0f;
+                full.unit = LengthUnit::Pct;
+                dst = full;
+            } else {
+                dst = src;
+            }
+        };
+        auto take_minmax = [](CssLength& dst, const CssLength& src) {
+            dst = (src.isSet() && src.isPercent()) ? CssLength{} : src;
+        };
+        take_size(host->style.explicitWidth, child->style.explicitWidth);
+        take_size(host->style.explicitHeight, child->style.explicitHeight);
+        take_minmax(host->style.minWidth, child->style.minWidth);
+        take_minmax(host->style.maxWidth, child->style.maxWidth);
+        take_minmax(host->style.minHeight, child->style.minHeight);
+        take_minmax(host->style.maxHeight, child->style.maxHeight);
+        host->style.overflowX = child->style.overflowX;
+        host->style.overflowY = child->style.overflowY;
 #ifdef MORPH_FEATURE_FLEX
-        host->style.flexDirection = child->style.flexDirection;
-        host->style.gap = child->style.gap;
-        host->style.justifyContent = child->style.justifyContent;
-        host->style.alignItems = child->style.alignItems;
-        host->style.flexWrap = child->style.flexWrap;
+        // Item role only (grow/shrink/basis/align-self): container
+        // formatting (direction/gap/justify/align-items) stays on the
+        // child, which lays out inside this block host.
         host->style.flexGrow = child->style.flexGrow;
         host->style.flexShrink = child->style.flexShrink;
         host->style.flexBasis = child->style.flexBasis;
         host->style.alignSelf = child->style.alignSelf;
 #endif
 #ifdef MORPH_FEATURE_GRID
-        host->style.gridTemplateColumns = child->style.gridTemplateColumns;
-        host->style.gridTemplateRows = child->style.gridTemplateRows;
-        host->style.gridAutoColumns = child->style.gridAutoColumns;
-        host->style.gridAutoRows = child->style.gridAutoRows;
-        host->style.gridAutoFlow = child->style.gridAutoFlow;
-        host->style.gridTemplateAreas = child->style.gridTemplateAreas;
+        // Item placement only (column/row/area/justify-self): the
+        // child's templates stay on the child (see header comment).
         host->style.gridColumn = child->style.gridColumn;
         host->style.gridRow = child->style.gridRow;
         host->style.gridArea = child->style.gridArea;
-        host->style.alignContent = child->style.alignContent;
-        host->style.justifyItems = child->style.justifyItems;
         host->style.justifySelf = child->style.justifySelf;
-        host->style.rowGap = child->style.rowGap;
-        host->style.rowGapSet = child->style.rowGapSet;
-        host->style.columnGap = child->style.columnGap;
-        host->style.columnGapSet = child->style.columnGapSet;
 #endif
     }
     void attach_host(MorphNode* n) { host = n; if (child) { host->addChild(child); copy_style(); } }
@@ -5746,6 +5772,52 @@ mod tests {
         assert!(app.contains("JsValue& __it = __b.item;"), "binding decl: {app}");
         // Key expression uses the same binding.
         assert!(app.contains("__it[\"id\"]"), "key lowers: {app}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_factory_normalizes_item_access_in_handlers_and_classes() {
+        // Regression: an event handler body, a reactive className, and a
+        // conditional-class condition inside a `.map(...)` item factory
+        // each emitted raw `__it.name` reads. `__it` is a JsValue (no
+        // dotted members), so every one of those sites must lower to
+        // subscript — text effects already did, these did not.
+        use morph_ir::{IRConditionalClassEffect, IREvent, IRNode};
+        let tmpl = IRNode {
+            node_id: "node_0002".to_string(),
+            node_type: "button".to_string(),
+            reactive_class: "__it.name == \"x\" ? \"card active\" : \"card\"".to_string(),
+            events: vec![IREvent {
+                trigger: "click".to_string(),
+                target: "() => pick(item.name)".to_string(),
+                ..Default::default()
+            }],
+            class_conditional_effects: vec![IRConditionalClassEffect {
+                condition: "__it.thumb == \"thumb-cyan\"".to_string(),
+                on_styles: [("color".to_string(), "red".to_string())].into_iter().collect(),
+                off_styles: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let list = IRNode {
+            node_id: "node_0001".to_string(),
+            node_type: "__list__".to_string(),
+            item_template: Some(Box::new(tmpl)),
+            list_item_param: "item".to_string(),
+            ..Default::default()
+        };
+        let windows = vec![IRWindow {
+            nodes: vec![list],
+            ..list_window()
+        }];
+        let dir =
+            std::env::temp_dir().join(format!("morph_list_class_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        CppEmitter::new(&windows).emit(&dir).unwrap();
+        let app = generated_app(&dir);
+        assert!(app.contains("__it[\"name\"]"), "handler/class lowers: {app}");
+        assert!(app.contains("__it[\"thumb\"]"), "conditional lowers: {app}");
+        assert!(!app.contains("__it."), "no dotted JsValue reads: {app}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -22,6 +22,16 @@ pub struct IRNode {
     pub reactive_attrs: HashMap<String, String>,
     pub reactive_text: String,
     pub reactive_class: String,
+    /// Stylesheet rules that may apply to this node when its runtime
+    /// `className` carries the required tokens (fully-dynamic classes,
+    /// e.g. `` `thumb ${item.thumb}` ``). Precompiled at build time in
+    /// stylesheet source order; codegen emits a token-presence check +
+    /// declaration assignments per rule, bracketed by a restore of the
+    /// node's build-time base style so removed tokens un-apply.
+    /// Empty for fully-static nodes and for analyzed ternaries that the
+    /// conditional-class path already covers without stylesheet rules.
+    #[serde(default)]
+    pub dynamic_class_rules: Vec<IRDynamicClassRule>,
     pub reactive_style: HashMap<String, String>,
     /// `ref={handle}` target. Holds the emitted `morph::NodeHandle`
     /// expression (entry statics are bare names, route mounts use
@@ -110,6 +120,7 @@ impl Default for IRNode {
             reactive_attrs: HashMap::new(),
             reactive_text: String::new(),
             reactive_class: String::new(),
+            dynamic_class_rules: Vec::new(),
             reactive_style: HashMap::new(),
             node_ref: None,
             class_conditional_effects: vec![],
@@ -280,6 +291,16 @@ pub struct IREvent {
     /// `obj.value` must call the lowered accessor, like ambient snippets.
     #[serde(default)]
     pub class_accessors: HashMap<String, HashMap<String, morpher::AccessorFlags>>,
+}
+
+/// One stylesheet rule a dynamic `className` may activate at runtime:
+/// it applies while every token in `required_classes` is present in the
+/// element's class string. `styles` keeps declaration source order
+/// (later declarations win, like the cascade).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IRDynamicClassRule {
+    pub required_classes: Vec<String>,
+    pub styles: Vec<(String, String)>,
 }
 
 /// A conditional class style effect: when `condition` (a C++ bool expr) is true,

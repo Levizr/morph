@@ -98,6 +98,19 @@ void MorphNode::resolvedControlRadii(float out[4], bool snap) const {
 void MorphNode::markDirty(DirtyFlag f) {
     if (f == Clean) return;
     m_dirtyFlags |= f;
+    if (f != PaintDirty) {
+        // Intrinsic sizes on this chain are stale from here on.
+        m_cachedContentW = -1.0f;
+        for (MorphNode* p = parent; p; p = p->parent)
+            p->m_cachedContentW = -1.0f;
+    }
+    if (f == LayoutDirty || f == StyleDirty) {
+        // Measure-cache invalidation: bump this subtree's version and
+        // every ancestor's (their measured sizes may depend on us).
+        m_layoutVersion++;
+        for (MorphNode* p = parent; p; p = p->parent)
+            p->m_layoutVersion++;
+    }
     // Layout/subtree dirtiness genuinely affects ancestors (flex sizing,
     // auto-height, margin collapse), so propagate a SubtreeDirty marker up.
     // PaintDirty does NOT propagate: display lists are recorded in absolute
@@ -130,13 +143,14 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
         layout(px, py, parentW, parentH, r);
         clearDirty(LayoutDirty);
         clearDirty(StyleDirty);
-#ifdef MORPH_FEATURE_DEV
-        // Dev: paint dirtiness is decided by the geometry diff that runs after
-        // this layout pass (window.cpp syncPaintDirtyTree) so unchanged nodes
-        // that merely re-ran layout are not repainted.
-#else
-        markDirty(PaintDirty);
-#endif
+        // Self-dirty nodes may have changed paint inputs (content,
+        // colors) without a geometry change: always re-record them.
+        // Nodes laid out only because an ancestor/subtree changed are
+        // decided by the geometry+color diff that runs after the pass
+        // (syncPaintDirtyTree in the committers), so clean subtrees that
+        // merely re-ran layout are not repainted.
+        if (selfDirty)
+            markDirty(PaintDirty);
     }
 
     for (auto* c : children) {
@@ -213,7 +227,6 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
     if (needsLayout) clearDirty(SubtreeDirty);
 }
 
-#ifdef MORPH_FEATURE_DEV
 void MorphNode::syncPaintDirtyAfterLayout() {
     // First pass (or freshly (re)attached node): never recorded this box, so
     // force a fresh display list and snapshot the geometry.
@@ -228,12 +241,17 @@ void MorphNode::syncPaintDirtyAfterLayout() {
         m_lastPaintScrollY = scrollY;
         m_lastPaintScrollXEnabled = scrollXEnabled;
         m_lastPaintScrollYEnabled = scrollYEnabled;
+        memcpy(m_lastPaintEffColor, effectiveColor(), sizeof(float) * 4);
         return;
     }
     // A node whose absolute box (or scrollport) moved during layout must
     // re-record its display list — flatten() bakes absolute coordinates into
     // its ops, so a stale list would render at the old position. Geometry that
     // didn't change needs no repaint even though it may have re-run layout.
+    // The effective-color fingerprint covers currentColor-derived ops when
+    // an ancestor's color changed under a geometrically stable subtree.
+    const float* effColor = effectiveColor();
+    bool colorChanged = memcmp(effColor, m_lastPaintEffColor, sizeof(float) * 4) != 0;
     if (x != m_lastPaintX || y != m_lastPaintY ||
         w != m_lastPaintW || h != m_lastPaintH ||
         contentH != m_lastPaintContentH ||
@@ -241,7 +259,7 @@ void MorphNode::syncPaintDirtyAfterLayout() {
         scrollXEnabled != m_lastPaintScrollXEnabled ||
         scrollYEnabled != m_lastPaintScrollYEnabled ||
         scrollX != m_lastPaintScrollX ||
-        scrollY != m_lastPaintScrollY) {
+        scrollY != m_lastPaintScrollY || colorChanged) {
         markDirty(PaintDirty);
         m_lastPaintX = x; m_lastPaintY = y;
         m_lastPaintW = w; m_lastPaintH = h;
@@ -251,11 +269,20 @@ void MorphNode::syncPaintDirtyAfterLayout() {
         m_lastPaintScrollY = scrollY;
         m_lastPaintScrollXEnabled = scrollXEnabled;
         m_lastPaintScrollYEnabled = scrollYEnabled;
+        memcpy(m_lastPaintEffColor, effColor, sizeof(float) * 4);
     }
 }
-#endif
 
 float MorphNode::contentWidth(Renderer* r) {
+    if (m_cachedContentW >= 0.0f)
+        return m_cachedContentW;
+    float v = computeContentWidth(r);
+    if (v >= 0.0f)
+        m_cachedContentW = v;
+    return v;
+}
+
+float MorphNode::computeContentWidth(Renderer* r) {
     // Intrinsic sizing has no containing block yet: `%` has no base and
     // resolves to 0 here (final layout re-resolves with the real base);
     // every other unit is exact. Font units use this node's own font.
@@ -364,4 +391,126 @@ float MorphNode::contentWidth(Renderer* r) {
         return maxCW + pl + pr + bwH;
     }
     return -1.0f;
+}
+
+// Min-content width: like computeContentWidth but explicit sizes are
+// ignored (the automatic minimum size of CSS Flexbox §4.5 is based on
+// content, capped at the specified size by the caller). Empty boxes
+// measure padding+border only. Inline runs contribute their widest
+// item (soft breaks can fall between inline-level boxes and inside
+// text runs — the text override measures the longest word).
+float MorphNode::minContentWidth(Renderer* r)
+{
+    UnitEnv env = unitEnv(0.0f, r);
+    float pl = resolveUnits(style.padding[3], env);
+    float pr = resolveUnits(style.padding[1], env);
+#ifdef MORPH_FEATURE_BORDER
+    float bwH = borderOuterH(style, env);
+#else
+    float bwH = 0.0f;
+#endif
+    auto outOfFlow = [](MorphNode* c) {
+#ifdef MORPH_FEATURE_POSITION
+        return c->style.position == CSS::Position::Absolute
+               || c->style.position == CSS::Position::Fixed;
+#else
+        (void)c;
+        return false;
+#endif
+    };
+    auto childMarginW = [&](MorphNode* c) {
+        UnitEnv cEnv = c->unitEnv(0.0f, r);
+        return resolveUnits(c->style.margin[3], cEnv)
+               + resolveUnits(c->style.margin[1], cEnv);
+    };
+
+#ifdef MORPH_FEATURE_FLEX
+    if (style.display == CSS::Display::Flex && style.flexDirection == CSS::FlexDirection::Row)
+    {
+        float total = 0.0f;
+        int count = 0;
+        for (auto* c : children)
+        {
+            if (outOfFlow(c)) continue;
+#ifdef MORPH_FEATURE_DISPLAY_NONE
+            if (c->style.display == CSS::Display::None) continue;
+#endif
+            float cw = c->minContentWidth(r);
+            if (cw < 0.0f) cw = 0.0f;
+            total += cw + childMarginW(c);
+            count++;
+        }
+#ifdef MORPH_FEATURE_GAP
+        if (count > 1) total += (count - 1) * resolveUnits(style.gap, env);
+#endif
+        return total + pl + pr + bwH;
+    }
+#endif
+
+    float maxCW = 0.0f;
+    for (auto* c : children)
+    {
+#ifdef MORPH_FEATURE_DISPLAY_NONE
+        if (c->style.display == CSS::Display::None) continue;
+#endif
+        if (outOfFlow(c)) continue;
+        float cw = c->minContentWidth(r);
+        if (cw < 0.0f) cw = 0.0f;
+        cw += childMarginW(c);
+        if (cw > maxCW) maxCW = cw;
+    }
+    return maxCW + pl + pr + bwH;
+}
+
+// Min-content height: explicit heights ignored. Block/flex-column
+// stack children (sum), flex-row/grid take the tallest item.
+float MorphNode::minContentHeight()
+{
+    UnitEnv env = unitEnv(0.0f, nullptr);
+    float pt = resolveUnits(style.padding[0], env);
+    float pb = resolveUnits(style.padding[2], env);
+#ifdef MORPH_FEATURE_BORDER
+    float bwV = borderOuterV(style, env);
+#else
+    float bwV = 0.0f;
+#endif
+    auto outOfFlow = [](MorphNode* c) {
+#ifdef MORPH_FEATURE_POSITION
+        return c->style.position == CSS::Position::Absolute
+               || c->style.position == CSS::Position::Fixed;
+#else
+        (void)c;
+        return false;
+#endif
+    };
+    auto childMarginH = [&](MorphNode* c) {
+        UnitEnv cEnv = c->unitEnv(0.0f, nullptr);
+        return resolveUnits(c->style.margin[0], cEnv)
+               + resolveUnits(c->style.margin[2], cEnv);
+    };
+
+    bool rowLike = false;
+#ifdef MORPH_FEATURE_FLEX
+    if (style.display == CSS::Display::Flex && style.flexDirection == CSS::FlexDirection::Row)
+        rowLike = true;
+#endif
+#ifdef MORPH_FEATURE_GRID
+    if (style.display == CSS::Display::Grid)
+        rowLike = true;
+#endif
+
+    float acc = 0.0f;
+    for (auto* c : children)
+    {
+#ifdef MORPH_FEATURE_DISPLAY_NONE
+        if (c->style.display == CSS::Display::None) continue;
+#endif
+        if (outOfFlow(c)) continue;
+        float ch = c->minContentHeight() + childMarginH(c);
+        if (rowLike)
+            acc = std::max(acc, ch);
+        else
+            acc += ch;
+    }
+    return acc + pt + pb + bwV;
 }
