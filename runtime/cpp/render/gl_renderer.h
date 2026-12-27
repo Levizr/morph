@@ -1,6 +1,7 @@
 #pragma once
 #include "vendor/glad/glad.h"
 #include <vector>
+#include <memory>
 #include <array>
 #include <unordered_map>
 #include <unordered_set>
@@ -150,6 +151,29 @@ public:
     };
 #endif
 
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+    // CPU-authoritative pending texture (render-thread step 2): pixels
+    // live here from decode/create until flush() uploads them, so
+    // loadTexture/createTextureRGBA during layout/record issue no GL.
+    // Renderer-owned textures are handed out as opaque handles from a
+    // reserved range (>= kTexHandleBase); `drawTexture` resolves the
+    // handle to this record when the batch is created, and flush()
+    // uploads + binds `tex`. Foreign GL names (forge tile pool,
+    // already uploaded) pass through untouched with pending == null.
+    // `kind` selects the exact legacy texture parameters: 0 = decoded
+    // image (mipmaps + LOD bias), 1 = dynamic RGBA (linear, no mips).
+    struct TextureRecord
+    {
+        std::vector<unsigned char> pixels;
+        int w = 0, h = 0;
+        GLuint tex = 0;
+        bool uploaded = false;
+        bool dead = false; // released before/after upload: flush skips it
+        int kind = 0;
+    };
+    static constexpr unsigned int kTexHandleBase = 0x40000000u;
+#endif
+
     // One contiguous run of same-kind draws. The batch list is kept in
     // painter order: a quad drawn after text must not be reordered ahead of
     // it (or the text would cover a later overlay). Only consecutive draws
@@ -172,7 +196,11 @@ public:
         std::vector<TextInstance> text;
 #endif
 #if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        // Record-time key: the handle/raw name passed to drawTexture.
+        // `pending` is non-null exactly when `texture` is one of this
+        // renderer's handles; flush() replaces it with pending->tex.
         GLuint texture = 0;
+        std::shared_ptr<TextureRecord> pending;
         std::vector<ImageInstance> images;
 #endif
     };
@@ -267,6 +295,9 @@ private:
             m_batches.emplace_back();
             m_batches.back().kind = Batch::Kind::Image;
             m_batches.back().texture = texture;
+            auto it = m_recordsByHandle.find(texture);
+            m_batches.back().pending =
+                it != m_recordsByHandle.end() ? it->second : nullptr;
         }
         return m_batches.back();
     }
@@ -347,7 +378,52 @@ private:
     GLuint m_imageVAO = 0, m_imageVBO = 0, m_imageIBO = 0, m_imageInstVBO = 0;
     GLuint m_imageShader = 0;
     GLint m_imageUProj = -1, m_imageUTexture = -1, m_imageUStencil = -1;
-    std::unordered_set<unsigned int> m_dynamicTextures;
+    // Live handles issued by createTextureRGBA, and every issued handle
+    // (cache + dynamic) mapped to its pending record. GL texture
+    // deletion is deferred to flush() (m_pendingDeletes) so releases
+    // during record/teardown issue no GL either.
+    std::unordered_set<unsigned int> m_dynamicHandles;
+    std::unordered_map<unsigned int, std::shared_ptr<TextureRecord>>
+        m_recordsByHandle;
+    std::vector<GLuint> m_pendingDeletes;
+    unsigned int m_nextTexHandle = kTexHandleBase;
+    unsigned int allocTexHandle() { return m_nextTexHandle++; }
+
+    std::shared_ptr<TextureRecord> makeTextureRecord(
+        std::vector<unsigned char> pixels, int w, int h, int kind,
+        unsigned int &outHandle)
+    {
+        auto rec = std::make_shared<TextureRecord>();
+        rec->pixels = std::move(pixels);
+        rec->w = w;
+        rec->h = h;
+        rec->kind = kind;
+        outHandle = allocTexHandle();
+        m_recordsByHandle[outHandle] = rec;
+        return rec;
+    }
+
+    // Retire a record: queue its GL name for deletion at flush and
+    // mark it dead so any already-recorded batch skips it instead of
+    // binding a deleted (possibly reused) name.
+    void retireTextureRecord(const std::shared_ptr<TextureRecord> &rec)
+    {
+        if (!rec)
+            return;
+        rec->dead = true;
+        if (rec->tex)
+        {
+            m_pendingDeletes.push_back(rec->tex);
+            rec->tex = 0;
+        }
+        rec->uploaded = false;
+        rec->pixels.clear();
+        rec->pixels.shrink_to_fit();
+    }
+
+    // Upload a pending record's pixels (exact legacy params per kind)
+    // and free the CPU copy. Returns false when dead/empty. flush() only.
+    bool uploadPendingTexture(const std::shared_ptr<TextureRecord> &rec);
     void createImageBuffers();
 #endif
 
@@ -357,7 +433,8 @@ private:
     // back `reloadKey` refreshes and are owned by a single node.
     struct TextureEntry
     {
-        GLuint tex = 0;
+        std::shared_ptr<TextureRecord> rec;
+        unsigned int handle = 0;
         int w = 0;
         int h = 0;
         bool privateKey = false;
@@ -365,29 +442,22 @@ private:
     std::unordered_map<std::string, TextureEntry> m_textureCache;
     unsigned long long m_reloadSerial = 0;
 
-    GLuint decodeTexture(const std::string &filePath, int &outW, int &outH)
+    // Decode to CPU pixels only; the GL upload happens at flush()
+    // (uploadPendingTexture, kind 0) so layout/record stay GL-free.
+    // Dimensions are still known immediately for aspect layout.
+    bool decodePixels(const std::string &filePath, int &outW, int &outH,
+                      std::vector<unsigned char> &outPixels)
     {
         int n = 0;
         unsigned char *data = stbi_load(filePath.c_str(), &outW, &outH, &n, 4);
         if (!data)
         {
             fprintf(stderr, "[GLRenderer] failed to load: %s\n", filePath.c_str());
-            return 0;
+            return false;
         }
-        GLuint tex = 0;
-        glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, outW, outH, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, data);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenerateMipmap(GL_TEXTURE_2D);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -1.0f);
-
+        outPixels.assign(data, data + (size_t)outW * (size_t)outH * 4);
         stbi_image_free(data);
-        return tex;
+        return true;
     }
 #endif
 
@@ -685,18 +755,12 @@ public:
 #if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
         if (w <= 0 || h <= 0 || !rgba)
             return 0;
-        GLuint tex = 0;
-        glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        m_dynamicTextures.insert(tex);
-        return tex;
+        // Copy pixels into a pending record; flush() uploads (kind 1).
+        std::vector<unsigned char> pixels(rgba, rgba + (size_t)w * (size_t)h * 4);
+        unsigned int handle = 0;
+        makeTextureRecord(std::move(pixels), w, h, 1, handle);
+        m_dynamicHandles.insert(handle);
+        return handle;
 #else
         (void)w;
         (void)h;
@@ -710,10 +774,15 @@ public:
 #if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
         if (!tex)
             return;
-        if (m_dynamicTextures.erase(tex))
+        if (m_dynamicHandles.erase(tex))
         {
-            GLuint t = tex;
-            glDeleteTextures(1, &t);
+            auto it = m_recordsByHandle.find(tex);
+            if (it != m_recordsByHandle.end())
+            {
+                auto rec = it->second;
+                m_recordsByHandle.erase(it);
+                retireTextureRecord(rec);
+            }
         }
 #else
         (void)tex;
@@ -728,17 +797,19 @@ public:
         {
             outW = it->second.w;
             outH = it->second.h;
-            return it->second.tex;
+            return it->second.handle;
         }
         std::string filePath = morphTextureFilePath(path);
         int w = 0, h = 0;
-        GLuint tex = decodeTexture(filePath, w, h);
-        if (!tex)
+        std::vector<unsigned char> pixels;
+        if (!decodePixels(filePath, w, h, pixels))
             return 0;
+        unsigned int handle = 0;
+        auto rec = makeTextureRecord(std::move(pixels), w, h, 0, handle);
         outW = w;
         outH = h;
-        m_textureCache[path] = TextureEntry{tex, w, h, false};
-        return tex;
+        m_textureCache[path] = TextureEntry{rec, handle, w, h, false};
+        return handle;
 #else
         (void)path;
         (void)outW;
@@ -754,34 +825,49 @@ public:
 #ifdef MORPH_FEATURE_IMAGE
         std::string filePath = morphTextureFilePath(path);
         int w = 0, h = 0;
-        GLuint tex = decodeTexture(filePath, w, h);
-        if (!tex)
+        std::vector<unsigned char> pixels;
+        if (!decodePixels(filePath, w, h, pixels))
             return 0;
 
         auto old = m_textureCache.find(oldKey);
         if (old != m_textureCache.end() && old->second.privateKey)
         {
             // This node already owns a private slot: replace it in place.
-            if (old->second.tex)
-                glDeleteTextures(1, &old->second.tex);
-            old->second.tex = tex;
+            // Same record/handle (the node's textureId is unchanged);
+            // the old GL name is retired to the deferred-delete queue
+            // and the new pixels upload at the next flush. Only the
+            // owning node draws a private entry, and ensureLoaded runs
+            // before its draw, so no recorded batch can observe the swap.
+            auto rec = old->second.rec;
+            if (rec->tex)
+            {
+                m_pendingDeletes.push_back(rec->tex);
+                rec->tex = 0;
+            }
+            rec->pixels = std::move(pixels);
+            rec->w = w;
+            rec->h = h;
+            rec->uploaded = false;
+            rec->dead = false;
             old->second.w = w;
             old->second.h = h;
             outW = w;
             outH = h;
             outKey = oldKey;
-            return tex;
+            return old->second.handle;
         }
 
         // The public entry stays cached for every other node; this node
         // gets a private slot for the fresh decode.
         std::string key = std::string(1, '\x1f') + "reload:" + path + ":" +
                           std::to_string(++m_reloadSerial);
-        m_textureCache[key] = TextureEntry{tex, w, h, true};
+        unsigned int handle = 0;
+        auto rec = makeTextureRecord(std::move(pixels), w, h, 0, handle);
+        m_textureCache[key] = TextureEntry{rec, handle, w, h, true};
         outW = w;
         outH = h;
         outKey = std::move(key);
-        return tex;
+        return handle;
 #else
         (void)path;
         (void)oldKey;
@@ -798,8 +884,9 @@ public:
         auto it = m_textureCache.find(key);
         if (it == m_textureCache.end() || !it->second.privateKey)
             return;
-        if (it->second.tex)
-            glDeleteTextures(1, &it->second.tex);
+        auto rec = it->second.rec;
+        m_recordsByHandle.erase(it->second.handle);
+        retireTextureRecord(rec);
         m_textureCache.erase(it);
 #else
         (void)key;

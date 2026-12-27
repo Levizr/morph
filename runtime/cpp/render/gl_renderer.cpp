@@ -925,17 +925,22 @@ void GLRenderer::shutdown()
     if (m_imageShader)
         glDeleteProgram(m_imageShader);
     m_imageShader = 0;
-    for (unsigned int tex : m_dynamicTextures)
+    for (unsigned int handle : m_dynamicHandles)
     {
-        GLuint t = tex;
-        glDeleteTextures(1, &t);
+        auto it = m_recordsByHandle.find(handle);
+        if (it != m_recordsByHandle.end() && it->second && it->second->tex)
+            glDeleteTextures(1, &it->second->tex);
     }
-    m_dynamicTextures.clear();
+    m_dynamicHandles.clear();
+    m_recordsByHandle.clear();
+    for (GLuint t : m_pendingDeletes)
+        glDeleteTextures(1, &t);
+    m_pendingDeletes.clear();
 #endif
 #ifdef MORPH_FEATURE_IMAGE
     for (auto &[_, entry] : m_textureCache)
-        if (entry.tex)
-            glDeleteTextures(1, &entry.tex);
+        if (entry.rec && entry.rec->tex)
+            glDeleteTextures(1, &entry.rec->tex);
     m_textureCache.clear();
 #endif
     m_ready = false;
@@ -1395,6 +1400,52 @@ void GLRenderer::endDamageStencil()
     glDisable(GL_STENCIL_TEST);
 }
 
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+bool GLRenderer::uploadPendingTexture(
+    const std::shared_ptr<TextureRecord> &rec)
+{
+    if (!rec || rec->dead)
+        return false;
+    if (rec->uploaded)
+        return rec->tex != 0;
+    if (rec->w <= 0 || rec->h <= 0 || rec->pixels.empty())
+        return false;
+
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    if (rec->kind == 1)
+    {
+        // Dynamic RGBA: exact legacy params from createTextureRGBA.
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rec->w, rec->h, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, rec->pixels.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
+    else
+    {
+        // Decoded image: exact legacy params from decodeTexture.
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rec->w, rec->h, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, rec->pixels.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -1.0f);
+    }
+    rec->tex = tex;
+    rec->uploaded = true;
+    rec->pixels.clear();
+    rec->pixels.shrink_to_fit();
+    return true;
+}
+#endif
+
 void GLRenderer::flush(const float proj[16])
 {
     if (!ensureReady())
@@ -1402,6 +1453,15 @@ void GLRenderer::flush(const float proj[16])
     m_flushCalls++;
 
     memcpy(m_proj, proj, sizeof(m_proj));
+
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+    // Deferred texture deletions (retired records). Processed before
+    // any upload below so a just-freed name may be reused by gen —
+    // batches referencing retired records are dead and skip first.
+    for (GLuint t : m_pendingDeletes)
+        glDeleteTextures(1, &t);
+    m_pendingDeletes.clear();
+#endif
 
     // Damage-stencil re-arm (forge partial raster): clip edges above set
     // their own func — and endRoundedClip may have disabled the test
@@ -1505,6 +1565,18 @@ void GLRenderer::flush(const float proj[16])
             if (batch.images.empty() || !batch.texture)
                 break;
 
+            // Renderer-owned handle: upload pending pixels now and
+            // bind the real GL name. Foreign names bind directly.
+            GLuint bindTex = batch.texture;
+            if (batch.pending)
+            {
+                if (!uploadPendingTexture(batch.pending))
+                    break;
+                bindTex = batch.pending->tex;
+            }
+            if (!bindTex)
+                break;
+
             glUseProgram(m_imageShader);
             glUniformMatrix4fv(m_imageUProj, 1, GL_FALSE, proj);
             glUniform1i(m_imageUTexture, 0);
@@ -1512,7 +1584,7 @@ void GLRenderer::flush(const float proj[16])
             glBindVertexArray(m_imageVAO);
 
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, batch.texture);
+            glBindTexture(GL_TEXTURE_2D, bindTex);
 
             glBindBuffer(GL_ARRAY_BUFFER, m_imageInstVBO);
             size_t imgBase =
