@@ -1887,6 +1887,22 @@ bool MorphWindow::flashThreadingEligible()
 #endif
 }
 
+bool MorphWindow::forgeThreadingEligible()
+{
+#ifndef MORPH_SOKOL_PRESENT
+#ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
+    return activeRenderMode() == RenderMode::Forge;
+#else
+    // Compile-time forge builds (the only ones reaching the forge
+    // routing without the dev switch). Flash builds never consult
+    // this (forge routing is compiled out).
+    return true;
+#endif
+#else
+    return false;
+#endif
+}
+
 void MorphWindow::ensurePresenterStarted()
 {
     if (m_presenterStarted.load(std::memory_order_acquire))
@@ -1904,17 +1920,19 @@ void MorphWindow::ensurePresenterStarted()
     m_presenterStarted.store(true, std::memory_order_release);
 }
 
-void MorphWindow::postPresentJob(bool blank)
+void MorphWindow::postPresentJob(int kind)
 {
     {
         std::lock_guard<std::mutex> lock(m_presentMutex);
         m_presentW = m_width;
         m_presentH = m_height;
-        m_presentBlank = blank;
-        if (!blank)
+        m_presentKind = kind;
+        if (kind == 0)
         {
             // Snapshot on main: the presenter may outlive tree edits
             // (clearRoot) that bodyClearColor would otherwise race.
+            // (Forge snapshots its clear color into its plan at
+            // commit time; blank presents clear white.)
             float c[4];
             bodyClearColor(c);
             memcpy(m_presentClear, c, sizeof(m_presentClear));
@@ -1922,7 +1940,7 @@ void MorphWindow::postPresentJob(bool blank)
         m_presentRequested = true;
     }
     m_presentCv.notify_one();
-    if (blank)
+    if (kind == 1)
         clearPendingRender();
 }
 
@@ -1986,7 +2004,7 @@ void MorphWindow::presenterLoop()
     while (true)
     {
         RenderFrame *frame = nullptr;
-        bool blank = false;
+        int kind = 0;
         int w = 0, h = 0;
         float clear[4] = {1.0f, 1.0f, 1.0f, 1.0f};
         {
@@ -1999,8 +2017,7 @@ void MorphWindow::presenterLoop()
             // Consume the coalesced request: load the NEWEST front
             // frame (intermediate commits may be skipped wholesale).
             m_presentRequested = false;
-            blank = m_presentBlank;
-            m_presentBlank = false;
+            kind = m_presentKind;
             w = m_presentW;
             h = m_presentH;
             memcpy(clear, m_presentClear, sizeof(clear));
@@ -2009,13 +2026,38 @@ void MorphWindow::presenterLoop()
             m_presentingFrame = frame;
         }
 
-        bool presentIt = blank || (frame && !(frame == m_presentedFrame &&
-                                              frame->frameId == m_presentedGen));
+        bool presentIt = (kind != 0) || (frame && !(frame == m_presentedFrame &&
+                                                    frame->frameId == m_presentedGen));
         if (presentIt)
         {
+            if (kind == 2)
+            {
+                // Forge: interpolation wait happens here (mirrors the
+                // synchronous wrapper), and a frame published during
+                // the wait supersedes the one loaded above.
+                if (!frame || !frame->animations.empty())
+                    m_frameChannel.waitForInterpolation();
+                if (RenderFrame *freshFrame =
+                        m_frameChannel.frontFrame.load(std::memory_order_acquire))
+                {
+                    frame = freshFrame;
+                    std::lock_guard<std::mutex> lock(m_presentMutex);
+                    m_presentingFrame = frame;
+                }
+            }
             glfwMakeContextCurrent(m_handle);
-            if (blank)
+            if (kind == 1)
                 presentBlankFlash(w, h);
+            else if (kind == 2)
+            {
+#if defined(MORPH_FEATURE_DEV_RENDERER_SWITCH) || defined(MORPH_RENDERER_FORGE)
+                forge::forgePresentFrame(*this, frame);
+#else
+                // Unreachable: kind 2 is only posted under the same
+                // defines (forge sources are not linked otherwise).
+                presentBlankFlash(w, h);
+#endif
+            }
             else
                 presentFlashFrame(frame, {}, w, h, clear);
             glfwMakeContextCurrent(nullptr);
@@ -2128,10 +2170,10 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
         // blank frame. Spinning on the compositor handshake instead would
         // hang forever — no commit can complete without a tree — and a
         // stuck main thread starves every window.
-        if (!overlayFn && flashThreadingEligible())
+        if (!overlayFn && (flashThreadingEligible() || forgeThreadingEligible()))
         {
             ensurePresenterStarted();
-            postPresentJob(true);
+            postPresentJob(1);
             return;
         }
         acquireMainGlContext();
@@ -2144,6 +2186,12 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
 #ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
     if (activeRenderMode() == RenderMode::Forge)
     {
+        if (!overlayFn && forgeThreadingEligible())
+        {
+            ensurePresenterStarted();
+            postPresentJob(2);
+            return;
+        }
         acquireMainGlContext();
         forge::forgePresent(*this, overlayFn);
         releaseMainGlContext();
@@ -2151,6 +2199,12 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
     }
 #else
 #ifdef MORPH_RENDERER_FORGE
+    if (!overlayFn && forgeThreadingEligible())
+    {
+        ensurePresenterStarted();
+        postPresentJob(2);
+        return;
+    }
     acquireMainGlContext();
     forge::forgePresent(*this, overlayFn);
     releaseMainGlContext();
@@ -2164,7 +2218,7 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
     if (!overlayFn && flashThreadingEligible())
     {
         ensurePresenterStarted();
-        postPresentJob(false);
+        postPresentJob(0);
         return;
     }
 

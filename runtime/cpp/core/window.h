@@ -81,7 +81,7 @@ class MorphWindow
     std::condition_variable m_presentDoneCv;  // presenter -> main: job done
     bool m_presentRequested = false;  // guarded by m_presentMutex
     bool m_presentStop = false;
-    bool m_presentBlank = false;
+    int m_presentKind = 0; // 0 = flash frame, 1 = blank (rootless), 2 = forge frame
     bool m_presentBusy = false;
     RenderFrame *m_presentingFrame = nullptr;
     RenderFrame *m_presentedFrame = nullptr;
@@ -90,11 +90,12 @@ class MorphWindow
     float m_presentClear[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 
     void ensurePresenterStarted();
-    void postPresentJob(bool blank);
+    void postPresentJob(int kind);
     void stopPresenter();
     void drainPresenter();
     void presenterLoop();
     bool flashThreadingEligible();
+    bool forgeThreadingEligible();
     void presentFlashFrame(RenderFrame *frame,
                            const std::function<void(GLRenderer &, DirtyStats &)> &overlayFn,
                            int w, int h, const float clear[4]);

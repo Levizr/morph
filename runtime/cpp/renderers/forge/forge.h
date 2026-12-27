@@ -13,6 +13,10 @@ namespace forge
     // after the damage-limited blit). Null unless the dev tools panel is active.
     void forgePresent(MorphWindow& win,
                       std::function<void(GLRenderer&, DirtyStats&)> overlayFn = {});
+    // Presenter-thread entry: present an already-loaded frame (the
+    // render thread waited for interpolation before calling). No
+    // overlay (dev overlays force the synchronous forgePresent path).
+    void forgePresentFrame(MorphWindow& win, RenderFrame* frame);
     // Force the next commit on every window to repaint fullscreen. Used when
     // the dev renderer toggle flips back to forge: the retained surface went
     // stale while flash presented straight to the backbuffer.

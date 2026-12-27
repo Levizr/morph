@@ -9,10 +9,12 @@
 #include "../core/window.h"
 #include "../render/gl_renderer.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -30,20 +32,52 @@ struct PrevRect
     float m_contentH = 0;
 };
 
-struct ForgeWindowState
+// Per-commit present plan: everything the present side needs from
+// the commit, snapshotted into a double-buffered slot paired with
+// the frame at the same index (backFrames[i] <-> plans[i]). Commit
+// (main thread) writes plan[i] then publishes frame i; present
+// (presenter thread) reads/mutates ONLY plan[i] for the frame it
+// presents, and commit backpressure (waitFrameBufferFree on the
+// frame) guarantees the slot is not overwritten mid-present. This
+// replaces the old single shared m_damage/m_precise/m_shifts fields
+// that both threads mutated.
+struct PresentPlan
 {
-    DamageSet m_damage;
-    TilePool m_tiles;
-    LayerPool m_layers;
-    std::unordered_map<const MorphNode*, PrevRect> m_prevRects;
-    std::vector<ScrollShift> m_shifts;
+    DamageSet damage;
     // Precise changed boxes (pre-merge, screen space): tile invalidation
     // follows these, while clear + raster follow the merged damage set.
-    std::vector<DamageRect> m_precise;
+    std::vector<DamageRect> precise;
+    std::vector<ScrollShift> shifts;
+    // Layer promotions decided by commit's damage walk (present applies
+    // them to its LayerPool: update/prune/clear all issue GL deletes
+    // and so must never run on the commit thread).
+    struct Promoted { int id = 0, w = 0, h = 0; };
+    std::vector<Promoted> promoted;
+    std::vector<int> liveLayers;
+    bool keepMover = false;
+    bool fullscreen = false;
+    uint64_t frameId = 0;
+    float clear[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+};
+
+struct ForgeWindowState
+{
+    // ── Commit-owned (main thread only) ──
+    std::unordered_map<const MorphNode*, PrevRect> m_prevRects;
     int m_prevNodeCount = -1;
     bool m_firstFrame = true;
     uint64_t m_forceGenSeen = 0;
     uint64_t m_frameId = 0;
+    // Set by present (presenter thread) when ensureSurface allocated a
+    // fresh surface; the next commit reads it as a fullscreen trigger
+    // (replaces the old shared m_firstFrame write from present).
+    std::atomic<bool> m_surfaceFresh{false};
+
+    // ── Present-owned (presenter thread only; also touched by the
+    // synchronous fallback after drainPresenter) ──
+    TilePool m_tiles;
+    LayerPool m_layers;
+    PresentPlan m_plans[2];
     GLuint m_fbo = 0;
     GLuint m_fboTex = 0;
     GLuint m_fboRbo = 0;
@@ -58,17 +92,34 @@ struct ForgeWindowState
     int m_shiftW = 0;
     int m_shiftH = 0;
     // Saved mover-layer key (negative frame index, see tryMoverLayer) and
-    // the frame index it was captured for. Lets commit preserve the
-    // present-side layer across frames while its position anim runs;
-    // cleared on fullscreen like everything else.
+    // the frame index it was captured for. Lets present preserve the
+    // layer across frames while its position anim runs (commit signals
+    // via plan.keepMover); cleared on fullscreen like everything else.
     int m_moverKey = 0;
     int m_moverIdx = -1;
     bool m_moverHave = false;
 };
 
 static std::unordered_map<MorphWindow*, ForgeWindowState> g_states;
+static std::mutex g_statesMutex;
 static uint64_t g_forceGen = 0;
 static constexpr int MAX_ANIMS_BEFORE_FULLSCREEN = 32;
+
+// Find-or-create the window state. The reference stays valid until
+// forgetWindow (node-based map; only the destructor erases, after
+// the presenter is joined).
+static ForgeWindowState& forgeStateFor(MorphWindow& win)
+{
+    std::lock_guard<std::mutex> lock(g_statesMutex);
+    return g_states[&win];
+}
+
+static ForgeWindowState* forgeStateFind(MorphWindow& win)
+{
+    std::lock_guard<std::mutex> lock(g_statesMutex);
+    auto it = g_states.find(&win);
+    return it == g_states.end() ? nullptr : &it->second;
+}
 
 void forceFullscreen()
 {
@@ -77,6 +128,7 @@ void forceFullscreen()
 
 void forgetWindow(MorphWindow& win)
 {
+    std::lock_guard<std::mutex> lock(g_statesMutex);
     auto it = g_states.find(&win);
     if (it == g_states.end())
     {
@@ -460,14 +512,17 @@ void forgeCommit(MorphWindow& win)
         return;
     }
 
-    ForgeWindowState& state = g_states[&win];
+    ForgeWindowState& state = forgeStateFor(win);
     if (state.m_forceGenSeen != g_forceGen)
     {
         state.m_firstFrame = true;
         state.m_forceGenSeen = g_forceGen;
     }
 
-    win.renderer().ensureReady();
+    // Same rule as flash: once the presenter thread owns the context
+    // between jobs, GL object creation is its job (flush ensures).
+    if (!win.presenterActive())
+        win.renderer().ensureReady();
 
     auto& stats = win.dirtyStats();
     stats.reset();
@@ -498,21 +553,30 @@ void forgeCommit(MorphWindow& win)
     // updateAnimations) and their new position is added present-side
     // (moverBox), where the interpolated offsets are actually known.
 
-    bool nella = state.m_firstFrame || nodeCount != state.m_prevNodeCount ||
+    // Consume the present-side fresh-surface signal (see
+    // ForgeWindowState::m_surfaceFresh): a resized/rebuilt surface
+    // invalidates retained content exactly like a first frame.
+    bool surfaceFresh = state.m_surfaceFresh.exchange(false, std::memory_order_acq_rel);
+    bool nella = state.m_firstFrame || surfaceFresh ||
+                 nodeCount != state.m_prevNodeCount ||
                  runningAnims > MAX_ANIMS_BEFORE_FULLSCREEN;
-    state.m_shifts.clear();
+
+    // Plan-local results (moved into the plan slot below; never touch
+    // present-owned state from this thread).
+    std::vector<ScrollShift> shifts;
+    std::vector<PresentPlan::Promoted> promoted;
+    std::vector<int> liveLayerIds;
+    bool keepMover = false;
 
     if (nella)
     {
         damage.setFullScreen();
         state.m_prevRects.clear();
-        state.m_layers.clear();
-        state.m_moverHave = false;
-        state.m_moverIdx = -1;
+        // Layers/tiles/mover clearing is present-side now, driven by
+        // plan.fullscreen (LayerPool clear issues GL deletes).
     }
     else
     {
-        std::vector<int> liveLayerIds;
         std::function<void(MorphNode*)> damageWalk = [&](MorphNode* node) {
             // Stamp prune: geometry/paint inputs unchanged since the
             // last damage visit and prevRect current — nothing to
@@ -600,7 +664,7 @@ void forgeCommit(MorphWindow& win)
                         {
                             shift.m_w -= static_cast<int>(barW);
                         }
-                        state.m_shifts.push_back(shift);
+                        shifts.push_back(shift);
                         DamageRect strip = exposedStrip(shift);
                         damage.add(strip);
                         precise.push_back(strip);
@@ -662,13 +726,16 @@ void forgeCommit(MorphWindow& win)
             bool positionAnim = hasPositionCompositorAnim(node);
             int layerId =
                 static_cast<int>(reinterpret_cast<uintptr_t>(node) & 0x7fffffff);
-            if (state.m_layers.shouldPromote(
-                    layerId, static_cast<int>(node->w), static_cast<int>(node->h), transitioning,
-                    colorAnim, positionAnim))
+            // Promotion rule: identical conditions to
+            // LayerPool::shouldPromote (pure function of these inputs),
+            // evaluated here WITHOUT touching the present-owned pool;
+            // present applies the update/prune (GL deletes) itself.
+            int lw = static_cast<int>(node->w);
+            int lh = static_cast<int>(node->h);
+            if ((transitioning || colorAnim || positionAnim) && lw > 0 && lh > 0 &&
+                lw <= 512 && lh <= 512 && layerId >= 0)
             {
-                state.m_layers.update(
-                    layerId, static_cast<int>(node->w), static_cast<int>(node->h),
-                    state.m_frameId);
+                promoted.push_back(PresentPlan::Promoted{layerId, lw, lh});
                 liveLayerIds.push_back(layerId);
             }
             // Merged prevRect update (was a separate full walk after
@@ -692,9 +759,11 @@ void forgeCommit(MorphWindow& win)
         damageWalk(win.root());
         // Preserved mover layer: the present-side fast path owns a
         // negative-keyed entry that commit's MorphNode walk never sees.
-        // While any position anim still runs, keep it live so the cached
-        // raster survives across commits; the anim end lets prune drop it.
-        if (state.m_moverHave)
+        // While any position anim still runs, signal present to keep
+        // it live (plan.keepMover) so the cached raster survives
+        // across commits; the anim end lets present-side prune drop
+        // it. (Present owns m_moverHave/m_moverKey; commit neither
+        // reads nor writes them now.)
         {
             bool positionRunning = false;
             walkTree(win.root(), [&](MorphNode* node) {
@@ -703,18 +772,8 @@ void forgeCommit(MorphWindow& win)
                     positionRunning = true;
                 }
             });
-            if (positionRunning)
-            {
-                liveLayerIds.push_back(state.m_moverKey);
-                state.m_layers.refresh(state.m_moverKey, state.m_frameId);
-            }
-            else
-            {
-                state.m_moverHave = false;
-                state.m_moverIdx = -1;
-            }
+            keepMover = positionRunning;
         }
-        state.m_layers.prune(liveLayerIds, state.m_frameId);
         // 2px safety margin past clip boundaries: commit truncates boxes
         // with (int) while render rounds them, which can disagree by ~1px
         // per edge (plus AA fringe); 2px provably covers the mismatch to a
@@ -742,8 +801,27 @@ void forgeCommit(MorphWindow& win)
     // next incremental commit repopulates it via boxChanged misses.
 
     stats.damageArea = damage.totalArea();
-    state.m_damage = std::move(damage);
-    state.m_precise = std::move(precise);
+
+    // Publish the plan into the slot paired with the back frame.
+    // Backpressure first: the presenter may still be reading this
+    // slot/frame pair from two commits ago (same rule as flash).
+    auto& channel = win.frameChannel();
+    int backIdx = channel.backIndex.load();
+    win.waitFrameBufferFree(&channel.backFrames[backIdx]);
+    {
+        PresentPlan& plan = state.m_plans[backIdx];
+        plan.damage = std::move(damage);
+        plan.precise = std::move(precise);
+        plan.shifts = std::move(shifts);
+        plan.promoted = std::move(promoted);
+        plan.liveLayers = liveLayerIds;
+        plan.keepMover = keepMover;
+        plan.fullscreen = nella;
+        plan.frameId = state.m_frameId;
+        // Snapshot the clear color on main (presenter must not read
+        // the live tree, which main may delete mid-present).
+        win.bodyClearColor(plan.clear);
+    }
 
     auto tDamage = std::chrono::steady_clock::now();
     recordPaintTree(win.root(), win.renderer(), stats);
@@ -751,8 +829,6 @@ void forgeCommit(MorphWindow& win)
     int prevDraws = win.renderer().drawCallCount();
     win.renderer().resetDrawCalls();
 
-    auto& channel = win.frameChannel();
-    int backIdx = channel.backIndex.load();
     RenderFrame& frame = channel.backFrames[backIdx];
     frame.nodes.clear();
     frame.drawOps.clear();
@@ -791,26 +867,20 @@ void forgeCommit(MorphWindow& win)
     win.clearPendingRender();
 }
 
-void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)> overlayFn)
+// Present body shared by the synchronous forgePresent (main thread,
+// after drain+acquire) and the render-thread presenter entry
+// (forgePresentFrame). `frame` is already interpolation-ready: the
+// synchronous entry does the wait+reload dance; the presenter waits
+// inside its job before calling in. All state touched here is
+// present-owned (tiles/layers/surface/mover) plus the frame's plan
+// slot (written by commit, protected by backpressure).
+static void forgePresentImpl(MorphWindow& win, RenderFrame* frame,
+                             const std::function<void(GLRenderer&, DirtyStats&)>& overlayFn)
 {
-    if (!win.handle())
-    {
-        return;
-    }
-
+    ForgeWindowState& state = forgeStateFor(win);
     auto& channel = win.frameChannel();
-    RenderFrame* frame = channel.frontFrame.load(std::memory_order_acquire);
-
-    // Animation-free frames need no interpolation round-trip.
-    if (!frame || !frame->animations.empty())
-        channel.waitForInterpolation();
-    frame = channel.frontFrame.load(std::memory_order_acquire);
-    if (frame == nullptr)
-    {
-        return;
-    }
-
-    ForgeWindowState& state = g_states[&win];
+    int planIdx = static_cast<int>(frame - channel.backFrames);
+    PresentPlan& plan = state.m_plans[planIdx];
     int w = win.width();
     int h = win.height();
     GLRenderer& renderer = win.renderer();
@@ -838,12 +908,42 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
     bool fresh = ensureSurface(state, w, h);
 
     auto& stats = win.dirtyStats();
-    bool fullscreen = state.m_damage.fullScreen || fresh;
+    bool fullscreen = plan.damage.fullScreen || fresh;
 
     if (fresh)
     {
-        state.m_firstFrame = true;
+        // Next commit must repaint fullscreen (retained surface was
+        // rebuilt under existing tiles/layers).
+        state.m_surfaceFresh.store(true, std::memory_order_release);
         fullscreen = true;
+    }
+
+    // Layer-pool maintenance (present-owned; commit only planned it):
+    // fullscreen invalidates every retained layer; otherwise apply
+    // this commit's promotions, preserve the mover layer while its
+    // position anim runs, and prune the rest.
+    if (fullscreen)
+    {
+        state.m_layers.clear();
+        state.m_moverHave = false;
+        state.m_moverIdx = -1;
+    }
+    else
+    {
+        for (const auto& p : plan.promoted)
+            state.m_layers.update(p.id, p.w, p.h, plan.frameId);
+        std::vector<int> live = plan.liveLayers;
+        if (plan.keepMover && state.m_moverHave)
+        {
+            live.push_back(state.m_moverKey);
+            state.m_layers.refresh(state.m_moverKey, plan.frameId);
+        }
+        else
+        {
+            state.m_moverHave = false;
+            state.m_moverIdx = -1;
+        }
+        state.m_layers.prune(live, plan.frameId);
     }
 
     // Mover extension: compositor X/Y offsets are known only here
@@ -891,21 +991,21 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
             DamageRect base{
                 static_cast<int>(node.x), static_cast<int>(screenY),
                 static_cast<int>(node.w), static_cast<int>(node.h)};
-            state.m_damage.add(moverBox(base, dx, dy));
+            plan.damage.add(moverBox(base, dx, dy));
         }
         if (fullscreen)
         {
             state.m_tiles.clear();
-            state.m_shifts.clear();
-            state.m_precise.clear();
+            plan.shifts.clear();
+            plan.precise.clear();
         }
     }
 
     if (fullscreen)
     {
         state.m_tiles.clear();
-        state.m_shifts.clear();
-        state.m_precise.clear();
+        plan.shifts.clear();
+        plan.precise.clear();
     }
     else
     {
@@ -913,11 +1013,11 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
         // changed lose residency. Coarse merged rects (ancestor expansion,
         // bounding unions) still drive clear + raster below, but no longer
         // nuke tiles in merely-adjacent regions — stable tiles persist.
-        for (const auto& exact : state.m_precise)
+        for (const auto& exact : plan.precise)
         {
             state.m_tiles.invalidateOverlapping(exact.x, exact.y, exact.w, exact.h);
         }
-        for (const auto& dmg : state.m_damage.rects)
+        for (const auto& dmg : plan.damage.rects)
         {
             state.m_tiles.acquire({0, dmg.x, dmg.y, dmg.w, dmg.h});
         }
@@ -950,7 +1050,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
                 state.m_moverHave = false;
                 state.m_moverIdx = -1;
             }
-            state.m_layers.update(key, gates.m_w + 2, gates.m_h + 2, state.m_frameId);
+            state.m_layers.update(key, gates.m_w + 2, gates.m_h + 2, plan.frameId);
             int padW = gates.m_w + 2;
             int padH = gates.m_h + 2;
             GLuint fbo = state.m_layers.ensureSurface(key, padW, padH);
@@ -989,7 +1089,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
                     state.m_moverKey = key;
                     state.m_moverIdx = candidate;
                     state.m_moverHave = true;
-                    state.m_damage.add(moverSpan(baseBox, fnode.animOffsetX,
+                    plan.damage.add(moverSpan(baseBox, fnode.animOffsetX,
                                                  fnode.animOffsetY));
                 }
                 else
@@ -1006,7 +1106,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
     stats.layerCount = static_cast<int>(state.m_layers.realCount());
     stats.layerBytes = static_cast<int>(state.m_layers.realBytes());
 
-    if (!fullscreen && state.m_damage.empty() && state.m_shifts.empty())
+    if (!fullscreen && plan.damage.empty() && plan.shifts.empty())
     {
         if (!overlayFn)
         {
@@ -1036,9 +1136,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
 
     if (fullscreen)
     {
-        float clear[4];
-        win.bodyClearColor(clear);
-        renderer.setClearColor(clear[0], clear[1], clear[2], clear[3]);
+        renderer.setClearColor(plan.clear[0], plan.clear[1], plan.clear[2], plan.clear[3]);
         renderer.clear();
         renderer.setProjection(proj);
         win.drawFrameNodes();
@@ -1046,7 +1144,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
     }
     else
     {
-        for (const auto& shift : state.m_shifts)
+        for (const auto& shift : plan.shifts)
         {
             GLuint scratch = ensureShiftScratch(state, shift.m_w, shift.m_h);
             if (scratch != 0)
@@ -1058,7 +1156,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
                 // No scratch surface: fall back to full-container damage
                 // for this shift (always correct, just repaints more).
                 int fullW = shift.m_fullW > 0 ? shift.m_fullW : shift.m_w;
-                state.m_damage.add({shift.m_x, shift.m_y, fullW, shift.m_h});
+                plan.damage.add({shift.m_x, shift.m_y, fullW, shift.m_h});
             }
         }
 
@@ -1066,11 +1164,9 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
         glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-        float clear[4];
-        win.bodyClearColor(clear);
-        renderer.setClearColor(clear[0], clear[1], clear[2], clear[3]);
+        renderer.setClearColor(plan.clear[0], plan.clear[1], plan.clear[2], plan.clear[3]);
         glEnable(GL_SCISSOR_TEST);
-        for (const auto& dmg : state.m_damage.rects)
+        for (const auto& dmg : plan.damage.rects)
         {
             glScissor(dmg.x, h - (dmg.y + dmg.h), dmg.w, dmg.h);
             glClear(GL_COLOR_BUFFER_BIT);
@@ -1080,7 +1176,7 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
         renderer.setProjection(proj);
         if (useMoverLayer)
         {
-            win.drawFrameNodesExcluding(moverIdx, &state.m_damage);
+            win.drawFrameNodesExcluding(moverIdx, &plan.damage);
             renderer.drawTexture(moverTex, (float)moverNewBox.x - 1.0f,
                                  (float)moverNewBox.y - 1.0f,
                                  (float)moverNewBox.w + 2.0f,
@@ -1089,13 +1185,13 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
         }
         else
         {
-            win.drawFrameNodes(&state.m_damage);
+            win.drawFrameNodes(&plan.damage);
         }
 
-        stats.damageArea = state.m_damage.totalArea();
+        stats.damageArea = plan.damage.totalArea();
     }
 
-    state.m_shifts.clear();
+    plan.shifts.clear();
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
@@ -1119,14 +1215,52 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
     glfwSwapBuffers(win.handle());
 }
 
-void drawDamageOverlay(MorphWindow& win, GLRenderer& r)
+void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)> overlayFn)
 {
-    auto it = g_states.find(&win);
-    if (it == g_states.end())
+    if (!win.handle())
     {
         return;
     }
-    const DamageSet& damage = it->second.m_damage;
+
+    auto& channel = win.frameChannel();
+    RenderFrame* frame = channel.frontFrame.load(std::memory_order_acquire);
+
+    // Animation-free frames need no interpolation round-trip.
+    if (!frame || !frame->animations.empty())
+        channel.waitForInterpolation();
+    frame = channel.frontFrame.load(std::memory_order_acquire);
+    if (frame == nullptr)
+    {
+        return;
+    }
+
+    forgePresentImpl(win, frame, overlayFn);
+}
+
+void forgePresentFrame(MorphWindow& win, RenderFrame* frame)
+{
+    if (!win.handle() || !frame)
+    {
+        return;
+    }
+    forgePresentImpl(win, frame, {});
+}
+
+void drawDamageOverlay(MorphWindow& win, GLRenderer& r)
+{
+    ForgeWindowState* state = forgeStateFind(win);
+    if (!state)
+    {
+        return;
+    }
+    auto& channel = win.frameChannel();
+    RenderFrame* frame = channel.frontFrame.load(std::memory_order_acquire);
+    if (!frame)
+    {
+        return;
+    }
+    int planIdx = static_cast<int>(frame - channel.backFrames);
+    const DamageSet& damage = state->m_plans[planIdx].damage;
     float col[4] = {1.0f, 0.25f, 0.25f, 0.22f};
     if (damage.fullScreen)
     {
