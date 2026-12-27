@@ -2,6 +2,8 @@
 #include "vendor/glad/glad.h"
 #include <vector>
 #include <memory>
+#include <atomic>
+#include <mutex>
 #include <array>
 #include <unordered_map>
 #include <unordered_set>
@@ -212,14 +214,17 @@ private:
     GLint m_uProj = -1;
     GLint m_uStencilMode = -1;
     int m_stencilClipDepth = 0;
-    int m_drawCalls = 0;
+    // Draw counters are atomic: with a render-thread presenter the
+    // presenting thread increments while the committing thread reads
+    // (prevDraws) and resets per commit.
+    std::atomic<int> m_drawCalls{0};
     // Per-kind submission counters since resetDrawCalls() (the
     // MORPH_PERF present line breaks the total down by kind so
     // flush-heavy frames are visible: gradients/shadows/clips each
     // force a flush of the batched kinds before drawing).
-    int m_quadDraws = 0, m_textDraws = 0, m_imageDraws = 0;
-    int m_gradDraws = 0, m_shadowDraws = 0, m_clipDraws = 0;
-    int m_flushCalls = 0;
+    std::atomic<int> m_quadDraws{0}, m_textDraws{0}, m_imageDraws{0};
+    std::atomic<int> m_gradDraws{0}, m_shadowDraws{0}, m_clipDraws{0};
+    std::atomic<int> m_flushCalls{0};
     // Ring-upload state per instanced VBO (capacity/offset): batches
     // upload into a large persistent storage and wrap (orphan via
     // glBufferData) only when full, instead of a fresh allocation
@@ -256,7 +261,11 @@ private:
     // stack and re-issue the outer rect on pop. Otherwise the inner rect
     // would keep clipping everything drawn after the inner clip ends.
     std::vector<std::array<float, 4>> m_scissorStack;
-    bool m_ready = false;
+    // ensureReady may be reached from the committing thread (first
+    // commit) and the presenting thread (first flush): atomic flag +
+    // creation mutex keep program/buffer creation single-executed.
+    std::atomic<bool> m_ready{false};
+    std::mutex m_readyMutex;
     std::vector<Batch> m_batches;
     float m_proj[16] = {};
 
@@ -295,6 +304,7 @@ private:
             m_batches.emplace_back();
             m_batches.back().kind = Batch::Kind::Image;
             m_batches.back().texture = texture;
+            std::lock_guard<std::mutex> lock(m_textureMutex);
             auto it = m_recordsByHandle.find(texture);
             m_batches.back().pending =
                 it != m_recordsByHandle.end() ? it->second : nullptr;
@@ -353,7 +363,15 @@ private:
         }
     };
     FT_Library m_ft = nullptr;
-    std::unordered_map<AtlasKey, FontAtlas, AtlasKeyHash> m_atlases;
+    // Atlases are heap-stable (unique_ptr): FontAtlas& handed to
+    // measure/present callers must survive concurrent map inserts
+    // from the other thread (rehash would move value-stored atlases).
+    // m_atlasMutex serializes map ops and all FreeType/HarfBuzz face
+    // use (measure shaping on the commit thread vs glyph raster on
+    // the presenting thread share FT_Face glyph slots).
+    std::mutex m_atlasMutex;
+    std::unordered_map<AtlasKey, std::unique_ptr<FontAtlas>, AtlasKeyHash>
+        m_atlases;
 
     // Memoized measureTextWidth results. Layout measures the same words
     // on every pass (container measure + place passes re-measure whole
@@ -363,7 +381,7 @@ private:
     std::unordered_map<std::string, float> m_textWidthCache;
 
     // Emoji font atlas (shared across all sizes, re-created per size on demand)
-    std::unordered_map<int, FontAtlas> m_emojiAtlases; // keyed by fontSize
+    std::unordered_map<int, std::unique_ptr<FontAtlas>> m_emojiAtlases; // keyed by fontSize
 
     // Resolved font file paths (populated on first use per-OS)
     std::string m_fontPath;
@@ -386,6 +404,10 @@ private:
     std::unordered_map<unsigned int, std::shared_ptr<TextureRecord>>
         m_recordsByHandle;
     std::vector<GLuint> m_pendingDeletes;
+    // Serializes records/cache maps and record fields between the
+    // committing thread (load/release during layout/record) and the
+    // presenting thread (batch resolution + upload at flush).
+    std::mutex m_textureMutex;
     unsigned int m_nextTexHandle = kTexHandleBase;
     unsigned int allocTexHandle() { return m_nextTexHandle++; }
 
@@ -399,14 +421,16 @@ private:
         rec->h = h;
         rec->kind = kind;
         outHandle = allocTexHandle();
+        std::lock_guard<std::mutex> lock(m_textureMutex);
         m_recordsByHandle[outHandle] = rec;
         return rec;
     }
 
     // Retire a record: queue its GL name for deletion at flush and
     // mark it dead so any already-recorded batch skips it instead of
-    // binding a deleted (possibly reused) name.
-    void retireTextureRecord(const std::shared_ptr<TextureRecord> &rec)
+    // binding a deleted (possibly reused) name. Caller holds
+    // m_textureMutex (see retireTextureRecord wrapper).
+    void retireTextureRecordLocked(const std::shared_ptr<TextureRecord> &rec)
     {
         if (!rec)
             return;
@@ -419,6 +443,12 @@ private:
         rec->uploaded = false;
         rec->pixels.clear();
         rec->pixels.shrink_to_fit();
+    }
+
+    void retireTextureRecord(const std::shared_ptr<TextureRecord> &rec)
+    {
+        std::lock_guard<std::mutex> lock(m_textureMutex);
+        retireTextureRecordLocked(rec);
     }
 
     // Upload a pending record's pixels (exact legacy params per kind)
@@ -516,14 +546,14 @@ public:
 
     // Draw submissions since the last resetDrawCalls() (diagnostics:
     // MORPH_PERF commit logs read it to spot flush-heavy frames).
-    int drawCallCount() const { return m_drawCalls; }
-    int quadDrawCount() const { return m_quadDraws; }
-    int textDrawCount() const { return m_textDraws; }
-    int imageDrawCount() const { return m_imageDraws; }
-    int gradDrawCount() const { return m_gradDraws; }
-    int shadowDrawCount() const { return m_shadowDraws; }
-    int clipDrawCount() const { return m_clipDraws; }
-    int flushCallCount() const { return m_flushCalls; }
+    int drawCallCount() const { return m_drawCalls.load(std::memory_order_relaxed); }
+    int quadDrawCount() const { return m_quadDraws.load(std::memory_order_relaxed); }
+    int textDrawCount() const { return m_textDraws.load(std::memory_order_relaxed); }
+    int imageDrawCount() const { return m_imageDraws.load(std::memory_order_relaxed); }
+    int gradDrawCount() const { return m_gradDraws.load(std::memory_order_relaxed); }
+    int shadowDrawCount() const { return m_shadowDraws.load(std::memory_order_relaxed); }
+    int clipDrawCount() const { return m_clipDraws.load(std::memory_order_relaxed); }
+    int flushCallCount() const { return m_flushCalls.load(std::memory_order_relaxed); }
     void resetDrawCalls()
     {
         m_drawCalls = 0;
@@ -759,7 +789,10 @@ public:
         std::vector<unsigned char> pixels(rgba, rgba + (size_t)w * (size_t)h * 4);
         unsigned int handle = 0;
         makeTextureRecord(std::move(pixels), w, h, 1, handle);
-        m_dynamicHandles.insert(handle);
+        {
+            std::lock_guard<std::mutex> lock(m_textureMutex);
+            m_dynamicHandles.insert(handle);
+        }
         return handle;
 #else
         (void)w;
@@ -774,6 +807,7 @@ public:
 #if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
         if (!tex)
             return;
+        std::lock_guard<std::mutex> lock(m_textureMutex);
         if (m_dynamicHandles.erase(tex))
         {
             auto it = m_recordsByHandle.find(tex);
@@ -781,7 +815,7 @@ public:
             {
                 auto rec = it->second;
                 m_recordsByHandle.erase(it);
-                retireTextureRecord(rec);
+                retireTextureRecordLocked(rec);
             }
         }
 #else
@@ -792,12 +826,15 @@ public:
     unsigned int loadTexture(const std::string &path, int &outW, int &outH) override
     {
 #ifdef MORPH_FEATURE_IMAGE
-        auto it = m_textureCache.find(path);
-        if (it != m_textureCache.end())
         {
-            outW = it->second.w;
-            outH = it->second.h;
-            return it->second.handle;
+            std::lock_guard<std::mutex> lock(m_textureMutex);
+            auto it = m_textureCache.find(path);
+            if (it != m_textureCache.end())
+            {
+                outW = it->second.w;
+                outH = it->second.h;
+                return it->second.handle;
+            }
         }
         std::string filePath = morphTextureFilePath(path);
         int w = 0, h = 0;
@@ -808,7 +845,10 @@ public:
         auto rec = makeTextureRecord(std::move(pixels), w, h, 0, handle);
         outW = w;
         outH = h;
-        m_textureCache[path] = TextureEntry{rec, handle, w, h, false};
+        {
+            std::lock_guard<std::mutex> lock(m_textureMutex);
+            m_textureCache[path] = TextureEntry{rec, handle, w, h, false};
+        }
         return handle;
 #else
         (void)path;
@@ -829,41 +869,51 @@ public:
         if (!decodePixels(filePath, w, h, pixels))
             return 0;
 
-        auto old = m_textureCache.find(oldKey);
-        if (old != m_textureCache.end() && old->second.privateKey)
         {
-            // This node already owns a private slot: replace it in place.
-            // Same record/handle (the node's textureId is unchanged);
-            // the old GL name is retired to the deferred-delete queue
-            // and the new pixels upload at the next flush. Only the
-            // owning node draws a private entry, and ensureLoaded runs
-            // before its draw, so no recorded batch can observe the swap.
-            auto rec = old->second.rec;
-            if (rec->tex)
+            std::lock_guard<std::mutex> lock(m_textureMutex);
+            auto old = m_textureCache.find(oldKey);
+            if (old != m_textureCache.end() && old->second.privateKey)
             {
-                m_pendingDeletes.push_back(rec->tex);
-                rec->tex = 0;
+                // This node already owns a private slot: replace it in
+                // place. Same record/handle (the node's textureId is
+                // unchanged); the old GL name is retired to the
+                // deferred-delete queue and the new pixels upload at
+                // the next flush. Only the owning node draws a private
+                // entry, and ensureLoaded runs before its draw, so no
+                // recorded batch can observe the swap. The lock also
+                // serializes against a concurrent flush() upload of
+                // this record on the presenting thread.
+                auto rec = old->second.rec;
+                if (rec->tex)
+                {
+                    m_pendingDeletes.push_back(rec->tex);
+                    rec->tex = 0;
+                }
+                rec->pixels = std::move(pixels);
+                rec->w = w;
+                rec->h = h;
+                rec->uploaded = false;
+                rec->dead = false;
+                old->second.w = w;
+                old->second.h = h;
+                outW = w;
+                outH = h;
+                outKey = oldKey;
+                return old->second.handle;
             }
-            rec->pixels = std::move(pixels);
-            rec->w = w;
-            rec->h = h;
-            rec->uploaded = false;
-            rec->dead = false;
-            old->second.w = w;
-            old->second.h = h;
-            outW = w;
-            outH = h;
-            outKey = oldKey;
-            return old->second.handle;
         }
 
         // The public entry stays cached for every other node; this node
         // gets a private slot for the fresh decode.
-        std::string key = std::string(1, '\x1f') + "reload:" + path + ":" +
-                          std::to_string(++m_reloadSerial);
         unsigned int handle = 0;
         auto rec = makeTextureRecord(std::move(pixels), w, h, 0, handle);
-        m_textureCache[key] = TextureEntry{rec, handle, w, h, true};
+        std::string key;
+        {
+            std::lock_guard<std::mutex> lock(m_textureMutex);
+            key = std::string(1, '\x1f') + "reload:" + path + ":" +
+                  std::to_string(++m_reloadSerial);
+            m_textureCache[key] = TextureEntry{rec, handle, w, h, true};
+        }
         outW = w;
         outH = h;
         outKey = std::move(key);
@@ -881,12 +931,13 @@ public:
     void releaseTexture(const std::string &key) override
     {
 #ifdef MORPH_FEATURE_IMAGE
+        std::lock_guard<std::mutex> lock(m_textureMutex);
         auto it = m_textureCache.find(key);
         if (it == m_textureCache.end() || !it->second.privateKey)
             return;
         auto rec = it->second.rec;
         m_recordsByHandle.erase(it->second.handle);
-        retireTextureRecord(rec);
+        retireTextureRecordLocked(rec);
         m_textureCache.erase(it);
 #else
         (void)key;

@@ -220,12 +220,17 @@ unsigned int GLRenderer::utf8ToCodepoint(const std::string &text, size_t &pos)
 
 GLRenderer::FontAtlas &GLRenderer::getOrCreateAtlas(int fontSize, CSS::FontWeight fontWeight)
 {
+    // Held for the whole find/create: measure (commit thread) and
+    // draw (presenting thread) both reach here, and FT_New_Face must
+    // not race glyph rasterization on other faces sharing m_ft.
+    std::lock_guard<std::mutex> lock(m_atlasMutex);
     AtlasKey key{fontSize, fontWeight};
     auto it = m_atlases.find(key);
     if (it != m_atlases.end())
-        return it->second;
+        return *it->second;
 
-    FontAtlas atlas;
+    auto owned = std::make_unique<FontAtlas>();
+    FontAtlas &atlas = *owned;
     atlas.fontSize = fontSize;
     atlas.w = 256;
     atlas.h = 256;
@@ -235,7 +240,9 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateAtlas(int fontSize, CSS::FontWeigh
     if (FT_New_Face(m_ft, fontPath, 0, &face))
     {
         fprintf(stderr, "[GLRenderer] failed to load font: %s\n", fontPath);
-        return m_atlases[key] = atlas;
+        FontAtlas *ptr = owned.get();
+        m_atlases[key] = std::move(owned);
+        return *ptr;
     }
     FT_Set_Pixel_Sizes(face, 0, fontSize);
 
@@ -251,17 +258,20 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateAtlas(int fontSize, CSS::FontWeigh
     // runs during measure/layout, which must stay GL-free.
     atlas.r8NeedsFullUpload = true;
 
-    m_atlases[key] = atlas;
-    return m_atlases[key];
+    FontAtlas *ptr = owned.get();
+    m_atlases[key] = std::move(owned);
+    return *ptr;
 }
 
 GLRenderer::FontAtlas &GLRenderer::getOrCreateEmojiAtlas(int fontSize)
 {
+    std::lock_guard<std::mutex> lock(m_atlasMutex);
     auto it = m_emojiAtlases.find(fontSize);
     if (it != m_emojiAtlases.end())
-        return it->second;
+        return *it->second;
 
-    FontAtlas atlas;
+    auto owned = std::make_unique<FontAtlas>();
+    FontAtlas &atlas = *owned;
     atlas.fontSize = fontSize;
     atlas.w = 256;
     atlas.h = 256;
@@ -273,7 +283,9 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateEmojiAtlas(int fontSize)
     if (m_emojiFontPath.empty() || FT_New_Face(m_ft, m_emojiFontPath.c_str(), 0, &face))
     {
         fprintf(stderr, "[GLRenderer] failed to load emoji font\n");
-        return m_emojiAtlases[fontSize] = atlas;
+        FontAtlas *ptr = owned.get();
+        m_emojiAtlases[fontSize] = std::move(owned);
+        return *ptr;
     }
     if (FT_HAS_COLOR(face) && face->num_fixed_sizes > 0)
     {
@@ -297,8 +309,9 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateEmojiAtlas(int fontSize)
     // RGBA texture creation deferred to flush() (uploadAtlasRGBA).
     atlas.rgbaNeedsFullUpload = true;
 
-    m_emojiAtlases[fontSize] = atlas;
-    return m_emojiAtlases[fontSize];
+    FontAtlas *ptr = owned.get();
+    m_emojiAtlases[fontSize] = std::move(owned);
+    return *ptr;
 }
 
 static void ensureAtlasBuffer(GLRenderer::FontAtlas &atlas, bool isColor);
@@ -454,6 +467,9 @@ void GLRenderer::uploadPendingAtlas(FontAtlas &atlas)
 
 void GLRenderer::ensureGlyph(FontAtlas &atlas, unsigned int codepoint)
 {
+    // FT glyph raster + glyph/pixel/dirty mutation: serialized vs
+    // measure-time shaping sharing the same FT_Face (see m_atlasMutex).
+    std::lock_guard<std::mutex> lock(m_atlasMutex);
     if (atlas.glyphs.count(codepoint))
         return;
 
@@ -468,12 +484,12 @@ void GLRenderer::ensureGlyph(FontAtlas &atlas, unsigned int codepoint)
 
     // Check emoji font — prefer it for non-ASCII codepoints when available
     auto emojiIt = m_emojiAtlases.find(atlas.fontSize);
-    if (emojiIt != m_emojiAtlases.end() && emojiIt->second.ftFace)
+    if (emojiIt != m_emojiAtlases.end() && emojiIt->second->ftFace)
     {
-        FT_UInt emojiGlyph = FT_Get_Char_Index(emojiIt->second.ftFace, codepoint);
+        FT_UInt emojiGlyph = FT_Get_Char_Index(emojiIt->second->ftFace, codepoint);
         if (emojiGlyph != 0 && (glyphIndex == 0 || codepoint >= 0x80))
         {
-            renderAtlas = &emojiIt->second;
+            renderAtlas = emojiIt->second.get();
             face = renderAtlas->ftFace;
             glyphIndex = emojiGlyph;
             isColor = true;
@@ -600,6 +616,10 @@ void GLRenderer::ensureGlyph(FontAtlas &atlas, unsigned int codepoint)
 void GLRenderer::shapeText(const std::string &text, FontAtlas &atlas,
                            std::vector<ShapedGlyph> &out)
 {
+    // Measure shaping (commit thread) vs glyph raster (presenting
+    // thread) share this FT_Face's glyph slot (fallback path loads
+    // glyphs): serialize all face use under m_atlasMutex.
+    std::lock_guard<std::mutex> lock(m_atlasMutex);
     out.clear();
     if (text.empty())
         return;
@@ -891,24 +911,24 @@ void GLRenderer::shutdown()
     m_textShader = 0;
     for (auto &[_, a] : m_atlases)
     {
-        if (a.textureR8)
-            glDeleteTextures(1, &a.textureR8);
-        if (a.textureRGBA)
-            glDeleteTextures(1, &a.textureRGBA);
+        if (a->textureR8)
+            glDeleteTextures(1, &a->textureR8);
+        if (a->textureRGBA)
+            glDeleteTextures(1, &a->textureRGBA);
 #ifdef MORPH_FEATURE_HARFBUZZ
-        if (a.hbFont)
-            hb_font_destroy(a.hbFont);
+        if (a->hbFont)
+            hb_font_destroy(a->hbFont);
 #endif
-        if (a.ftFace)
-            FT_Done_Face(a.ftFace);
+        if (a->ftFace)
+            FT_Done_Face(a->ftFace);
     }
     m_atlases.clear();
     for (auto &[_, a] : m_emojiAtlases)
     {
-        if (a.textureRGBA)
-            glDeleteTextures(1, &a.textureRGBA);
-        if (a.ftFace)
-            FT_Done_Face(a.ftFace);
+        if (a->textureRGBA)
+            glDeleteTextures(1, &a->textureRGBA);
+        if (a->ftFace)
+            FT_Done_Face(a->ftFace);
     }
     m_emojiAtlases.clear();
     if (m_ft)
@@ -948,7 +968,14 @@ void GLRenderer::shutdown()
 
 bool GLRenderer::ensureReady()
 {
-    if (m_ready)
+    if (m_ready.load(std::memory_order_acquire))
+        return true;
+    // Creation is single-executed under the mutex: the committing
+    // thread (first commit) and presenting thread (first flush) can
+    // both arrive here; GL object creation must happen exactly once,
+    // on whichever thread holds the context at that moment.
+    std::lock_guard<std::mutex> lock(m_readyMutex);
+    if (m_ready.load(std::memory_order_acquire))
         return true;
 
     createProgram(kQuadVertSrc, kQuadFragSrc, m_shader, m_uProj);
@@ -1404,6 +1431,9 @@ void GLRenderer::endDamageStencil()
 bool GLRenderer::uploadPendingTexture(
     const std::shared_ptr<TextureRecord> &rec)
 {
+    // Whole upload under the texture mutex: a commit-thread retire/
+    // reload of this record must not interleave with TexImage.
+    std::lock_guard<std::mutex> lock(m_textureMutex);
     if (!rec || rec->dead)
         return false;
     if (rec->uploaded)
@@ -1458,9 +1488,17 @@ void GLRenderer::flush(const float proj[16])
     // Deferred texture deletions (retired records). Processed before
     // any upload below so a just-freed name may be reused by gen —
     // batches referencing retired records are dead and skip first.
-    for (GLuint t : m_pendingDeletes)
-        glDeleteTextures(1, &t);
-    m_pendingDeletes.clear();
+    // Swapped out under the texture mutex (commit thread retires
+    // concurrently), GL deletes happen lock-free here.
+    {
+        std::vector<GLuint> deletes;
+        {
+            std::lock_guard<std::mutex> lock(m_textureMutex);
+            deletes.swap(m_pendingDeletes);
+        }
+        for (GLuint t : deletes)
+            glDeleteTextures(1, &t);
+    }
 #endif
 
     // Damage-stencil re-arm (forge partial raster): clip edges above set
@@ -1508,20 +1546,27 @@ void GLRenderer::flush(const float proj[16])
                 break;
 
             AtlasKey key{batch.textSize, batch.textWeight};
-            auto it = m_atlases.find(key);
-            if (it == m_atlases.end())
-                break;
+            FontAtlas *atlasPtr = nullptr;
+            FontAtlas *emojiPtr = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(m_atlasMutex);
+                auto it = m_atlases.find(key);
+                if (it == m_atlases.end())
+                    break;
+                atlasPtr = it->second.get();
+                auto emojiPending = m_emojiAtlases.find(atlasPtr->fontSize);
+                if (emojiPending != m_emojiAtlases.end())
+                    emojiPtr = emojiPending->second.get();
+            }
 
             // Upload any glyphs rasterized since the last flush
             // (creation / grow / dirty rects) before binding. This is
             // the only place atlas GL work happens now; measure and
-            // draw-record are GL-free.
-            uploadPendingAtlas(it->second);
-            {
-                auto emojiPending = m_emojiAtlases.find(it->second.fontSize);
-                if (emojiPending != m_emojiAtlases.end())
-                    uploadPendingAtlas(emojiPending->second);
-            }
+            // draw-record are GL-free. (Atlas pointers are heap-stable;
+            // upload fields are presenting-thread owned.)
+            uploadPendingAtlas(*atlasPtr);
+            if (emojiPtr)
+                uploadPendingAtlas(*emojiPtr);
 
             glUseProgram(m_textShader);
             glUniformMatrix4fv(m_textUProj, 1, GL_FALSE, proj);
@@ -1531,16 +1576,14 @@ void GLRenderer::flush(const float proj[16])
 
             // Bind R8 atlas to unit 0
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, it->second.textureR8);
+            glBindTexture(GL_TEXTURE_2D, atlasPtr->textureR8);
 
             // Bind RGBA atlas: use emoji atlas if available, else same atlas
             GLuint colorTex = 0;
-            int fs = it->second.fontSize;
-            auto emojiIt = m_emojiAtlases.find(fs);
-            if (emojiIt != m_emojiAtlases.end() && emojiIt->second.textureRGBA)
-                colorTex = emojiIt->second.textureRGBA;
-            else if (it->second.textureRGBA)
-                colorTex = it->second.textureRGBA;
+            if (emojiPtr && emojiPtr->textureRGBA)
+                colorTex = emojiPtr->textureRGBA;
+            else if (atlasPtr->textureRGBA)
+                colorTex = atlasPtr->textureRGBA;
 
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, colorTex);
