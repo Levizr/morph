@@ -247,18 +247,9 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateAtlas(int fontSize, CSS::FontWeigh
 #endif
     atlas.ftFace = face;
 
-    // Create R8 texture (initially all zeros, grows on demand)
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glGenTextures(1, &atlas.textureR8);
-    glBindTexture(GL_TEXTURE_2D, atlas.textureR8);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlas.w, atlas.h, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // R8 texture creation deferred to flush() (uploadAtlasR8): this
+    // runs during measure/layout, which must stay GL-free.
+    atlas.r8NeedsFullUpload = true;
 
     m_atlases[key] = atlas;
     return m_atlases[key];
@@ -303,18 +294,14 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateEmojiAtlas(int fontSize)
     }
     atlas.ftFace = face;
 
-    // Create RGBA texture (initially empty, grows on demand)
-    glGenTextures(1, &atlas.textureRGBA);
-    glBindTexture(GL_TEXTURE_2D, atlas.textureRGBA);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, atlas.w, atlas.h, 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // RGBA texture creation deferred to flush() (uploadAtlasRGBA).
+    atlas.rgbaNeedsFullUpload = true;
 
     m_emojiAtlases[fontSize] = atlas;
     return m_emojiAtlases[fontSize];
 }
+
+static void ensureAtlasBuffer(GLRenderer::FontAtlas &atlas, bool isColor);
 
 bool GLRenderer::growAtlas(FontAtlas &atlas, bool isColor)
 {
@@ -332,27 +319,32 @@ bool GLRenderer::growAtlas(FontAtlas &atlas, bool isColor)
     if (newW > 4096)
         return false;
 
+    // CPU pixels move to the new size; the GPU texture is reallocated
+    // from them at the next flush (full upload covers any rects
+    // recorded before the grow).
     if (isColor)
     {
+        ensureAtlasBuffer(atlas, true);
         std::vector<unsigned char> newPixels(newW * newH * 4, 0);
         for (int y = 0; y < oldH; y++)
             memcpy(newPixels.data() + y * newW * 4, atlas.rgbaPixels.data() + y * oldW * 4, oldW * 4);
         atlas.rgbaPixels = std::move(newPixels);
         atlas.w = newW;
         atlas.h = newH;
-        glBindTexture(GL_TEXTURE_2D, atlas.textureRGBA);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, newW, newH, 0, GL_BGRA, GL_UNSIGNED_BYTE, atlas.rgbaPixels.data());
+        atlas.rgbaNeedsFullUpload = true;
+        atlas.rgbaDirtyRects.clear();
     }
     else
     {
+        ensureAtlasBuffer(atlas, false);
         std::vector<unsigned char> newPixels(newW * newH, 0);
         for (int y = 0; y < oldH; y++)
             memcpy(newPixels.data() + y * newW, atlas.r8Pixels.data() + y * oldW, oldW);
         atlas.r8Pixels = std::move(newPixels);
         atlas.w = newW;
         atlas.h = newH;
-        glBindTexture(GL_TEXTURE_2D, atlas.textureR8);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, newW, newH, 0, GL_RED, GL_UNSIGNED_BYTE, atlas.r8Pixels.data());
+        atlas.r8NeedsFullUpload = true;
+        atlas.r8DirtyRects.clear();
     }
     return true;
 }
@@ -369,6 +361,95 @@ static void ensureAtlasBuffer(GLRenderer::FontAtlas &atlas, bool isColor)
         if (atlas.r8Pixels.empty())
             atlas.r8Pixels.resize(atlas.w * atlas.h, 0);
     }
+}
+
+void GLRenderer::uploadAtlasR8(FontAtlas &atlas)
+{
+    if (!atlas.r8NeedsFullUpload && atlas.r8DirtyRects.empty())
+        return;
+    ensureAtlasBuffer(atlas, false);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (atlas.textureR8 == 0)
+    {
+        glGenTextures(1, &atlas.textureR8);
+        glBindTexture(GL_TEXTURE_2D, atlas.textureR8);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlas.w, atlas.h, 0, GL_RED,
+                     GL_UNSIGNED_BYTE, atlas.r8Pixels.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    else if (atlas.r8NeedsFullUpload)
+    {
+        glBindTexture(GL_TEXTURE_2D, atlas.textureR8);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlas.w, atlas.h, 0, GL_RED,
+                     GL_UNSIGNED_BYTE, atlas.r8Pixels.data());
+    }
+    else
+    {
+        glBindTexture(GL_TEXTURE_2D, atlas.textureR8);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, atlas.w);
+        for (const auto &r : atlas.r8DirtyRects)
+        {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, GL_RED,
+                            GL_UNSIGNED_BYTE,
+                            atlas.r8Pixels.data() + r.y * atlas.w + r.x);
+        }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    atlas.r8NeedsFullUpload = false;
+    atlas.r8DirtyRects.clear();
+}
+
+void GLRenderer::uploadAtlasRGBA(FontAtlas &atlas)
+{
+    if (!atlas.rgbaNeedsFullUpload && atlas.rgbaDirtyRects.empty())
+        return;
+    ensureAtlasBuffer(atlas, true);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (atlas.textureRGBA == 0)
+    {
+        glGenTextures(1, &atlas.textureRGBA);
+        glBindTexture(GL_TEXTURE_2D, atlas.textureRGBA);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, atlas.w, atlas.h, 0, GL_BGRA,
+                     GL_UNSIGNED_BYTE, atlas.rgbaPixels.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    else if (atlas.rgbaNeedsFullUpload)
+    {
+        glBindTexture(GL_TEXTURE_2D, atlas.textureRGBA);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, atlas.w, atlas.h, 0, GL_BGRA,
+                     GL_UNSIGNED_BYTE, atlas.rgbaPixels.data());
+    }
+    else
+    {
+        glBindTexture(GL_TEXTURE_2D, atlas.textureRGBA);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, atlas.w);
+        for (const auto &r : atlas.rgbaDirtyRects)
+        {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, GL_BGRA,
+                            GL_UNSIGNED_BYTE,
+                            atlas.rgbaPixels.data() + r.y * atlas.w * 4 + r.x * 4);
+        }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    atlas.rgbaNeedsFullUpload = false;
+    atlas.rgbaDirtyRects.clear();
+}
+
+void GLRenderer::uploadPendingAtlas(FontAtlas &atlas)
+{
+    uploadAtlasR8(atlas);
+    uploadAtlasRGBA(atlas);
 }
 
 void GLRenderer::ensureGlyph(FontAtlas &atlas, unsigned int codepoint)
@@ -464,10 +545,11 @@ void GLRenderer::ensureGlyph(FontAtlas &atlas, unsigned int codepoint)
     gi.px = cursorX;
     gi.py = cursorY;
 
-    // Blit glyph into pixel buffer
+    // Blit glyph into the CPU pixel buffer and record the dirty rect
+    // for the next flush() upload. No GL here: this runs during
+    // measure/record, which must stay GL-free for the render thread.
     if (bmp.width > 0 && bmp.rows > 0)
     {
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         if (isColorGlyph)
         {
             for (int row = 0; row < (int)bmp.rows; row++)
@@ -476,12 +558,6 @@ void GLRenderer::ensureGlyph(FontAtlas &atlas, unsigned int codepoint)
                        bmp.buffer + row * bmp.pitch,
                        bmp.width * 4);
             }
-            glBindTexture(GL_TEXTURE_2D, renderAtlas->textureRGBA);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, renderAtlas->w);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, cursorX, cursorY, glyphW, glyphH,
-                            GL_BGRA, GL_UNSIGNED_BYTE,
-                            renderAtlas->rgbaPixels.data() + cursorY * renderAtlas->w * 4 + cursorX * 4);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         }
         else
         {
@@ -491,14 +567,22 @@ void GLRenderer::ensureGlyph(FontAtlas &atlas, unsigned int codepoint)
                        bmp.buffer + row * bmp.pitch,
                        bmp.width);
             }
-            glBindTexture(GL_TEXTURE_2D, renderAtlas->textureR8);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, renderAtlas->w);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, cursorX, cursorY, glyphW, glyphH,
-                            GL_RED, GL_UNSIGNED_BYTE,
-                            renderAtlas->r8Pixels.data() + cursorY * renderAtlas->w + cursorX);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         }
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        auto &rects = isColorGlyph ? renderAtlas->rgbaDirtyRects
+                                   : renderAtlas->r8DirtyRects;
+        bool &full = isColorGlyph ? renderAtlas->rgbaNeedsFullUpload
+                                  : renderAtlas->r8NeedsFullUpload;
+        if (!full)
+        {
+            rects.push_back(FontAtlas::DirtyRect{cursorX, cursorY, glyphW, glyphH});
+            if (rects.size() > 64)
+            {
+                // Many new glyphs in one frame: one full upload is
+                // cheaper than dozens of sub-image calls.
+                full = true;
+                rects.clear();
+            }
+        }
     }
 
     cursorX += glyphW + pad;
@@ -1367,6 +1451,17 @@ void GLRenderer::flush(const float proj[16])
             auto it = m_atlases.find(key);
             if (it == m_atlases.end())
                 break;
+
+            // Upload any glyphs rasterized since the last flush
+            // (creation / grow / dirty rects) before binding. This is
+            // the only place atlas GL work happens now; measure and
+            // draw-record are GL-free.
+            uploadPendingAtlas(it->second);
+            {
+                auto emojiPending = m_emojiAtlases.find(it->second.fontSize);
+                if (emojiPending != m_emojiAtlases.end())
+                    uploadPendingAtlas(emojiPending->second);
+            }
 
             glUseProgram(m_textShader);
             glUniformMatrix4fv(m_textUProj, 1, GL_FALSE, proj);

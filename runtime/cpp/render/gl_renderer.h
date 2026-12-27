@@ -108,6 +108,18 @@ public:
         std::vector<unsigned char> r8Pixels;
         std::vector<unsigned char> rgbaPixels;
 
+        // Deferred GPU upload state (Step 1 of render-thread present):
+        // CPU pixels are authoritative; rasterization (layout/draw
+        // record) never touches GL for atlases. Dirty glyph rects and
+        // full-upload needs (texture creation / atlas grow) are
+        // recorded here and flushed by uploadPendingAtlas() from
+        // flush() before the batch that binds the texture.
+        struct DirtyRect { int x = 0, y = 0, w = 0, h = 0; };
+        std::vector<DirtyRect> r8DirtyRects;
+        std::vector<DirtyRect> rgbaDirtyRects;
+        bool r8NeedsFullUpload = false;
+        bool rgbaNeedsFullUpload = false;
+
         // Glyphs keyed by Unicode codepoint
         std::unordered_map<unsigned int, GlyphInfo> glyphs;
 
@@ -412,6 +424,13 @@ private:
     FontAtlas &getOrCreateEmojiAtlas(int fontSize);
     void ensureGlyph(FontAtlas &atlas, unsigned int codepoint);
     bool growAtlas(FontAtlas &atlas, bool isColor);
+    // Upload pending atlas pixels to GL (creation, grow re-upload, or
+    // accumulated glyph rects). Called from flush() only — the one
+    // place allowed to touch GL for text — so layout/record stay
+    // GL-free and can later move off the render thread.
+    void uploadPendingAtlas(FontAtlas &atlas);
+    void uploadAtlasR8(FontAtlas &atlas);
+    void uploadAtlasRGBA(FontAtlas &atlas);
 
     // HarfBuzz shaping
     void shapeText(const std::string &text, FontAtlas &atlas,
