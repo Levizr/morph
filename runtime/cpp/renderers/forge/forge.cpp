@@ -415,6 +415,44 @@ static bool shiftSafeAncestors(MorphNode* node)
     return true;
 }
 
+// Stamp-pruned subtree walks for forgeCommit: paint marks bump
+// m_paintVersion up every ancestor (and animation start/tick/finish
+// all paint-mark), so a subtree whose stamp is current provably has
+// no paint-dirty nodes and no changed animation state since the
+// last visit. Commits then cost O(dirty path), not O(tree) walks
+// (×3-4 per commit before this).
+static void collectPaintBefore(MorphNode* node, std::unordered_set<MorphNode*>& out)
+{
+    if (node->m_forgePaintSeen == node->m_paintVersion && !node->isDirty(PaintDirty))
+        return;
+    if (node->isDirty(PaintDirty))
+        out.insert(node);
+    for (auto* c : node->children)
+        collectPaintBefore(c, out);
+    node->m_forgePaintSeen = node->m_paintVersion;
+}
+
+static int collectRunningAnims(MorphNode* node, DamageSet& damage,
+                               std::vector<DamageRect>& precise)
+{
+    if (node->m_forgeAnimSeen == node->m_paintVersion && !node->isDirty(PaintDirty))
+        return node->m_forgeAnimCount;
+    int count = 0;
+    for (auto& anim : node->m_animations)
+        if (anim.running && !anim.finished)
+            count++;
+    if (hasColorCompositorAnim(node))
+    {
+        damageNodeScreen(damage, node);
+        precise.push_back(nodeScreenBox(node));
+    }
+    for (auto* c : node->children)
+        count += collectRunningAnims(c, damage, precise);
+    node->m_forgeAnimSeen = node->m_paintVersion;
+    node->m_forgeAnimCount = count;
+    return count;
+}
+
 void forgeCommit(MorphWindow& win)
 {
     if (!win.hasRoot())
@@ -435,12 +473,7 @@ void forgeCommit(MorphWindow& win)
     stats.reset();
 
     std::unordered_set<MorphNode*> paintBefore;
-    walkTree(win.root(), [&](MorphNode* node) {
-        if (node->isDirty(PaintDirty))
-        {
-            paintBefore.insert(node);
-        }
-    });
+    collectPaintBefore(win.root(), paintBefore);
 
     const bool perf = morphPerfEnabled();
     auto t0 = std::chrono::steady_clock::now();
@@ -458,20 +491,7 @@ void forgeCommit(MorphWindow& win)
     std::vector<DamageRect> precise;
     int runningAnims = 0;
 
-    walkTree(win.root(), [&](MorphNode* node) {
-        for (auto& anim : node->m_animations)
-        {
-            if (anim.running && !anim.finished)
-            {
-                runningAnims++;
-            }
-        }
-        if (hasColorCompositorAnim(node))
-        {
-            damageNodeScreen(damage, node);
-            precise.push_back(nodeScreenBox(node));
-        }
-    });
+    runningAnims = collectRunningAnims(win.root(), damage, precise);
 
     // NOTE: X/Y compositor movers deliberately do NOT force fullscreen.
     // Their old position is damaged via per-tick paint dirt (see
@@ -493,7 +513,20 @@ void forgeCommit(MorphWindow& win)
     else
     {
         std::vector<int> liveLayerIds;
-        walkTree(win.root(), [&](MorphNode* node) {
+        std::function<void(MorphNode*)> damageWalk = [&](MorphNode* node) {
+            // Stamp prune: geometry/paint inputs unchanged since the
+            // last damage visit and prevRect current — nothing to
+            // damage or promote in this subtree. Layer-promotion
+            // inputs (transition/anim state) all paint-mark on
+            // change, so pruned subtrees hold no live promoted
+            // layers that prune() would wrongly drop.
+            bool selfFlags = node->isDirty(PaintDirty) || node->isDirty(ScrollDirty)
+                          || node->isDirty(StyleDirty) || node->isDirty(LayoutDirty)
+                          || node->isDirty(SubtreeDirty);
+            if (!selfFlags && node->m_forgeDmgGeom == node->m_geomVersion
+                && node->m_forgeDmgPaint == node->m_paintVersion
+                && state.m_prevRects.find(node) != state.m_prevRects.end())
+                return;
             auto it = state.m_prevRects.find(node);
             bool boxChanged = it == state.m_prevRects.end();
             float oldScrollX = 0.0f;
@@ -638,7 +671,25 @@ void forgeCommit(MorphWindow& win)
                     state.m_frameId);
                 liveLayerIds.push_back(layerId);
             }
-        });
+            // Merged prevRect update (was a separate full walk after
+            // the damage walk): pruned subtrees already hold current
+            // prevRects, visited nodes refresh theirs here.
+            PrevRect prev;
+            prev.m_box = {static_cast<int>(node->x),
+                          static_cast<int>(node->y),
+                          static_cast<int>(node->w),
+                          static_cast<int>(node->h)};
+            prev.m_scrollX = node->scrollX;
+            prev.m_scrollY = node->scrollY;
+            prev.m_contentW = node->contentW;
+            prev.m_contentH = node->contentH;
+            state.m_prevRects[node] = prev;
+            node->m_forgeDmgGeom = node->m_geomVersion;
+            node->m_forgeDmgPaint = node->m_paintVersion;
+            for (auto* c : node->children)
+                damageWalk(c);
+        };
+        damageWalk(win.root());
         // Preserved mover layer: the present-side fast path owns a
         // negative-keyed entry that commit's MorphNode walk never sees.
         // While any position anim still runs, keep it live so the cached
@@ -685,18 +736,10 @@ void forgeCommit(MorphWindow& win)
 
     state.m_firstFrame = false;
     state.m_prevNodeCount = nodeCount;
-    walkTree(win.root(), [&](MorphNode* node) {
-        PrevRect prev;
-        prev.m_box = {static_cast<int>(node->x),
-                      static_cast<int>(node->y),
-                      static_cast<int>(node->w),
-                      static_cast<int>(node->h)};
-        prev.m_scrollX = node->scrollX;
-        prev.m_scrollY = node->scrollY;
-        prev.m_contentW = node->contentW;
-        prev.m_contentH = node->contentH;
-        state.m_prevRects[node] = prev;
-    });
+    // prevRects are maintained inside the damage walk now (visited
+    // nodes refresh; stamp-pruned nodes already hold current rects).
+    // On the fullscreen (nella) path the map stays cleared and the
+    // next incremental commit repopulates it via boxChanged misses.
 
     stats.damageArea = damage.totalArea();
     state.m_damage = std::move(damage);

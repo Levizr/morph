@@ -176,6 +176,60 @@ int main()
         CHECK(leafB->y == leafBPosY + 15.0f, "size change propagates same pass");
     }
 
+    // Huge-tree scaling: a >10k-node tree must still commit a deep
+    // leaf change in O(depth), not O(tree). Guards the prune stamps
+    // (layoutIfNeeded clean-prune + engine-skip) at scale.
+    {
+        int createdBefore = g_created;
+        const int levels = 200;
+        const int sideLeaves = 50;
+        LayoutNode* bigRoot = box(800.0f, 600.0f);
+        LayoutNode* parent = bigRoot;
+        LayoutNode* deepLeafBig = nullptr;
+        LayoutNode* firstSideLeaf = nullptr;
+        for (int level = 0; level < levels; level++)
+        {
+            LayoutNode* chain = container();
+            parent->addChild(chain);
+            LayoutNode* side = container();
+            chain->addChild(side);
+            for (int i = 0; i < sideLeaves; i++)
+            {
+                LayoutNode* leaf = box(10.0f, 10.0f);
+                side->addChild(leaf);
+                if (!firstSideLeaf)
+                    firstSideLeaf = leaf;
+            }
+            parent = chain;
+        }
+        deepLeafBig = box(10.0f, 10.0f);
+        parent->addChild(deepLeafBig);
+        int totalNodes = g_created - createdBefore;
+        CHECK(totalNodes > 10000, "huge tree actually huge");
+        CHECK(bigRoot->subtreeSize() == totalNodes, "huge treeSize exact");
+
+        DirtyStats bigStats;
+        bigRoot->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &bigStats);
+        CHECK(deepLeafBig->w > 0.0f && deepLeafBig->h > 0.0f, "huge deep leaf laid out");
+        float sideLeafX = firstSideLeaf->x;
+        float sideLeafY = firstSideLeaf->y;
+
+        // Clean pass: pruned at root even at this size.
+        bigStats.reset();
+        bigRoot->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &bigStats);
+        CHECK(bigStats.layoutCount == 0, "huge clean pass lays out nothing");
+        CHECK(bigStats.skippedCount == 1, "huge clean pass prunes at root");
+
+        // Deep leaf change: only the dirty path is walked/laid out.
+        deepLeafBig->markDirty(LayoutDirty);
+        bigStats.reset();
+        bigRoot->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &bigStats);
+        CHECK(bigStats.layoutCount <= 10, "huge dirty pass layout count is path-sized");
+        CHECK(bigStats.skippedCount < 2000, "huge dirty pass prunes side subtrees");
+        CHECK(firstSideLeaf->x == sideLeafX && firstSideLeaf->y == sideLeafY,
+              "huge side leaf geometry unchanged");
+    }
+
     std::printf("[walk-prune-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

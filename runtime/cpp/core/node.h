@@ -300,6 +300,16 @@ public:
     uint32_t m_seenGeomVersion = 0xFFFFFFFFu;
     uint32_t m_seenSyncPaintVersion = 0xFFFFFFFFu;
     uint32_t m_seenPaintVersion = 0xFFFFFFFFu;
+    // Forge committer walk stamps: paintBefore collection, animation
+    // scan (with cached subtree running count), and the damage walk
+    // (merged prevRect update). Pruned when the relevant subtree
+    // version chain has not moved since the last visit — forge
+    // commits then cost O(dirty path), not O(tree) walks.
+    uint32_t m_forgePaintSeen = 0xFFFFFFFFu;
+    uint32_t m_forgeAnimSeen = 0xFFFFFFFFu;
+    int m_forgeAnimCount = 0;
+    uint32_t m_forgeDmgGeom = 0xFFFFFFFFu;
+    uint32_t m_forgeDmgPaint = 0xFFFFFFFFu;
     // Maintained subtree node count (add/removeChild adjust this and
     // every ancestor), so committers get the tree size in O(1) instead
     // of a full countNodes walk per commit.
