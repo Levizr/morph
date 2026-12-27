@@ -306,6 +306,31 @@ public:
     // version chain has not moved since the last visit — forge
     // commits then cost O(dirty path), not O(tree) walks.
     uint32_t m_forgePaintSeen = 0xFFFFFFFFu;
+    // Flatten resolve cache: corner radii / border radius+width /
+    // resolved shadows for this node's box, keyed on (w, h, layout+
+    // paint versions, effective + root font, viewport size). Style
+    // mutations always mark Layout or Paint, both in the key, so a
+    // hit means the resolves would reproduce identically.
+    float m_flatRadii[4] = {0, 0, 0, 0};
+    float m_flatBorderRadius = 0.0f;
+    float m_flatBorderWidth = 0.0f;
+#ifdef MORPH_FEATURE_SHADOW
+    BoxShadow m_flatShadows[MORPH_SHADOW_MAX] = {};
+    int m_flatShadowCount = 0;
+    bool m_flatShadowSet = false;
+#endif
+    float m_flatCacheW = -1e9f, m_flatCacheH = -1e9f;
+    float m_flatCacheFont = -1.0f, m_flatCacheRootFont = -1.0f;
+    float m_flatCacheWinW = -1e9f, m_flatCacheWinH = -1e9f;
+    uint32_t m_flatCacheLayVer = 0xFFFFFFFFu;
+    uint32_t m_flatCachePaintVer = 0xFFFFFFFFu;
+    bool m_flatCacheValid = false;
+    // subtreeMayMove memo (flatten offscreen-clip culling): valid
+    // while m_paintVersion is unchanged — transition/anim
+    // start/tick/finish all paint-mark, and descendant marks bump
+    // ancestors' paint versions, so the key is sound.
+    mutable uint32_t m_mayMoveCacheVer = 0xFFFFFFFFu;
+    mutable bool m_mayMoveCacheVal = false;
     uint32_t m_forgeAnimSeen = 0xFFFFFFFFu;
     int m_forgeAnimCount = 0;
     uint32_t m_forgeDmgGeom = 0xFFFFFFFFu;

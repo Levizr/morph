@@ -16,16 +16,40 @@ int MorphNode::flattenExtra(RenderFrame& frame, FlatRenderNode& fn) {
     return 0;
 }
 
+static bool mat4IsPureTranslation(const float m[16])
+{
+    return m[0] == 1.0f && m[5] == 1.0f && m[10] == 1.0f && m[15] == 1.0f && m[1] == 0.0f
+           && m[2] == 0.0f && m[3] == 0.0f && m[4] == 0.0f && m[6] == 0.0f && m[7] == 0.0f
+           && m[8] == 0.0f && m[9] == 0.0f && m[11] == 0.0f && m[14] == 0.0f;
+}
+
 bool MorphNode::subtreeMayMove() const {
+    if (m_mayMoveCacheVer == m_paintVersion)
+        return m_mayMoveCacheVal;
+    bool r = false;
     if (m_isTransitioning || m_hasLayoutTransition)
-        return true;
-    for (const auto& a : m_animations)
-        if (a.running && !a.finished)
-            return true;
-    for (auto* c : children)
-        if (c->subtreeMayMove())
-            return true;
-    return false;
+        r = true;
+    if (!r)
+    {
+        for (const auto& a : m_animations)
+            if (a.running && !a.finished)
+            {
+                r = true;
+                break;
+            }
+    }
+    if (!r)
+    {
+        for (auto* c : children)
+            if (c->subtreeMayMove())
+            {
+                r = true;
+                break;
+            }
+    }
+    m_mayMoveCacheVer = m_paintVersion;
+    m_mayMoveCacheVal = r;
+    return r;
 }
 
 // Frame timestamp sampled once per flatten() (compositor anims read
@@ -58,17 +82,38 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
     // screen-space AABB of A(node) × (0,0,w,h) is the exact cull box.
     float acc[16];
     bool hasOwnTransform = style.transformSet;
+    bool parentIsIdentity = morph::mat4IsIdentity(parentAcc);
     {
-        float rel[16], own[16], tmp[16];
         float parentX = 0.0f, parentY = 0.0f;
         if (parentId >= 0 && parentId < (int)frame.nodes.size())
         {
             parentX = frame.nodes[parentId].x;
             parentY = frame.nodes[parentId].y;
         }
+        float relX = x - parentX;
+        float relY = y - parentY;
+        // Fast paths (bit-exact): most nodes have no own transform and
+        // an identity/pure-translation accumulated parent, where the
+        // full multiply chain collapses to a translation copy/add.
+        if (!hasOwnTransform && parentIsIdentity)
+        {
+            morph::mat4Identity(acc);
+            acc[12] = relX;
+            acc[13] = relY;
+            goto accDone;
+        }
+        if (!hasOwnTransform && mat4IsPureTranslation(parentAcc))
+        {
+            memcpy(acc, parentAcc, sizeof(acc));
+            acc[12] += relX;
+            acc[13] += relY;
+            goto accDone;
+        }
+        {
+        float rel[16], own[16], tmp[16];
         morph::mat4Identity(rel);
-        rel[12] = x - parentX;
-        rel[13] = y - parentY;
+        rel[12] = relX;
+        rel[13] = relY;
         morph::mat4Multiply(acc, parentAcc, rel);
         // A(node) = A(parent) × T(rel) × T(origin) × M(node) × T(-origin):
         // the transform-origin is baked around the node's own matrix, so the
@@ -92,8 +137,10 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
             morph::mat4Multiply(tmp, acc, own);
         }
         memcpy(acc, tmp, sizeof(float) * 16);
+        }
     }
-    bool hasTransform = hasOwnTransform || !morph::mat4IsIdentity(parentAcc);
+accDone:;
+    bool hasTransform = hasOwnTransform || !parentIsIdentity;
 
     // Accumulated transform passed to children: A(child) = A(node) ×
     // S(node) × T(rel_child) × M(child) — the node's own scroll translate
@@ -103,11 +150,19 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
     {
         float nodeScroll = (scrollYEnabled && contentH > h) ? scrollY : 0.0f;
         float nodeScrollX = (scrollXEnabled && contentW > w) ? scrollX : 0.0f;
-        float s[16];
-        morph::mat4Identity(s);
-        s[12] = -nodeScrollX;
-        s[13] = -nodeScroll;
-        morph::mat4Multiply(passAcc, acc, s);
+        if (nodeScroll == 0.0f && nodeScrollX == 0.0f)
+        {
+            // Identity scroll: multiply-by-identity is a copy.
+            memcpy(passAcc, acc, sizeof(passAcc));
+        }
+        else
+        {
+            float s[16];
+            morph::mat4Identity(s);
+            s[12] = -nodeScrollX;
+            s[13] = -nodeScroll;
+            morph::mat4Multiply(passAcc, acc, s);
+        }
     }
 #else
     (void)parentAcc;
@@ -192,16 +247,38 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
     memcpy(fn.color, style.color, sizeof(float)*4);
     // Radii/borders resolve here (flatten runs post-layout): `%` radii
     // against the own box width, font units against the computed font.
-    UnitEnv flatEnv = unitEnv(w, nullptr);
-    resolveBorderRadii(style, flatEnv, false, fn.cornerRadii);
-    fn.borderRadius = resolveUnits(style.borderRadius, flatEnv);
+    // Cached per node (see node.h m_flatCache*): a hit means every
+    // input the resolves depend on is unchanged since the last flatten.
+    float effFont = resolvedFontSize(nullptr);
+    float rootFont = rootFontSize();
+    bool flatHit = m_flatCacheValid && w == m_flatCacheW && h == m_flatCacheH
+        && m_layoutVersion == m_flatCacheLayVer && m_paintVersion == m_flatCachePaintVer
+        && effFont == m_flatCacheFont && rootFont == m_flatCacheRootFont
+#ifdef MORPH_FEATURE_POSITION
+        && m_winW == m_flatCacheWinW && m_winH == m_flatCacheWinH;
+#else
+        ;
+#endif
+    UnitEnv flatEnv;
+    if (!flatHit)
+        flatEnv = unitEnv(w, nullptr);
+    if (flatHit)
+    {
+        memcpy(fn.cornerRadii, m_flatRadii, sizeof(fn.cornerRadii));
+        fn.borderRadius = m_flatBorderRadius;
+    }
+    else
+    {
+        resolveBorderRadii(style, flatEnv, false, fn.cornerRadii);
+        fn.borderRadius = resolveUnits(style.borderRadius, flatEnv);
+    }
     UnitEnv bwEnv = flatEnv;
     bwEnv.pctBase = 0.0f;
     fn.borderWidth = 0.0f;
     fn.borderColor[0] = fn.borderColor[1] = fn.borderColor[2] = 0.0f; fn.borderColor[3] = 1.0f;
     fn.borderStyle = CSS::BorderStyle::None;
 #ifdef MORPH_FEATURE_BORDER
-    fn.borderWidth = resolveUnits(style.borderWidth, bwEnv);
+    fn.borderWidth = flatHit ? m_flatBorderWidth : resolveUnits(style.borderWidth, bwEnv);
     memcpy(fn.borderColor, style.borderColor, sizeof(float)*4);
     fn.borderStyle = style.borderStyle;
 #endif
@@ -216,9 +293,42 @@ int MorphNode::flattenImpl(RenderFrame& frame, int parentId, float scrollOffset,
 #endif
 #endif
 #ifdef MORPH_FEATURE_SHADOW
-    fn.boxShadowSet = style.boxShadowSet;
-    fn.boxShadowCount = morph::resolveBoxShadows(style, flatEnv, fn.boxShadows);
+    if (flatHit)
+    {
+        fn.boxShadowSet = m_flatShadowSet;
+        fn.boxShadowCount = m_flatShadowCount;
+        memcpy(fn.boxShadows, m_flatShadows,
+               sizeof(BoxShadow) * (size_t)m_flatShadowCount);
+    }
+    else
+    {
+        fn.boxShadowSet = style.boxShadowSet;
+        fn.boxShadowCount = morph::resolveBoxShadows(style, flatEnv, fn.boxShadows);
+    }
 #endif
+    if (!flatHit)
+    {
+        memcpy(m_flatRadii, fn.cornerRadii, sizeof(m_flatRadii));
+        m_flatBorderRadius = fn.borderRadius;
+        m_flatBorderWidth = fn.borderWidth;
+#ifdef MORPH_FEATURE_SHADOW
+        m_flatShadowSet = fn.boxShadowSet;
+        m_flatShadowCount = fn.boxShadowCount;
+        memcpy(m_flatShadows, fn.boxShadows,
+               sizeof(BoxShadow) * (size_t)fn.boxShadowCount);
+#endif
+        m_flatCacheW = w;
+        m_flatCacheH = h;
+        m_flatCacheFont = effFont;
+        m_flatCacheRootFont = rootFont;
+#ifdef MORPH_FEATURE_POSITION
+        m_flatCacheWinW = m_winW;
+        m_flatCacheWinH = m_winH;
+#endif
+        m_flatCacheLayVer = m_layoutVersion;
+        m_flatCachePaintVer = m_paintVersion;
+        m_flatCacheValid = true;
+    }
 
     // ── Opacity: multiply every paint color by the accumulated opacity ──
     // (this node's opacity × each ancestor's). This is the lightweight
