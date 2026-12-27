@@ -111,6 +111,21 @@ static bool subtreeLayoutClean(MorphNode* n)
     return true;
 }
 
+// Provisional-measure depth: >0 while a gather's origin layout()
+// runs. Sizes produced there are discarded at final placement
+// (layoutChildPlaced replays at the real slot), so gathers inside a
+// provisional layout may reuse a size-version-valid final size even
+// at mismatched provisional widths — never at final placement,
+// where distribution must use exact-constraint measures. This
+// breaks the cascade where each ancestor's provisional measure
+// re-lays-out the whole subtree at yet another width.
+inline thread_local int s_provisionalDepth = 0;
+struct ProvisionalScope
+{
+    ProvisionalScope() { s_provisionalDepth++; }
+    ~ProvisionalScope() { s_provisionalDepth--; }
+};
+
 // A clean subtree last measured at identical constraints (available
 // size + viewport size, which drive vw/vh units) keeps its rects;
 // re-measuring it would only reproduce them.
@@ -158,7 +173,20 @@ static bool measureReusable(MorphNode* c, float w, float h, Renderer* r = nullpt
         if (slot == 1 && !(sResW == c->w && sResH == c->h))
             continue;
         uint32_t sVer = slot == 0 ? c->m_measureVersion : c->m_measureVersion2;
-        if (sVer != c->m_layoutVersion)
+        // Size-feedback validity: a descendant mark bumps
+        // m_layoutVersion (and SubtreeDirty) even when this node's
+        // outer size cannot change (fixed tracks, definite sizes).
+        // If the size version and child count still match the store,
+        // the stored measure is the size a fresh measure would
+        // produce — reuse it and let placement layout the dirty
+        // subtree once at its final slot (see node.h m_sizeVersion).
+        bool verOk = sVer == c->m_layoutVersion;
+        bool sizeOk =
+            (slot == 0 ? c->m_measureSizeVersion[0] : c->m_measureSizeVersion[1])
+                    == c->m_sizeVersion
+            && (slot == 0 ? c->m_measureChildCount[0] : c->m_measureChildCount[1])
+                   == (int)c->children.size();
+        if (!verOk && !sizeOk)
             continue;
 #ifdef MORPH_FEATURE_POSITION
         float sWinW = slot == 0 ? c->m_lastMeasureWinW : c->m_lastMeasureWinW2;
@@ -171,6 +199,17 @@ static bool measureReusable(MorphNode* c, float w, float h, Renderer* r = nullpt
         if (!fontOk(slot))
             continue;
         fontOkAny = true;
+        // Provisional-only size-version reuse: inside a gather's
+        // origin layout the result is discarded at final placement,
+        // so a size-valid slot whose stored height matches the live
+        // height may stand in at any provisional width (see
+        // s_provisionalDepth). Final-placement gathers (depth 0)
+        // never take this path.
+        if (s_provisionalDepth > 0 && sizeOk && sResH == c->h)
+        {
+            g_morphMeasureHits++;
+            return true;
+        }
         bool exactW = std::fabs(sW - w) < 0.01f;
         bool exactH = std::fabs(sH - h) < 0.01f;
         if (exactW && exactH)
@@ -227,6 +266,8 @@ static void storeMeasure(MorphNode* c, float w, float h, Renderer* r = nullptr)
     c->m_measureFontSize[1] = c->m_measureFontSize[0];
     c->m_measureLetterSpacing[1] = c->m_measureLetterSpacing[0];
     c->m_measureFontWeight[1] = c->m_measureFontWeight[0];
+    c->m_measureSizeVersion[1] = c->m_measureSizeVersion[0];
+    c->m_measureChildCount[1] = c->m_measureChildCount[0];
 #ifdef MORPH_FEATURE_POSITION
     c->m_lastMeasureWinW2 = c->m_lastMeasureWinW;
     c->m_lastMeasureWinH2 = c->m_lastMeasureWinH;
@@ -243,6 +284,8 @@ static void storeMeasure(MorphNode* c, float w, float h, Renderer* r = nullptr)
     c->m_measureFontSize[0] = c->resolvedFontSize(r);
     c->m_measureLetterSpacing[0] = c->resolvedLetterSpacing(r);
     c->m_measureFontWeight[0] = (int)c->resolvedFontWeight();
+    c->m_measureSizeVersion[0] = c->m_sizeVersion;
+    c->m_measureChildCount[0] = (int)c->children.size();
 }
 
 } // namespace grid_layout
@@ -656,6 +699,7 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
         }
         if (!measureReusable(c, cw > 0.0f ? cw : 0.0f, 0.0f, r))
         {
+            ProvisionalScope provScope;
             c->layout(0.0f, 0.0f, cw > 0.0f ? cw : 0.0f, 0.0f, r);
             storeMeasure(c, cw > 0.0f ? cw : 0.0f, 0.0f, r);
         }
@@ -1547,6 +1591,7 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             {
                 if (!measureReusable(it.node, w, heightDefinite ? ch : 0.0f, r))
                 {
+                    ProvisionalScope provScope;
                     it.node->layout(0.0f, 0.0f, w, heightDefinite ? ch : 0.0f, r);
                     storeMeasure(it.node, w, heightDefinite ? ch : 0.0f, r);
                 }

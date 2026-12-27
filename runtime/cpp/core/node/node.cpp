@@ -101,6 +101,11 @@ long long g_morphMeasureMisses = 0;
 long long g_morphMissVersion = 0;
 long long g_morphMissFont = 0;
 long long g_morphMissConstraint = 0;
+long long g_morphSkipHits = 0;
+long long g_morphSkipFailNoStamp = 0;
+long long g_morphSkipFailGeom = 0;
+long long g_morphSkipFailPin = 0;
+long long g_morphSkipFailSig = 0;
 
 void MorphNode::bumpPaintVersionChain() {
     for (MorphNode* p = this; p; p = p->parent)
@@ -110,6 +115,11 @@ void MorphNode::bumpPaintVersionChain() {
 void MorphNode::bumpGeomVersionChain() {
     for (MorphNode* p = this; p; p = p->parent)
         p->m_geomVersion++;
+}
+
+void MorphNode::noteSizeChangedSince(const SizeSnapshot& s) {
+    if (w != s.w || h != s.h || contentW != s.cw || contentH != s.ch)
+        m_sizeVersion++;
 }
 
 void MorphNode::adjustSubtreeSize(int delta) {
@@ -158,6 +168,13 @@ void MorphNode::markDirty(DirtyFlag f) {
 
 void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
                                 Renderer* r, DirtyStats* stats, bool force) {
+    // Pins as presented at entry (parent loop sets them just before
+    // recursing). The engine-skip stamp records THESE, not the
+    // exit-time values: gathers reset pins to -1 during layout and
+    // placement only restores them on grow/shrink, so exit-time pins
+    // are not comparable across frames.
+    const float entryPinW = m_flexUsedWidth;
+    const float entryPinH = m_flexUsedHeight;
     bool selfDirty = isDirty(LayoutDirty) || isDirty(StyleDirty);
     bool subtreeDirty = isDirty(SubtreeDirty);
     bool needsLayout = selfDirty || subtreeDirty || force;
@@ -176,22 +193,8 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
 
     if (!needsLayout && stats) stats->skippedCount++;
 
-    if (needsLayout) {
-        if (stats) stats->layoutCount++;
-        layout(px, py, parentW, parentH, r);
-        clearDirty(LayoutDirty);
-        clearDirty(StyleDirty);
-        // Self-dirty nodes may have changed paint inputs (content,
-        // colors) without a geometry change: always re-record them.
-        // Nodes laid out only because an ancestor/subtree changed are
-        // decided by the geometry+color diff that runs after the pass
-        // (syncPaintDirtyTree in the committers), so clean subtrees that
-        // merely re-ran layout are not repainted.
-        if (selfDirty)
-            markDirty(PaintDirty);
-    }
-
-    for (auto* c : children) {
+    auto runChildren = [&]() {
+        for (auto* c : children) {
         // layout() re-applies the child's own margins to px/py, so pass the
         // parent-assigned PRE-margin position and a margin-inclusive parent
         // width; otherwise re-layout double-applies the margins (frame 1).
@@ -261,7 +264,66 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
                           : (parentW - c->x + px);
         }
         c->layoutIfNeeded(cpx, cpy, cw, ch, r, stats, propagateForce);
+        }
+    };
+
+    // Engine-skip path: only a descendant is dirty (no self
+    // layout/style mark) and constraints/pins/children-signature
+    // match the last completed pass. Recurse first — the dirty
+    // leaf relayouts itself; run this node's engine only if a
+    // direct child's size/position changed during recursion
+    // (siblings may then need re-placing). A same-size label text
+    // edit thus never re-runs ancestor engines.
+    bool lifSkipOk = false;
+    if (!force && !selfDirty && subtreeDirty)
+    {
+        if (!m_lifStampValid)
+            g_morphSkipFailNoStamp++;
+        else if (px != m_lifPx || py != m_lifPy || parentW != m_lifPw || parentH != m_lifPh)
+            g_morphSkipFailGeom++;
+        else if (m_flexUsedWidth != m_lifPinW || m_flexUsedHeight != m_lifPinH)
+            g_morphSkipFailPin++;
+        else if (childSizeSig() != m_lifChildSizeSig)
+            g_morphSkipFailSig++;
+        else
+            lifSkipOk = true;
     }
+    if (lifSkipOk)
+    {
+        g_morphSkipHits++;
+        uint64_t sigBefore = m_lifChildSizeSig;
+        runChildren();
+        if (childSizeSig() == sigBefore)
+        {
+            m_seenLayoutVersion = m_layoutVersion;
+            clearDirty(SubtreeDirty);
+            return;
+        }
+        // Size/position changed below: fall through to the engine.
+    }
+
+    if (needsLayout) {
+        if (stats) stats->layoutCount++;
+        SizeSnapshot preLayoutSize = sizeSnapshot();
+        layout(px, py, parentW, parentH, r);
+        noteSizeChangedSince(preLayoutSize);
+        clearDirty(LayoutDirty);
+        clearDirty(StyleDirty);
+        // Self-dirty nodes may have changed paint inputs (content,
+        // colors) without a geometry change: always re-record them.
+        // Nodes laid out only because an ancestor/subtree changed are
+        // decided by the geometry+color diff that runs after the pass
+        // (syncPaintDirtyTree in the committers), so clean subtrees that
+        // merely re-ran layout are not repainted.
+        if (selfDirty)
+            markDirty(PaintDirty);
+    }
+
+    runChildren();
+    m_lifPx = px; m_lifPy = py; m_lifPw = parentW; m_lifPh = parentH;
+    m_lifPinW = entryPinW; m_lifPinH = entryPinH;
+    m_lifChildSizeSig = childSizeSig();
+    m_lifStampValid = true;
     m_seenLayoutVersion = m_layoutVersion;
     if (needsLayout) clearDirty(SubtreeDirty);
 }

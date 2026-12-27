@@ -264,6 +264,10 @@ struct FrameChannel {
         {
             std::lock_guard<std::mutex> lock(wakeMutex);
             framePending.store(true, std::memory_order_release);
+            // Clear the previous frame's completion so a presenter
+            // that skipped waiting (animation-free frame) cannot
+            // consume a stale flag on the next frame.
+            frameInterpolated.store(false, std::memory_order_release);
         }
         frameCv.notify_one();
     }

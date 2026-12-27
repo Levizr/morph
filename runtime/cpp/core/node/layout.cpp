@@ -432,6 +432,7 @@ void MorphNode::layoutChildPlaced(MorphNode* c, float px, float py, float pw, fl
     // Final placement is the geometry funnel for block/flex/grid:
     // stamp even on the translate-only skip path (no layout() runs).
     c->bumpGeomVersionChain();
+    MorphNode::SizeSnapshot prePlaceSize = c->sizeSnapshot();
     float pinW = c->m_flexUsedWidth;
     float pinH = c->m_flexUsedHeight;
     bool clean = !c->isDirty(LayoutDirty) && !c->isDirty(StyleDirty)
@@ -471,10 +472,12 @@ void MorphNode::layoutChildPlaced(MorphNode* c, float px, float py, float pw, fl
         }
         c->m_placeSlotX = px;
         c->m_placeSlotY = py;
+        c->noteSizeChangedSince(prePlaceSize);
         return;
     }
     bool wasDirty = !clean;
     c->layout(px, py, pw, ph, r, applyMargins);
+    c->noteSizeChangedSince(prePlaceSize);
     if (wasDirty)
         c->markDirty(PaintDirty);
     c->m_placeSlotX = px;
@@ -969,6 +972,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
         w = 0.0f; h = 0.0f;
         for (auto* c : children) {
             if (!grid_layout::measureReusable(c, 0.0f, 0.0f, r)) {
+                grid_layout::ProvisionalScope provScope;
                 c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
                 grid_layout::storeMeasure(c, 0.0f, 0.0f, r);
             }
@@ -1007,6 +1011,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
 #ifdef MORPH_FEATURE_DISPLAY_NONE
         if (c->style.display == CSS::Display::None) {
             if (!grid_layout::measureReusable(c, 0.0f, 0.0f, r)) {
+                grid_layout::ProvisionalScope provScope;
                 c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
                 grid_layout::storeMeasure(c, 0.0f, 0.0f, r);
             }
@@ -1112,7 +1117,10 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                     if (iw >= 0.0f)
                         measureW = iw;
                 }
-                c->layout(0.0f, 0.0f, measureW, 0.0f, r);
+                {
+                    grid_layout::ProvisionalScope provScope;
+                    c->layout(0.0f, 0.0f, measureW, 0.0f, r);
+                }
                 grid_layout::storeMeasure(c, cw, 0.0f, r);
             }
 
@@ -1773,6 +1781,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // constraints are unchanged; positionItems below
                 // re-places from cached w/h either way.
                 if (!grid_layout::measureReusable(c, cw, 0.0f, r)) {
+                    grid_layout::ProvisionalScope provScope;
                     c->layout(0.0f, 0.0f, cw, 0.0f, r);
                     grid_layout::storeMeasure(c, cw, 0.0f, r);
                 }

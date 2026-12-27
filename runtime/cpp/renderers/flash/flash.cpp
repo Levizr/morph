@@ -20,6 +20,11 @@ void flash::flashCommit(MorphWindow& win)
     g_morphMissVersion = 0;
     g_morphMissFont = 0;
     g_morphMissConstraint = 0;
+    g_morphSkipHits = 0;
+    g_morphSkipFailNoStamp = 0;
+    g_morphSkipFailGeom = 0;
+    g_morphSkipFailPin = 0;
+    g_morphSkipFailSig = 0;
     win.root()->layoutIfNeeded(0.0f, 0.0f, win.contentWidth(), win.contentHeight(),
                                &win.renderer(), &stats);
     stats.fullTreeCount = win.root()->subtreeSize();
@@ -60,12 +65,15 @@ void flash::flashCommit(MorphWindow& win)
         std::fprintf(stderr,
                      "[perf-flash] layout=%.2fms record=%.2fms flatten=%.2fms "
                      "nodes=%d laid=%d painted=%d skipped=%d culled=%d prevDraws=%d "
-                     "layCalls=%lld measHit=%lld measMiss=%lld missV=%lld missF=%lld missC=%lld\n",
+                     "layCalls=%lld measHit=%lld measMiss=%lld missV=%lld missF=%lld missC=%lld "
+                     "skipH=%lld skipFN=%lld skipFG=%lld skipFP=%lld skipFS=%lld\n",
                      ms(t0, tLayout), ms(tLayout, tRecord), ms(tRecord, tEnd),
                      stats.fullTreeCount, stats.layoutCount, stats.paintCount,
                      stats.skippedCount, stats.culledCount, prevDraws,
                      g_morphLayoutCalls, g_morphMeasureHits, g_morphMeasureMisses,
-                     g_morphMissVersion, g_morphMissFont, g_morphMissConstraint);
+                     g_morphMissVersion, g_morphMissFont, g_morphMissConstraint,
+                     g_morphSkipHits, g_morphSkipFailNoStamp, g_morphSkipFailGeom,
+                     g_morphSkipFailPin, g_morphSkipFailSig);
     }
 
     // Phase 4: Atomic swap — compositor will interpolate, then main thread renders

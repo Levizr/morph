@@ -766,10 +766,16 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
     {
         glfwMakeContextCurrent(m_handle);
         gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress));
-        // Cap presents at the monitor refresh rate. Dirty rendering already
-        // skips the swap when nothing changed; vsync keeps active animation
-        // from spinning at hundreds of FPS.
-        glfwSwapInterval(1);
+        // No vsync blocking on the UI thread: glfwSwapBuffers with
+        // interval 1 parks the caller until the next refresh, which
+        // stalls input processing behind every present (slider drags
+        // lag the cursor, hover queues behind swaps — the classic
+        // main-thread-present judder Qt avoids with its render
+        // thread). Dirty rendering already presents only on change,
+        // the pump paces iterations via glfwWaitEventsTimeout, and
+        // the compositor vsyncs the final image — so interval 0
+        // cannot spin, and input is never queued behind a swap.
+        glfwSwapInterval(0);
         glfwSetWindowUserPointer(m_handle, this);
         // Input callbacks register only for features that need them —
         // unregistered handlers GC-drop with the callbacks that reference
@@ -1890,12 +1896,17 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
 #endif
 #endif
 
-    // Wait for the compositor to finish interpolation. The condvar parks the
-    // main thread; the old yield() loop burned CPU whenever the compositor
-    // was a few microseconds behind.
-    m_frameChannel.waitForInterpolation();
-
     auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
+
+    // Wait for the compositor to finish interpolation — only when the
+    // frame actually carries compositor animations. Animation-free
+    // frames (the overwhelming majority: drags, hovers, typing)
+    // skip the cross-thread wakeup round-trip entirely.
+    if (frame && !frame->animations.empty())
+        m_frameChannel.waitForInterpolation();
+    else if (!frame)
+        m_frameChannel.waitForInterpolation();
+
     if (!frame)
         return;
 

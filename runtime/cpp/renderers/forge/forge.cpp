@@ -750,9 +750,12 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
     }
 
     auto& channel = win.frameChannel();
-    channel.waitForInterpolation();
-
     RenderFrame* frame = channel.frontFrame.load(std::memory_order_acquire);
+
+    // Animation-free frames need no interpolation round-trip.
+    if (!frame || !frame->animations.empty())
+        channel.waitForInterpolation();
+    frame = channel.frontFrame.load(std::memory_order_acquire);
     if (frame == nullptr)
     {
         return;

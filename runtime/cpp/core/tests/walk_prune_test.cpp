@@ -27,6 +27,20 @@ struct LayoutNode : MorphNode
     void draw(Renderer&) override {}
 };
 
+// Counts layout() invocations (engine gathers + placements) so the
+// size-feedback test can prove ancestor re-measures were skipped.
+static int g_layoutCalls = 0;
+struct CountingNode : MorphNode
+{
+    void draw(Renderer&) override {}
+    void layout(float px, float py, float pw, float ph, Renderer* r = nullptr,
+                bool applyMargins = true) override
+    {
+        g_layoutCalls++;
+        MorphNode::layout(px, py, pw, ph, r, applyMargins);
+    }
+};
+
 static CssLength px(float v)
 {
     CssLength l;
@@ -111,6 +125,56 @@ int main()
     stats.reset();
     root->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr, &stats);
     CHECK(deepLeaf->w > 0.0f && deepLeaf->h > 0.0f, "deep leaf ok after churn");
+
+    // Size-feedback: a deep change whose outer sizes do NOT change
+    // must not re-measure ancestor subtrees (gather reuse keys on
+    // m_sizeVersion), while a real size change still propagates in
+    // the same pass.
+    {
+        auto countingBox = [](float w, float h) {
+            CountingNode* n = new CountingNode();
+            n->style.explicitWidth = px(w);
+            n->style.explicitHeight = px(h);
+            return n;
+        };
+        auto countingContainer = []() { return new CountingNode(); };
+
+        CountingNode* croot = countingBox(800.0f, 600.0f);
+        CountingNode* col = countingContainer();
+        croot->addChild(col);
+        CountingNode* row = countingContainer();
+        col->addChild(row);
+        CountingNode* leafA = countingBox(40.0f, 10.0f);
+        row->addChild(leafA);
+        CountingNode* leafB = countingBox(40.0f, 10.0f);
+        row->addChild(leafB);
+        CountingNode* side = countingContainer();
+        col->addChild(side);
+        for (int i = 0; i < 20; i++)
+            side->addChild(countingBox(10.0f, 10.0f));
+
+        g_layoutCalls = 0;
+        croot->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr);
+        int pass1Calls = g_layoutCalls;
+        float leafBPosY = leafB->y;
+        float colPlacedH = col->h;
+
+        // Same-size deep change: ancestors skip origin re-measures.
+        leafA->markDirty(LayoutDirty);
+        g_layoutCalls = 0;
+        croot->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr);
+        int pass2Calls = g_layoutCalls;
+        CHECK(leafB->y == leafBPosY && col->h == colPlacedH,
+              "same-size change keeps geometry");
+        CHECK(pass2Calls < pass1Calls / 2,
+              "same-size change skips ancestor re-measures");
+
+        // Real size change: propagates in the same pass (LeafB moves).
+        leafA->style.explicitHeight = px(25.0f);
+        leafA->markDirty(LayoutDirty);
+        croot->layoutIfNeeded(0.0f, 0.0f, 800.0f, 600.0f, nullptr);
+        CHECK(leafB->y == leafBPosY + 15.0f, "size change propagates same pass");
+    }
 
     std::printf("[walk-prune-test] %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

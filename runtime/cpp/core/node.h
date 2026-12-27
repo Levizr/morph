@@ -61,6 +61,14 @@ extern long long g_morphMeasureMisses;
 extern long long g_morphMissVersion;
 extern long long g_morphMissFont;
 extern long long g_morphMissConstraint;
+// layoutIfNeeded engine-skip outcomes (MORPH_PERF diagnostics):
+// hits = engine skipped via stamp match; fails split by first
+// mismatching stamp component (none/constraints/pins/signature).
+extern long long g_morphSkipHits;
+extern long long g_morphSkipFailNoStamp;
+extern long long g_morphSkipFailGeom;
+extern long long g_morphSkipFailPin;
+extern long long g_morphSkipFailSig;
 
 // Exact whitespace-token membership for runtime className strings
 // (generated dynamic-class effects test candidate rules with this).
@@ -230,6 +238,27 @@ public:
     float m_measureFontSize[2] = {-1.0f, -1.0f};
     float m_measureLetterSpacing[2] = {-1.0f, -1.0f};
     int m_measureFontWeight[2] = {-1, -1};
+    // Outer-size version: bumped by the placement funnels
+    // (layoutChildPlaced / layoutIfNeeded) when this node's
+    // w/h/content extent actually changes across a layout. Gather
+    // reuse may key on it (with exact constraints + font signature
+    // + unchanged child count): a dirty-path container whose size
+    // did not change keeps its stored measure valid even though a
+    // descendant mark bumped m_layoutVersion, so the gather skips
+    // the origin re-measure — placement still layouts the dirty
+    // subtree exactly once, at its final slot. (Trade-off: if the
+    // pending relayout DOES change this size, an ancestor's
+    // distribution lags one frame and self-corrects; child-count
+    // changes — appends/removals — bypass this path entirely.)
+    uint32_t m_sizeVersion = 0;
+    uint32_t m_measureSizeVersion[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+    int m_measureChildCount[2] = {-1, -1};
+    struct SizeSnapshot
+    {
+        float w, h, cw, ch;
+    };
+    SizeSnapshot sizeSnapshot() const { return {w, h, contentW, contentH}; }
+    void noteSizeChangedSince(const SizeSnapshot& s);
     // Paint/geometry subtree versions for O(dirty-path) committer walks.
     // markDirty(Paint|Scroll|Style) bumps m_paintVersion on the node and
     // every ancestor; layout()/final placement bumps m_geomVersion the
@@ -240,6 +269,34 @@ public:
     uint32_t m_paintVersion = 0;
     uint32_t m_geomVersion = 0;
     uint32_t m_seenLayoutVersion = 0xFFFFFFFFu;
+    // layoutIfNeeded engine-skip stamp: call constraints + flex pins
+    // + signature of direct children's (sizeVersion, x, y) at the
+    // last completed pass. When only a descendant is dirty and the
+    // stamp still matches after recursing, this node's engine does
+    // not run at all — the dirty leaf relayouts itself and nothing
+    // above it re-places siblings whose geometry provably did not
+    // change. Signature sums are exact change detectors here:
+    // sizeVersions only increase, and float bit patterns compare
+    // equal iff the positions are identical.
+    float m_lifPx = 0.0f, m_lifPy = 0.0f, m_lifPw = 0.0f, m_lifPh = 0.0f;
+    float m_lifPinW = -1e9f, m_lifPinH = -1e9f;
+    uint64_t m_lifChildSizeSig = 0;
+    bool m_lifStampValid = false;
+    uint64_t childSizeSig() const
+    {
+        uint64_t s = (uint64_t)children.size() * 0x9E3779B97F4A7C15ULL;
+        for (auto* c : children)
+        {
+            uint32_t xb = 0, yb = 0;
+            static_assert(sizeof(float) == sizeof(uint32_t));
+            __builtin_memcpy(&xb, &c->x, sizeof(uint32_t));
+            __builtin_memcpy(&yb, &c->y, sizeof(uint32_t));
+            s += (uint64_t)(c->m_sizeVersion + 1u) * 0xBF58476D1CE4E5B9ULL;
+            s += (uint64_t)xb * 0x94D049BB133111EBULL;
+            s += (uint64_t)yb * 0x2545F4914F6CDD1DULL;
+        }
+        return s;
+    }
     uint32_t m_seenGeomVersion = 0xFFFFFFFFu;
     uint32_t m_seenSyncPaintVersion = 0xFFFFFFFFu;
     uint32_t m_seenPaintVersion = 0xFFFFFFFFu;
