@@ -78,6 +78,22 @@ public:
         syncRangeValueString();
         if (changed) markDirty(PaintDirty);
     }
+    // The thumb (kRangeThumbD tall) is painted centered on the track
+    // and routinely overflows a short track box vertically; damage
+    // tracking must cover it or retained renderers ghost the thumb.
+    void paintOverflow(float& l, float& t, float& r, float& b) const override
+    {
+        l = r = 0.0f;
+        if (isRange)
+        {
+            float over = (kRangeThumbD - h) * 0.5f;
+            t = b = over > 0.0f ? over : 0.0f;
+        }
+        else
+        {
+            t = b = 0.0f;
+        }
+    }
     // ── Range geometry/paint ──────────────────────────────────────
     static constexpr float kRangeThumbD = 16.0f;
     static constexpr float kRangeTrackH = 4.0f;

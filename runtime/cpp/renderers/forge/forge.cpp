@@ -317,16 +317,20 @@ static float screenYOf(MorphNode* node)
     return sy;
 }
 
-// Screen-space box of a node (no ancestor expansion).
+// Screen-space box of a node (no ancestor expansion), widened by
+// outset shadows and the node's own paint overflow (e.g. a range
+// thumb taller than its track box) so partial repaints never leave
+// stale overflow pixels behind.
 static DamageRect nodeScreenBox(MorphNode* node)
 {
+    float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
+    node->paintOverflow(l, t, r, b);
 #ifdef MORPH_FEATURE_SHADOW
     if (node->style.boxShadowSet && node->style.boxShadowCount > 0)
     {
-        // Outset shadows paint past the border box: widen damage so partial
-        // repaints never leave stale shadow pixels. Lengths resolve here
-        // like flatten (font/viewport units without a renderer fall back
-        // to their raw value — same convention as the paint path).
+        // Lengths resolve here like flatten (font/viewport units
+        // without a renderer fall back to their raw value — same
+        // convention as the paint path).
         UnitEnv env;
         env.fontSize = node->m_computedFontSize >= 0.0f
             ? node->m_computedFontSize
@@ -334,17 +338,19 @@ static DamageRect nodeScreenBox(MorphNode* node)
         env.rootFont = node->rootFontSize();
         BoxShadow tmp[MORPH_SHADOW_MAX];
         int n = morph::resolveBoxShadows(node->style, env, tmp);
-        float l, t, r, b;
-        morph::shadowOutsetExtent(tmp, n, l, t, r, b);
-        int x0 = static_cast<int>(screenXOf(node) - l);
-        int y0 = static_cast<int>(screenYOf(node) - t);
-        int x1 = static_cast<int>(screenXOf(node) + node->w + r);
-        int y1 = static_cast<int>(screenYOf(node) + node->h + b);
-        return {x0, y0, x1 - x0, y1 - y0};
+        float sl, st, sr, sb;
+        morph::shadowOutsetExtent(tmp, n, sl, st, sr, sb);
+        l = std::max(l, sl);
+        t = std::max(t, st);
+        r = std::max(r, sr);
+        b = std::max(b, sb);
     }
 #endif
-    return {static_cast<int>(screenXOf(node)), static_cast<int>(screenYOf(node)),
-            static_cast<int>(node->w), static_cast<int>(node->h)};
+    int x0 = static_cast<int>(screenXOf(node) - l);
+    int y0 = static_cast<int>(screenYOf(node) - t);
+    int x1 = static_cast<int>(screenXOf(node) + node->w + r);
+    int y1 = static_cast<int>(screenYOf(node) + node->h + b);
+    return {x0, y0, x1 - x0, y1 - y0};
 }
 
 // Damage a node in screen space: its own screen box plus the screen boxes
@@ -604,7 +610,7 @@ void forgeCommit(MorphWindow& win)
                         precise.push_back(old);
                     }
                     damageNodeScreen(damage, node);
-                    precise.push_back({scrX, scrY, scrW, scrH});
+                    precise.push_back(nodeScreenBox(node));
                     node->markDirty(PaintDirty);
                 }
             }

@@ -725,6 +725,14 @@ public:
     virtual void layout(float px, float py, float parentW, float parentH,
                         Renderer* r = nullptr, bool applyMargins = true);
     virtual void draw(Renderer& r) = 0;
+    // How far this node's painting extends beyond its border box
+    // (left, top, right, bottom) — e.g. a range thumb taller than
+    // the track box. Retained-damage renderers expand damage by
+    // this so overflow pixels repaint instead of ghosting.
+    virtual void paintOverflow(float& l, float& t, float& r, float& b) const
+    {
+        l = t = r = b = 0.0f;
+    }
     virtual void update(float dt);
     virtual void setText(const std::string&) {}
 

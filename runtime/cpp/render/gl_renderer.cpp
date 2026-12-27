@@ -1219,8 +1219,23 @@ void GLRenderer::endRoundedClip()
     }
     else
     {
-        glDisable(GL_STENCIL_TEST);
         m_stencilClipDepth = 0;
+        if (m_damageStencil)
+        {
+            // Damage mask still governs this raster (forge partial
+            // repaint): stay enabled testing level 0 + mask bit.
+            // Disabling here let later batches in the same present
+            // draw UNMASKED — a panel background flushed after its
+            // first child clip overpainted regions the damage cull
+            // then never repainted (black timeline panels).
+            glEnable(GL_STENCIL_TEST);
+            glStencilFunc(GL_EQUAL, 0x80, 0xFF);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        }
+        else
+        {
+            glDisable(GL_STENCIL_TEST);
+        }
     }
 }
 
@@ -1305,9 +1320,11 @@ void GLRenderer::flush(const float proj[16])
     memcpy(m_proj, proj, sizeof(m_proj));
 
     // Damage-stencil re-arm (forge partial raster): clip edges above set
-    // their own func, so every batch retests the mask before drawing.
+    // their own func — and endRoundedClip may have disabled the test
+    // entirely at depth 0 — so re-enable + retest the mask per flush.
     if (m_damageStencil)
     {
+        glEnable(GL_STENCIL_TEST);
         glStencilFunc(GL_EQUAL, m_stencilClipDepth | 0x80, 0xFF);
     }
 
