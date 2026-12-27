@@ -1008,6 +1008,9 @@ void MorphWindow::setConstraints(int minWidth, int minHeight, int maxWidth, int 
 
 MorphWindow::~MorphWindow()
 {
+    // Join the presenter before anything GL/renderer-related below:
+    // it may be mid-present using members being destroyed here.
+    stopPresenter();
     stopCompositor();
     if (m_handle)
     {
@@ -1076,8 +1079,10 @@ void MorphWindow::maybeScreenshot()
         return;
     }
     m_shotDone = true;
-    int fbW = m_width;
-    int fbH = m_height;
+    // Initialized to 0 (glfwGetFramebufferSize overwrites): this can
+    // run on the presenter thread, which must not read m_width.
+    int fbW = 0;
+    int fbH = 0;
     glfwGetFramebufferSize(m_handle, &fbW, &fbH);
     if (fbW <= 0 || fbH <= 0)
     {
@@ -1139,7 +1144,12 @@ void MorphWindow::commitFrame()
     s_lastMode = curMode;
     if (curMode == RenderMode::Forge)
     {
+        // Forge commits rasterize on the calling thread: if a flash
+        // presenter ever ran on this window, drain + re-acquire first
+        // (no-op when no presenter exists).
+        acquireMainGlContext();
         forge::forgeCommit(*this);
+        releaseMainGlContext();
     }
     else
     {
@@ -1147,7 +1157,9 @@ void MorphWindow::commitFrame()
     }
 #else
 #ifdef MORPH_RENDERER_FORGE
+    acquireMainGlContext();
     forge::forgeCommit(*this);
+    releaseMainGlContext();
 #else
     flash::flashCommit(*this);
 #endif
@@ -1851,53 +1863,196 @@ bool MorphWindow::presentFrameSokol()
 }
 #endif
 
-void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> overlayFn)
+// ── Render-thread presenter (flash mode) ──────────────────────────
+// The presenter executes whole presents (interpolation wait, frame
+// walk, flush, screenshot, swap) on its own thread with the window's
+// GL context current there. Main-thread commit (layout/record/
+// flatten) is GL-free: atlas/image uploads defer to flush, and
+// ensureReady is atomic single-execution (first commit creates the
+// GL objects while main still owns the context; rootless first
+// presents create them on the presenter via flush).
+
+bool MorphWindow::flashThreadingEligible()
 {
-    if (!m_handle)
-        return;
-
-#ifdef MORPH_SOKOL_PRESENT
-    // Sokol chain head (GLCORE parity): present through SokolRenderer on
-    // the shared GL context. Any GL-only overlay (devtools) opts out to
-    // the GL path below. Setup failure also falls through (once logged).
-    if (!overlayFn && presentFrameSokol())
-        return;
-#endif
-
-    if (!m_root)
-    {
-        // Rootless window (created but no route mounted yet): present a
-        // blank frame. Spinning on the compositor handshake instead would
-        // hang forever — no commit can complete without a tree — and a
-        // stuck main thread starves every window.
-        glViewport(0, 0, m_width, m_height);
-        m_renderer.setFBHeight(m_height);
-        float proj[16];
-        ortho(proj, 0.0f, (float)m_width, (float)m_height, 0.0f, -1.0f, 1.0f);
-        m_renderer.setClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-        m_renderer.clear();
-        m_renderer.setProjection(proj);
-        m_renderer.flush(proj);
-        glfwSwapBuffers(m_handle);
-        clearPendingRender();
-        return;
-    }
-
+#ifndef MORPH_SOKOL_PRESENT
 #ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
-    if (activeRenderMode() == RenderMode::Forge)
-    {
-        forge::forgePresent(*this, overlayFn);
-        return;
-    }
+    return activeRenderMode() == RenderMode::Flash;
+#elif defined(MORPH_RENDERER_FORGE)
+    return false;
 #else
-#ifdef MORPH_RENDERER_FORGE
-    forge::forgePresent(*this, overlayFn);
-    return;
+    return true;
 #endif
+#else
+    return false;
 #endif
+}
 
-    auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
+void MorphWindow::ensurePresenterStarted()
+{
+    if (m_presenterStarted.load(std::memory_order_acquire))
+        return;
+    // Clean handoff: release main's current context first so the
+    // presenter never steals a live context (undefined on some
+    // drivers). Main is GL-free from here until an explicit
+    // acquireMainGlContext().
+    glfwMakeContextCurrent(nullptr);
+    {
+        std::lock_guard<std::mutex> lock(m_presentMutex);
+        m_presentStop = false;
+    }
+    m_presenter = std::thread(&MorphWindow::presenterLoop, this);
+    m_presenterStarted.store(true, std::memory_order_release);
+}
 
+void MorphWindow::postPresentJob(bool blank)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_presentMutex);
+        m_presentW = m_width;
+        m_presentH = m_height;
+        m_presentBlank = blank;
+        if (!blank)
+        {
+            // Snapshot on main: the presenter may outlive tree edits
+            // (clearRoot) that bodyClearColor would otherwise race.
+            float c[4];
+            bodyClearColor(c);
+            memcpy(m_presentClear, c, sizeof(m_presentClear));
+        }
+        m_presentRequested = true;
+    }
+    m_presentCv.notify_one();
+    if (blank)
+        clearPendingRender();
+}
+
+void MorphWindow::stopPresenter()
+{
+    if (!m_presenterStarted.load(std::memory_order_acquire))
+        return;
+    // Release a possible interpolation park first: the presenter may
+    // be inside waitForInterpolation (50ms recheck loop that only
+    // exits on the flag), and joining it before this would hang.
+    {
+        std::lock_guard<std::mutex> lock(m_frameChannel.wakeMutex);
+        m_frameChannel.frameInterpolated.store(true, std::memory_order_release);
+    }
+    m_frameChannel.interpolatedCv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(m_presentMutex);
+        m_presentStop = true;
+    }
+    m_presentCv.notify_all();
+    if (m_presenter.joinable())
+        m_presenter.join();
+    m_presenterStarted.store(false, std::memory_order_release);
+}
+
+void MorphWindow::drainPresenter()
+{
+    if (!m_presenterStarted.load(std::memory_order_acquire))
+        return;
+    std::unique_lock<std::mutex> lock(m_presentMutex);
+    m_presentDoneCv.wait(lock, [this] { return !m_presentBusy; });
+}
+
+void MorphWindow::acquireMainGlContext()
+{
+    if (!presenterActive())
+        return;
+    drainPresenter();
+    glfwMakeContextCurrent(m_handle);
+}
+
+void MorphWindow::releaseMainGlContext()
+{
+    if (!presenterActive())
+        return;
+    glfwMakeContextCurrent(nullptr);
+}
+
+void MorphWindow::waitFrameBufferFree(RenderFrame *target)
+{
+    if (!presenterActive())
+        return;
+    std::unique_lock<std::mutex> lock(m_presentMutex);
+    m_presentDoneCv.wait(lock, [this, target] {
+        return !m_presentBusy || m_presentingFrame != target;
+    });
+}
+
+void MorphWindow::presenterLoop()
+{
+    while (true)
+    {
+        RenderFrame *frame = nullptr;
+        bool blank = false;
+        int w = 0, h = 0;
+        float clear[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        {
+            std::unique_lock<std::mutex> lock(m_presentMutex);
+            m_presentCv.wait(lock, [this] {
+                return m_presentStop || m_presentRequested;
+            });
+            if (m_presentStop)
+                break;
+            // Consume the coalesced request: load the NEWEST front
+            // frame (intermediate commits may be skipped wholesale).
+            m_presentRequested = false;
+            blank = m_presentBlank;
+            m_presentBlank = false;
+            w = m_presentW;
+            h = m_presentH;
+            memcpy(clear, m_presentClear, sizeof(clear));
+            frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
+            m_presentBusy = true;
+            m_presentingFrame = frame;
+        }
+
+        bool presentIt = blank || (frame && !(frame == m_presentedFrame &&
+                                              frame->frameId == m_presentedGen));
+        if (presentIt)
+        {
+            glfwMakeContextCurrent(m_handle);
+            if (blank)
+                presentBlankFlash(w, h);
+            else
+                presentFlashFrame(frame, {}, w, h, clear);
+            glfwMakeContextCurrent(nullptr);
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(m_presentMutex);
+            m_presentBusy = false;
+            m_presentingFrame = nullptr;
+            if (presentIt && frame)
+            {
+                m_presentedFrame = frame;
+                m_presentedGen = frame->frameId;
+            }
+        }
+        m_presentDoneCv.notify_all();
+    }
+}
+
+void MorphWindow::presentBlankFlash(int w, int h)
+{
+    glViewport(0, 0, w, h);
+    m_renderer.setFBHeight(h);
+    float proj[16];
+    ortho(proj, 0.0f, (float)w, (float)h, 0.0f, -1.0f, 1.0f);
+    m_renderer.setClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+    m_renderer.clear();
+    m_renderer.setProjection(proj);
+    m_renderer.flush(proj);
+    glfwSwapBuffers(m_handle);
+}
+
+void MorphWindow::presentFlashFrame(
+    RenderFrame *frame,
+    const std::function<void(GLRenderer &, DirtyStats &)> &overlayFn,
+    int w, int h, const float clear[4])
+{
     // Wait for the compositor to finish interpolation — only when the
     // frame actually carries compositor animations. Animation-free
     // frames (the overwhelming majority: drags, hovers, typing)
@@ -1910,14 +2065,12 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
     if (!frame)
         return;
 
-    glViewport(0, 0, m_width, m_height);
-    m_renderer.setFBHeight(m_height);
+    glViewport(0, 0, w, h);
+    m_renderer.setFBHeight(h);
 
     float proj[16];
-    ortho(proj, 0.0f, (float)m_width, (float)m_height, 0.0f, -1.0f, 1.0f);
+    ortho(proj, 0.0f, (float)w, (float)h, 0.0f, -1.0f, 1.0f);
 
-    float clear[4];
-    bodyClearColor(clear);
     m_renderer.setClearColor(clear[0], clear[1], clear[2], clear[3]);
     m_renderer.clear();
     m_renderer.setProjection(proj);
@@ -1954,6 +2107,73 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
     }
     maybeScreenshot();
     glfwSwapBuffers(m_handle);
+}
+
+void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> overlayFn)
+{
+    if (!m_handle)
+        return;
+
+#ifdef MORPH_SOKOL_PRESENT
+    // Sokol chain head (GLCORE parity): present through SokolRenderer on
+    // the shared GL context. Any GL-only overlay (devtools) opts out to
+    // the GL path below. Setup failure also falls through (once logged).
+    if (!overlayFn && presentFrameSokol())
+        return;
+#endif
+
+    if (!m_root)
+    {
+        // Rootless window (created but no route mounted yet): present a
+        // blank frame. Spinning on the compositor handshake instead would
+        // hang forever — no commit can complete without a tree — and a
+        // stuck main thread starves every window.
+        if (!overlayFn && flashThreadingEligible())
+        {
+            ensurePresenterStarted();
+            postPresentJob(true);
+            return;
+        }
+        acquireMainGlContext();
+        presentBlankFlash(m_width, m_height);
+        releaseMainGlContext();
+        clearPendingRender();
+        return;
+    }
+
+#ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
+    if (activeRenderMode() == RenderMode::Forge)
+    {
+        acquireMainGlContext();
+        forge::forgePresent(*this, overlayFn);
+        releaseMainGlContext();
+        return;
+    }
+#else
+#ifdef MORPH_RENDERER_FORGE
+    acquireMainGlContext();
+    forge::forgePresent(*this, overlayFn);
+    releaseMainGlContext();
+    return;
+#endif
+#endif
+
+    // Flash present: hand off to the render thread when eligible
+    // (no GL overlay). The overlay/synchronous fallback below drains
+    // the presenter and re-acquires the context on this thread.
+    if (!overlayFn && flashThreadingEligible())
+    {
+        ensurePresenterStarted();
+        postPresentJob(false);
+        return;
+    }
+
+    acquireMainGlContext();
+    auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
+    float clear[4];
+    bodyClearColor(clear);
+    presentFlashFrame(frame, overlayFn, m_width, m_height, clear);
+    releaseMainGlContext();
 }
 
 void MorphWindow::drawFrameNodes(const DamageSet *damageClip)
@@ -2093,6 +2313,9 @@ void MorphWindow::render(std::function<void(GLRenderer &, DirtyStats &)> overlay
 {
     if (!m_handle)
         return;
+    // Legacy single-threaded path: drain the presenter so its thread
+    // cannot be mid-present (holding the context) when we bind here.
+    drainPresenter();
     glfwMakeContextCurrent(m_handle);
     glViewport(0, 0, m_width, m_height);
     m_renderer.setFBHeight(m_height);
@@ -2143,6 +2366,9 @@ void MorphWindow::render(std::function<void(GLRenderer &, DirtyStats &)> overlay
     m_prevHadDirty = !m_root || !m_root->isFullyClean();
 #endif
     m_pendingRender = false;
+    // Hand the context back to "nobody" so a presenter job never
+    // steals it from main (presenter re-acquires per job).
+    releaseMainGlContext();
 }
 
 void MorphWindow::bodyClearColor(float out[4]) const

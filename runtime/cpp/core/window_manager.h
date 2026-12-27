@@ -892,8 +892,12 @@ public:
                 continue;
             // renderFrame issues GL against the calling thread's context,
             // so bind this window explicitly — creation order (or a dynamic
-            // birth mid-frame) must never decide what paints.
-            if (w->handle())
+            // birth mid-frame) must never decide what paints. Windows with
+            // an active render-thread presenter are exempt: their commit
+            // path is GL-free and the presenter owns the context between
+            // jobs (binding here would steal it mid-present). Synchronous
+            // fallbacks (forge/overlay) re-acquire explicitly instead.
+            if (w->handle() && !w->presenterActive())
                 glfwMakeContextCurrent(w->handle());
             // Advance transitions/animations; cheap when idle.
             w->update(dt);

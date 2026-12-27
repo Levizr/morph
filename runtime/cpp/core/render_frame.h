@@ -221,7 +221,7 @@ struct RenderFrame {
     std::vector<DrawOp> drawOps;
     std::vector<AnimationState> animations;
     std::vector<FlatTextOp> textOps;
-    uint64_t frameId;
+    uint64_t frameId = 0;
     double timestamp;
 
     // Scene viewport in screen space (set by the commit path before flatten;

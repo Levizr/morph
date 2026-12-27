@@ -7,8 +7,14 @@ void flash::flashCommit(MorphWindow& win)
     if (!win.hasRoot())
         return;
 
-    // Phase 1-2: Layout + paint (GL context is already current on main thread)
-    win.renderer().ensureReady();
+    // Phase 1-2: Layout + paint. GL objects are created by the first
+    // commit while main still owns the context; once the render
+    // thread presenter exists it owns the context between jobs and
+    // ensureReady is its job (flush calls it), so main must not touch
+    // GL here (ensureReady would be a no-op anyway, but reading the
+    // ready flag is the only safe cross-thread access — skip it).
+    if (!win.presenterActive())
+        win.renderer().ensureReady();
 
     const bool perf = morphPerfEnabled();
     auto t0 = std::chrono::steady_clock::now();
@@ -41,6 +47,11 @@ void flash::flashCommit(MorphWindow& win)
     auto& channel = win.frameChannel();
     int backIdx = channel.backIndex.load();
     RenderFrame &frame = channel.backFrames[backIdx];
+    // Backpressure: the presenter may still be reading this buffer
+    // (published two commits ago) — wait until it is done with it.
+    // In the common case the presenter is idle or on the other
+    // buffer and this returns immediately.
+    win.waitFrameBufferFree(&frame);
     frame.nodes.clear();
     frame.drawOps.clear();
     frame.animations.clear();

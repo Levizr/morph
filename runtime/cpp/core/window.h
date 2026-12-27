@@ -1,6 +1,10 @@
 #pragma once
 #include <cstdlib>
 #include <functional>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include "vendor/glad/glad.h"
 #include <GLFW/glfw3.h>
 #include <string>
@@ -61,6 +65,40 @@ class MorphWindow
     bool presentFrameSokol();
 #endif
     Compositor *m_compositor = nullptr;
+
+    // Render-thread presenter (flash mode): a dedicated thread owns
+    // the GL context and executes present jobs (interpolation wait +
+    // frame walk + flush + swap) while the main thread commits the
+    // next frame. The context is current on exactly one thread at a
+    // time: the presenter makes it current per job and releases to
+    // nullptr after; main-thread GL fallbacks (forge present, dev
+    // overlay, legacy render()) drain the presenter and re-acquire
+    // explicitly. Started lazily on the first threaded flashPresent.
+    std::thread m_presenter;
+    std::atomic<bool> m_presenterStarted{false};
+    std::mutex m_presentMutex;
+    std::condition_variable m_presentCv;      // main -> presenter: job/stop
+    std::condition_variable m_presentDoneCv;  // presenter -> main: job done
+    bool m_presentRequested = false;  // guarded by m_presentMutex
+    bool m_presentStop = false;
+    bool m_presentBlank = false;
+    bool m_presentBusy = false;
+    RenderFrame *m_presentingFrame = nullptr;
+    RenderFrame *m_presentedFrame = nullptr;
+    uint64_t m_presentedGen = 0;
+    int m_presentW = 0, m_presentH = 0;
+    float m_presentClear[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+
+    void ensurePresenterStarted();
+    void postPresentJob(bool blank);
+    void stopPresenter();
+    void drainPresenter();
+    void presenterLoop();
+    bool flashThreadingEligible();
+    void presentFlashFrame(RenderFrame *frame,
+                           const std::function<void(GLRenderer &, DirtyStats &)> &overlayFn,
+                           int w, int h, const float clear[4]);
+    void presentBlankFlash(int w, int h);
 #ifdef MORPH_FEATURE_CURSOR
     GLFWcursor *m_handCursor = nullptr;
     GLFWcursor *m_textCursor = nullptr;
@@ -238,6 +276,21 @@ public:
     // Start/stop compositor thread
     void startCompositor(bool vsync = true);
     void stopCompositor();
+
+    // Render-thread presenter introspection/control (flash mode).
+    // presenterActive(): the dedicated present thread exists; main
+    // thread must then stay GL-free outside the acquire/release pair.
+    bool presenterActive() const { return m_presenterStarted.load(std::memory_order_acquire); }
+    // Drain any in-flight present, then make this window's context
+    // current on the calling (main) thread. No-op when no presenter.
+    void acquireMainGlContext();
+    // Release the context to nullptr (presenter re-acquires per job,
+    // so it never steals a context from main). No-op without presenter.
+    void releaseMainGlContext();
+    // Backpressure for the double-buffered frame channel: block until
+    // the presenter is no longer reading `target` (the back buffer a
+    // commit is about to overwrite), or is idle.
+    void waitFrameBufferFree(RenderFrame *target);
 
     // Dirty rendering accessors (for devtools)
     DirtyStats &dirtyStats() { return m_dirtyStats; }
