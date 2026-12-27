@@ -524,6 +524,7 @@ void MorphNode::applyResponsiveStyles(float viewportWidth) {
             }
         }
         if (chosen != m_mediaStyleIndex) {
+            MorphStyle beforeVariant = style;
             if (chosen >= 0) {
                 style = mediaStyles[(size_t)chosen].style;
                 m_colorInherited = mediaStyles[(size_t)chosen].colorInherited;
@@ -545,8 +546,11 @@ void MorphNode::applyResponsiveStyles(float viewportWidth) {
                 resolveDeltaTransform(this, style);
 #endif
             }
-            markDirty(LayoutDirty);
+            // Breakpoint switched to a paint-only variant: repaint
+            // without relayout (same gate as hover/state deltas).
             markDirty(PaintDirty);
+            if (hasLayoutDiff(beforeVariant, style))
+                markDirty(LayoutDirty);
         }
     }
     for (MorphNode* child : children) {
@@ -1053,13 +1057,27 @@ void MorphNode::updateAncestorActiveTransition(float dt) {
 }
 
 static bool hasLayoutDiff(const MorphStyle& a, const MorphStyle& b) {
-    if (memcmp(a.padding, b.padding, sizeof(float)*4) != 0) return true;
-    if (memcmp(a.margin, b.margin, sizeof(float)*4) != 0) return true;
+    // Layout-affecting fields only: colors, gradients, radii,
+    // shadows, opacity, transforms and cursor are paint/compositor
+    // state and deliberately excluded — a delta touching only those
+    // repaints without relayout (hover backgrounds, color anims).
+    // Keep coverage complete: a missing field here is a stale-layout
+    // bug on state transitions (hover/active/responsive deltas).
+    if (memcmp(a.padding, b.padding, sizeof(a.padding)) != 0) return true;
+    if (memcmp(a.margin, b.margin, sizeof(a.margin)) != 0) return true;
+    if (memcmp(a.marginAuto, b.marginAuto, sizeof(a.marginAuto)) != 0) return true;
     if (a.explicitWidth != b.explicitWidth) return true;
     if (a.explicitHeight != b.explicitHeight) return true;
     if (a.minWidth != b.minWidth || a.maxWidth != b.maxWidth) return true;
     if (a.minHeight != b.minHeight || a.maxHeight != b.maxHeight) return true;
     if (a.fontSize != b.fontSize) return true;
+    if (a.fontWeight != b.fontWeight) return true;
+    if (a.letterSpacing != b.letterSpacing || a.letterSpacingSet != b.letterSpacingSet) return true;
+    if (a.aspectRatio != b.aspectRatio) return true;
+    if (a.whiteSpace != b.whiteSpace) return true;
+    if (a.overflowX != b.overflowX || a.overflowY != b.overflowY) return true;
+    if (a.display != b.display || a.position != b.position) return true;
+    if (a.textAlign != b.textAlign || a.boxSizing != b.boxSizing) return true;
 #ifdef MORPH_FEATURE_BORDER
     if (a.borderWidth != b.borderWidth) return true;
     if (a.borderTopWidth != b.borderTopWidth) return true;
@@ -1070,9 +1088,30 @@ static bool hasLayoutDiff(const MorphStyle& a, const MorphStyle& b) {
 #ifdef MORPH_FEATURE_FLEX
     if (a.gap != b.gap) return true;
     if (a.alignSelf != b.alignSelf) return true;
+    if (a.flexDirection != b.flexDirection || a.justifyContent != b.justifyContent ||
+        a.alignItems != b.alignItems || a.flexWrap != b.flexWrap) return true;
+    if (a.flexGrow != b.flexGrow || a.flexShrink != b.flexShrink) return true;
+    if (a.flexBasis != b.flexBasis) return true;
+#endif
+#ifdef MORPH_FEATURE_GRID
+    if (a.gridTemplateColumns != b.gridTemplateColumns ||
+        a.gridTemplateRows != b.gridTemplateRows ||
+        a.gridAutoColumns != b.gridAutoColumns || a.gridAutoRows != b.gridAutoRows ||
+        a.gridAutoFlow != b.gridAutoFlow || a.gridTemplateAreas != b.gridTemplateAreas ||
+        a.gridColumn != b.gridColumn || a.gridRow != b.gridRow || a.gridArea != b.gridArea ||
+        a.alignContent != b.alignContent || a.justifyItems != b.justifyItems ||
+        a.justifySelf != b.justifySelf) return true;
+    if (a.rowGap != b.rowGap || a.rowGapSet != b.rowGapSet ||
+        a.columnGap != b.columnGap || a.columnGapSet != b.columnGapSet) return true;
 #endif
 #ifdef MORPH_FEATURE_POSITION
     if (a.left != b.left || a.right != b.right || a.top != b.top || a.bottom != b.bottom) return true;
+#endif
+#ifdef MORPH_FEATURE_SCROLL
+    if (a.scrollbarWidth != b.scrollbarWidth) return true;
+#endif
+#ifdef MORPH_FEATURE_ZINDEX
+    if (a.zIndex != b.zIndex || a.zIndexSet != b.zIndexSet) return true;
 #endif
     return false;
 }

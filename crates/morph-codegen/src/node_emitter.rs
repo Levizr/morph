@@ -3865,6 +3865,68 @@ pub(crate) fn node_type_is_range(node: &IRNode) -> bool {
 /// CSS property → (C++ style field name, value type). Matches Python's
 /// `_CSS_TO_STYLE_FIELD` in logic_emitter.py so reactive styles and
 /// conditional-class effects write to the same C++ style fields.
+/// CSS properties whose changes cannot affect any box geometry
+/// (paint/compositor only). Effects touching only these mark
+/// PaintDirty alone — paint marks never propagate SubtreeDirty, so
+/// ancestors are not relaid out for hover/slider-fill/color changes.
+/// Everything else is conservatively layout-affecting. Mirrors the
+/// paint side of runtime `hasLayoutDiff` field coverage.
+pub(crate) fn css_prop_is_paint_only(prop: &str) -> bool {
+    matches!(
+        prop,
+        "color"
+            | "background"
+            | "background-color"
+            | "background-image"
+            | "background-size"
+            | "background-position"
+            | "background-repeat"
+            | "accent-color"
+            | "border-color"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "border-style"
+            | "border-top-style"
+            | "border-right-style"
+            | "border-bottom-style"
+            | "border-left-style"
+            | "border-radius"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius"
+            | "opacity"
+            | "box-shadow"
+            | "outline-color"
+            | "outline-style"
+            | "outline-width"
+            | "outline-offset"
+            | "scrollbar-track-color"
+            | "scrollbar-thumb-color"
+            | "scrollbar-border-radius"
+            | "scrollbar-width"
+            | "text-decoration-color"
+            | "text-shadow"
+            | "fill"
+            | "stroke"
+            | "stroke-width"
+            | "visibility"
+            | "cursor"
+            | "transform"
+            | "translate"
+            | "rotate"
+            | "scale"
+            | "filter"
+            | "scroll-behavior"
+    )
+}
+
+pub(crate) fn css_props_all_paint_only<'a>(mut props: impl Iterator<Item = &'a str>) -> bool {
+    props.all(css_prop_is_paint_only)
+}
+
 pub(crate) fn css_to_style_field(css_prop: &str) -> Option<(&'static str, &'static str)> {
     Some(match css_prop {
         "background-color" => ("bgColor", "color"),
@@ -4341,7 +4403,9 @@ fn emit_reactive_effects(
                     lines.push(format!(
                         "{indent}    {id}->style.{field_name} = (float)morph::to_number({cpp});"
                     ));
-                    lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+                    if !css_prop_is_paint_only(css_prop) {
+                        lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+                    }
                     lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
                     lines.push(close_effect.to_string());
                 }
@@ -4354,7 +4418,9 @@ fn emit_reactive_effects(
                     lines.push(format!(
                         "{indent}    {id}->style.{field_name}.unit = LengthUnit::Px;"
                     ));
-                    lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+                    if !css_prop_is_paint_only(css_prop) {
+                        lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+                    }
                     lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
                     lines.push(close_effect.to_string());
                 }
@@ -4363,6 +4429,9 @@ fn emit_reactive_effects(
                     lines.push(format!("{indent}    {id}->interruptStateTransitions();"));
                     lines
                         .push(format!("{indent}    {id}->style.{field_name} = morph::str({cpp});"));
+                    if !css_prop_is_paint_only(css_prop) {
+                        lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+                    }
                     lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
                     lines.push(close_effect.to_string());
                 }
@@ -4559,7 +4628,18 @@ fn emit_reactive_effects(
                 }
                 lines.push(format!("{indent}    }}"));
             }
-            lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+            // Paint-only candidate sets (hover colors, gradients…)
+            // never relayout: PaintDirty does not propagate. The
+            // union over ALL rules covers the snapshot-restore above,
+            // which can also revert a previously applied layout rule.
+            let all_paint = css_props_all_paint_only(
+                node.dynamic_class_rules
+                    .iter()
+                    .flat_map(|r| r.styles.iter().map(|(p, _)| p.as_str())),
+            );
+            if !all_paint {
+                lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+            }
             lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
         }
         lines.push(close_effect.to_string());
@@ -4611,10 +4691,19 @@ fn emit_reactive_effects(
                 }
             }
             lines.push(format!("{indent}    }}"));
-            // Class swaps can change layout (display/flex/size): repainting
-            // alone leaves stale boxes, so relayout too. LayoutDirty on the
-            // node propagates SubtreeDirty to the parent, which re-runs layout.
-            lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+            // Class swaps CAN change layout (display/flex/size): then
+            // relayout too (LayoutDirty propagates SubtreeDirty up).
+            // Paint-only class sets (colors/gradients) skip the
+            // relayout entirely — no ancestor re-runs layout.
+            let all_paint = css_props_all_paint_only(
+                on_props
+                    .iter()
+                    .map(|(p, _)| p.as_str())
+                    .chain(eff.off_styles.iter().map(|(p, _)| p.as_str())),
+            );
+            if !all_paint {
+                lines.push(format!("{indent}    {id}->markDirty(LayoutDirty);"));
+            }
             lines.push(format!("{indent}    {id}->markDirty(PaintDirty);"));
             lines.push(close_effect.to_string());
         }
@@ -5146,6 +5235,54 @@ mod tests {
         let accent = css_val_to_cpp("node_0001", "accent-color", "#38bdf8", "");
         assert!(accent.iter().any(|l| l.contains("accentColor[0]")), "{accent:?}");
         assert!(accent.iter().any(|l| l.contains("accentColorSet = true")), "{accent:?}");
+    }
+
+    #[test]
+    fn paint_classification_separates_paint_only_props() {
+        // Paint-only: hover colors, gradients, opacity, radius…
+        for p in [
+            "color",
+            "background",
+            "background-color",
+            "border-color",
+            "border-top-left-radius",
+            "opacity",
+            "box-shadow",
+            "accent-color",
+            "transform",
+            "visibility",
+            "cursor",
+        ] {
+            assert!(css_prop_is_paint_only(p), "{p} must be paint-only");
+        }
+        // Layout-affecting (anything not listed is conservative-layout).
+        for p in [
+            "width",
+            "height",
+            "margin",
+            "padding",
+            "display",
+            "position",
+            "font-size",
+            "font-weight",
+            "letter-spacing",
+            "flex-grow",
+            "flex-direction",
+            "gap",
+            "border-width",
+            "z-index",
+            "overflow-x",
+            "some-unknown-prop",
+        ] {
+            assert!(!css_prop_is_paint_only(p), "{p} must be layout");
+        }
+        assert!(css_props_all_paint_only(
+            ["color", "background"].into_iter()
+        ));
+        assert!(!css_props_all_paint_only(
+            ["color", "width"].into_iter()
+        ));
+        assert!(css_props_all_paint_only(std::iter::empty()));
     }
 
     #[test]

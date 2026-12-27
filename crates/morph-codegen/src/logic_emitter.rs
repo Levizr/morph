@@ -13,9 +13,10 @@ use std::fmt::Write as _;
 use morph_ir::{IRNode, IRWindow};
 
 use super::node_emitter::{
-    css_field_reset, css_to_style_field, css_val_to_cpp, emit_node_with_state,
-    node_type_is_range, normalize_item_access, normalize_value_access, translate_condition,
-    translate_js, translate_list_key, translate_snippet,
+    css_field_reset, css_prop_is_paint_only, css_props_all_paint_only, css_to_style_field,
+    css_val_to_cpp, emit_node_with_state, node_type_is_range, normalize_item_access,
+    normalize_value_access, translate_condition, translate_js, translate_list_key,
+    translate_snippet,
 };
 
 /// Generated interop header name (mirrors Python `_STATE_HEADER_NAME`).
@@ -644,7 +645,7 @@ fn emit_style_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps
         lines.push(format!("{indent}    n->interruptStateTransitions();"));
         lines.push(format!("{indent}    {assignment}"));
         lines.push(format!("{indent}    n->markDirty(PaintDirty);"));
-        if val_type == "float" || val_type == "length" {
+        if !css_prop_is_paint_only(css_prop) {
             lines.push(format!("{indent}    n->markDirty(LayoutDirty);"));
         }
         lines.push(format!("{indent}}});"));
@@ -788,7 +789,15 @@ fn emit_class_effect(lines: &mut Vec<String>, node: &IRNode, indent: &str) {
             }
             lines.push(format!("{indent}    }}"));
         }
-        lines.push(format!("{indent}    n->markDirty(LayoutDirty);"));
+        // Paint-only candidate sets skip relayout (see node_emitter).
+        let all_paint = css_props_all_paint_only(
+            node.dynamic_class_rules
+                .iter()
+                .flat_map(|r| r.styles.iter().map(|(p, _)| p.as_str())),
+        );
+        if !all_paint {
+            lines.push(format!("{indent}    n->markDirty(LayoutDirty);"));
+        }
         lines.push(format!("{indent}    n->markDirty(PaintDirty);"));
     }
     lines.push(format!("{indent}}});"));
@@ -844,7 +853,15 @@ fn emit_conditional_class_effects(lines: &mut Vec<String>, node: &IRNode, indent
             }
         }
         lines.push(format!("{indent}    }}"));
-        lines.push(format!("{indent}    n->markDirty(LayoutDirty);"));
+        let all_paint = css_props_all_paint_only(
+            on_props
+                .iter()
+                .map(|(p, _)| p.as_str())
+                .chain(effect.off_styles.iter().map(|(p, _)| p.as_str())),
+        );
+        if !all_paint {
+            lines.push(format!("{indent}    n->markDirty(LayoutDirty);"));
+        }
         lines.push(format!("{indent}    n->markDirty(PaintDirty);"));
         lines.push(format!("{indent}}});"));
     }
