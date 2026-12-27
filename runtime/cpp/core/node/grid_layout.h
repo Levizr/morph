@@ -2168,11 +2168,20 @@ static void layoutGridContainer(MorphNode* self, const std::vector<MorphNode*>& 
             }
         }
         // Stretch persistence above mutates w/h after placement; keep
-        // the placement slot's produced box in sync (see flex branch).
+        // the placement slot's produced box in sync (see flex branch)
+        // — slot and post must stay paired, or provisional geometry
+        // validates as final on the next pass.
         if (c->m_placeSlotW > -1e8f)
         {
             c->m_placePostW = c->w;
             c->m_placePostH = c->h;
+            c->m_placeSlotW = fw;
+            c->m_placeSlotH = fh;
+            c->m_placeSlotX = fx;
+            c->m_placeSlotY = fy;
+            c->m_placeFlexW = c->m_flexUsedWidth;
+            c->m_placeFlexH = c->m_flexUsedHeight;
+            c->m_placeApplyMargins = true;
         }
         float cb = c->y + c->h + (it.mbAuto ? 0.0f : it.mb);
         if (cb > maxBottom)

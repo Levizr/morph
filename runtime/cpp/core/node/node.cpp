@@ -260,8 +260,32 @@ void MorphNode::layoutIfNeeded(float px, float py, float parentW, float parentH,
         } else if (isLayoutTransparent()) {
             cw = parentW;
         } else {
-            cw = c->w > 0 ? (c->w + cml + resolveUnits(c->style.margin[1], cEnv))
-                          : (parentW - c->x + px);
+            // Containing-block content size, NOT the child's current
+            // w/h: deriving constraints from c->w made transient
+            // provisional widths self-perpetuating (the constraint
+            // reproduced the wrong width every pass, and skip stamps
+            // then matched it forever — a panel header stuck at
+            // window width after a resize, its right-aligned child
+            // flung off-panel and clipped away).
+            UnitEnv cbEnv = cbNode->unitEnv(cbNode->w, r);
+            float cpl = resolveUnits(cbNode->style.padding[3], cbEnv);
+            float cpr = resolveUnits(cbNode->style.padding[1], cbEnv);
+            float cpt = resolveUnits(cbNode->style.padding[0], cbEnv);
+            float cpb = resolveUnits(cbNode->style.padding[2], cbEnv);
+#ifdef MORPH_FEATURE_BORDER
+            float cbl = getBorderWidth(cbNode->style, 3, cbEnv);
+            float cbr = getBorderWidth(cbNode->style, 1, cbEnv);
+            float cbt = getBorderWidth(cbNode->style, 0, cbEnv);
+            float cbb = getBorderWidth(cbNode->style, 2, cbEnv);
+#else
+            float cbl = 0.0f, cbr = 0.0f, cbt = 0.0f, cbb = 0.0f;
+#endif
+            cw = cbNode->w - cpl - cpr - cbl - cbr + cml
+                 + resolveUnits(c->style.margin[1], cEnv);
+            if (cw < 0.0f) cw = 0.0f;
+            ch = cbNode->h - cpt - cpb - cbt - cbb + cmt
+                 + resolveUnits(c->style.margin[2], cEnv);
+            if (ch < 0.0f) ch = 0.0f;
         }
         c->layoutIfNeeded(cpx, cpy, cw, ch, r, stats, propagateForce);
         }

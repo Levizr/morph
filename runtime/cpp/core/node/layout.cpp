@@ -1649,9 +1649,21 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // Stretch adjustments above mutate w/h after placement;
                 // keep the placement slot's produced box in sync or the
                 // next pass's identical-slot check can never match.
+                // Slot and post must stay paired: syncing only post let
+                // a provisional translate-only placement at a wrong
+                // width (gather at full container width) validate as
+                // final on the next pass — the slot still said the old
+                // final width while postW matched provisional geometry.
                 if (ci->node->m_placeSlotW > -1e8f) {
                     ci->node->m_placePostW = ci->node->w;
                     ci->node->m_placePostH = ci->node->h;
+                    ci->node->m_placeSlotW = childPW;
+                    ci->node->m_placeSlotH = childPH;
+                    ci->node->m_placeSlotX = childX;
+                    ci->node->m_placeSlotY = childY;
+                    ci->node->m_placeFlexW = ci->node->m_flexUsedWidth;
+                    ci->node->m_placeFlexH = ci->node->m_flexUsedHeight;
+                    ci->node->m_placeApplyMargins = false;
                 }
 
                 float outerH = ci->node->h;
