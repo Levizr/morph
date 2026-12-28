@@ -94,6 +94,11 @@ public:
     float measureTextWidth(const std::string &text, float fontSize,
                            CSS::FontWeight fontWeight,
                            float letterSpacing = 0.0f) override;
+    // Font-natural line height (hhea height / unitsPerEm), mirroring
+    // GLRenderer::lineHeightPx exactly — layout/paint/optical-centering
+    // must agree or text drifts vertically vs the GL path.
+    float lineHeightPx(float fontSize,
+                       CSS::FontWeight fontWeight = CSS::FontWeight::Normal) override;
     // `tex` packs an sg_image id for sokol-owned images; under the GLCORE
     // parity backend it may also be a Morph GL texture id (wrapped — see
     // imageForDraw). Tint multiplies the sample (v1: baked per-vertex).

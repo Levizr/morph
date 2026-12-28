@@ -251,8 +251,7 @@ void logCompiledBackend()
         return;
     s_logged = true;
     std::fprintf(stderr,
-                 "[morph] graphics: sokol backend compiled in (%s); "
-                 "window path is Morph OpenGL until SokolRenderer wiring (phase 2)\n",
+                 "[morph] graphics: sokol backend compiled in (%s)\n",
                  compiledBackendName());
     initSokol(); // GLCORE parity setup proof; no-op + log for other backends
 }
@@ -1069,10 +1068,27 @@ FT_Face SokolRenderer::faceFor(int size, CSS::FontWeight weight)
 
 float SokolRenderer::advanceOf(uint32_t cp, int size, CSS::FontWeight weight)
 {
-    FT_Face face = faceFor(size, weight);
-    if (!face || FT_Load_Char(face, (FT_ULong)cp, FT_LOAD_DEFAULT))
+    // Hinted advances from the rendered glyph slot — the same source
+    // GLRenderer's shaping fallback reads (FT_LOAD_RENDER advances).
+    return glyphFor(cp, size, weight).advance;
+}
+
+float SokolRenderer::lineHeightPx(float fontSize, CSS::FontWeight fontWeight)
+{
+    if (!(fontSize > 0.0f))
         return 0.0f;
-    return face->glyph->advance.x / 64.0f;
+#ifndef MORPH_FEATURE_TEXT
+    (void)fontWeight;
+    return fontSize * 1.4f;
+#else
+    FT_Face face = faceFor((int)fontSize, fontWeight);
+    if (!face || face->units_per_EM == 0)
+        return fontSize * 1.4f;
+    float natural = (float)face->height / (float)face->units_per_EM;
+    if (!(natural > 0.5f && natural < 3.0f))
+        return fontSize * 1.4f;
+    return fontSize * natural;
+#endif
 }
 
 SokolRenderer::Glyph &SokolRenderer::glyphFor(uint32_t cp, int size,
@@ -1173,7 +1189,7 @@ void SokolRenderer::drawText(const std::string &text, float x, float y,
     }
     float penY = std::round(y + m_scrollY + fontSize);
     if (centerInk && haveInk)
-        penY = std::round(y + m_scrollY + fontSize * 1.4f * 0.5f
+        penY = std::round(y + m_scrollY + lineHeightPx(fontSize, fontWeight) * 0.5f
                           - (inkTop + inkBottom) * 0.5f);
     float penX = std::round(x + m_scrollX);
     float totalW = 0.0f;
@@ -1192,9 +1208,11 @@ void SokolRenderer::drawText(const std::string &text, float x, float y,
         const Glyph &g = glyphs[i];
         if (g.image.id != 0 && g.w > 0 && g.h > 0)
         {
-            appendTexQuad(g.image, penX + (float)g.bearingX,
-                          penY - (float)g.bearingY, (float)g.w, (float)g.h,
-                          color);
+            // Per-glyph integer quad origin, mirroring GLRenderer
+            // (qx/qy rounded) so hinted glyphs land on identical pixels.
+            appendTexQuad(g.image, std::round(penX + (float)g.bearingX),
+                          std::round(penY - (float)g.bearingY),
+                          (float)g.w, (float)g.h, color);
         }
         penX += g.advance;
         if (i + 1 < glyphs.size())

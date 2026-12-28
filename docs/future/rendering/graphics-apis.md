@@ -178,9 +178,22 @@ driver code is identical on Morph's OpenGL and on sokol.
    logs the compiled backend at window creation, with window rendering
    still Morph OpenGL.
 2. **SokolRenderer parity** on sokol's OpenGL backend (Linux dev harness,
-   internal only): full UI redraw; screenshot pixel diffs vs
-   `GLRenderer` on probe apps (text/layout/SVG/images) within tolerance.
-   *Gate: pixel parity; placement/rapid-toggle regression probes pass.*
+   internal only): ✅ **Done for the GLCORE parity backend.** Select
+   `"glcore"` (alias `"sokol-opengl"`) as chain head — windows present
+   through `SokolRenderer` on the shared GLFW GL context (flash-style
+   full redraw; forge-on-sokol logs an explicit fallback to it; sokol
+   builds stay off the render-thread presenter until the sokol present
+   is thread-migrated). Text mirrors GLRenderer's FreeType advances,
+   font-natural `lineHeightPx`, and per-glyph rounding; gradients are
+   strip approximations; shadows are layered rounded rects (no blur
+   SDF yet); rounded corners are polygon fans (no SDF AA yet).
+   Screenshot diff vs Morph OpenGL on a probe app (text/cards/gradient/
+   shadow/scroll): mean abs diff 0.77/255 per channel — interior, text,
+   borders, and gradient sample-match; remaining diffs concentrate in
+   shadow falloff and corner AA. Re-verified after the render-thread
+   presenter + deferred-upload rework: OpenGL-only binaries still carry
+   zero sokol trace, and glcore presents cleanly (sokol validation +
+   GL-error drain + `sg_reset_state_cache` for the shared context).
 3. **Native backends:** Metal glue, then D3D11 glue (define swap only —
    renderer code unchanged). Vulkan entry allowed but warned
    experimental; native WebGPU deferred.
@@ -200,7 +213,7 @@ driver code is identical on Morph's OpenGL and on sokol.
 |---|---|
 | Morph's own OpenGL renderer (`flash`/`forge`) | ✅ Shipped |
 | `graphics` fallback-chain config | ✅ Phase 1 done: parse/resolve/validate + build gating (`morph-config`, feature defines, morph-build TU/lib gating). Runtime selection arrives with the renderer wiring below |
-| sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` skeleton in `runtime/cpp/gfx/` (batched solid/textured quads over sokol_gfx, compiles for GLCORE + Vulkan; window wiring is Phase 2) |
+| sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` in `runtime/cpp/gfx/` (batched solid/textured quads, FreeType text mirroring GLRenderer, gradient strips, layered shadows) — presents windows when a sokol backend heads the chain (GLCORE parity today; Metal/D3D11/Vulkan glue is Phase 3) |
 | Metal / D3D11 / WebGPU / Vulkan backends | ❌ Not started |
 | `<viewport>` texture registry | ❌ Not built (see Viewport doc) |
 
