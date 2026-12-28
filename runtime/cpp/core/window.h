@@ -81,6 +81,13 @@ class MorphWindow
     std::condition_variable m_presentDoneCv;  // presenter -> main: job done
     bool m_presentRequested = false;  // guarded by m_presentMutex
     bool m_presentStop = false;
+    // Suspension gate: while true the presenter parks between jobs
+    // and never touches the GL context. acquireMainGlContext() sets
+    // it before draining so a synchronous main-thread present can
+    // never race a starting job for context ownership (the race
+    // behind X_GLXMakeCurrent BadAccess crashes: makeCurrent from
+    // two threads while the other still holds the context).
+    bool m_presentSuspended = false;
     int m_presentKind = 0; // 0 = flash frame, 1 = blank (rootless), 2 = forge frame
     bool m_presentBusy = false;
     RenderFrame *m_presentingFrame = nullptr;
@@ -282,9 +289,17 @@ public:
     // presenterActive(): the dedicated present thread exists; main
     // thread must then stay GL-free outside the acquire/release pair.
     bool presenterActive() const { return m_presenterStarted.load(std::memory_order_acquire); }
-    // Drain any in-flight present, then make this window's context
-    // current on the calling (main) thread. No-op when no presenter.
+    // Suspend the presenter (no new jobs start), drain any in-flight
+    // present, then make this window's context current on the calling
+    // (main) thread. No-op when no presenter. Pair with
+    // releaseMainGlContext().
     void acquireMainGlContext();
+    // Suspend + drain this window's presenter without taking the
+    // context (used by the pump before binding ANOTHER window's
+    // context on main, so a cross-window makeCurrent can never steal
+    // a context the presenter is using). Pair with resumePresenter().
+    void suspendPresenter();
+    void resumePresenter();
     // Release the context to nullptr (presenter re-acquires per job,
     // so it never steals a context from main). No-op without presenter.
     void releaseMainGlContext();

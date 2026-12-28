@@ -1144,12 +1144,20 @@ void MorphWindow::commitFrame()
     s_lastMode = curMode;
     if (curMode == RenderMode::Forge)
     {
-        // Forge commits rasterize on the calling thread: if a flash
-        // presenter ever ran on this window, drain + re-acquire first
-        // (no-op when no presenter exists).
-        acquireMainGlContext();
-        forge::forgeCommit(*this);
-        releaseMainGlContext();
+        // Synchronous forge commits need the context on this thread;
+        // threaded forge commits are GL-free (plan snapshot only) and
+        // must NOT acquire — per-commit acquire/release churn raced
+        // the presenter for context ownership (BadAccess crashes).
+        if (!forgeThreadingEligible())
+        {
+            acquireMainGlContext();
+            forge::forgeCommit(*this);
+            releaseMainGlContext();
+        }
+        else
+        {
+            forge::forgeCommit(*this);
+        }
     }
     else
     {
@@ -1157,9 +1165,16 @@ void MorphWindow::commitFrame()
     }
 #else
 #ifdef MORPH_RENDERER_FORGE
-    acquireMainGlContext();
-    forge::forgeCommit(*this);
-    releaseMainGlContext();
+    if (!forgeThreadingEligible())
+    {
+        acquireMainGlContext();
+        forge::forgeCommit(*this);
+        releaseMainGlContext();
+    }
+    else
+    {
+        forge::forgeCommit(*this);
+    }
 #else
     flash::flashCommit(*this);
 #endif
@@ -1915,6 +1930,7 @@ void MorphWindow::ensurePresenterStarted()
     {
         std::lock_guard<std::mutex> lock(m_presentMutex);
         m_presentStop = false;
+        m_presentSuspended = false;
     }
     m_presenter = std::thread(&MorphWindow::presenterLoop, this);
     m_presenterStarted.store(true, std::memory_order_release);
@@ -1978,6 +1994,15 @@ void MorphWindow::acquireMainGlContext()
 {
     if (!presenterActive())
         return;
+    // Suspend first (presenter parks between jobs and cannot start
+    // a new present), then drain the in-flight one. Without the
+    // suspension the presenter could make the context current while
+    // main presents synchronously — two threads, one context →
+    // X_GLXMakeCurrent BadAccess (fatal default X error handler).
+    {
+        std::lock_guard<std::mutex> lock(m_presentMutex);
+        m_presentSuspended = true;
+    }
     drainPresenter();
     glfwMakeContextCurrent(m_handle);
 }
@@ -1987,6 +2012,33 @@ void MorphWindow::releaseMainGlContext()
     if (!presenterActive())
         return;
     glfwMakeContextCurrent(nullptr);
+    {
+        std::lock_guard<std::mutex> lock(m_presentMutex);
+        m_presentSuspended = false;
+    }
+    m_presentCv.notify_all();
+}
+
+void MorphWindow::suspendPresenter()
+{
+    if (!presenterActive())
+        return;
+    {
+        std::lock_guard<std::mutex> lock(m_presentMutex);
+        m_presentSuspended = true;
+    }
+    drainPresenter();
+}
+
+void MorphWindow::resumePresenter()
+{
+    if (!presenterActive())
+        return;
+    {
+        std::lock_guard<std::mutex> lock(m_presentMutex);
+        m_presentSuspended = false;
+    }
+    m_presentCv.notify_all();
 }
 
 void MorphWindow::waitFrameBufferFree(RenderFrame *target)
@@ -2010,7 +2062,8 @@ void MorphWindow::presenterLoop()
         {
             std::unique_lock<std::mutex> lock(m_presentMutex);
             m_presentCv.wait(lock, [this] {
-                return m_presentStop || m_presentRequested;
+                return m_presentStop ||
+                       (m_presentRequested && !m_presentSuspended);
             });
             if (m_presentStop)
                 break;
@@ -2367,10 +2420,12 @@ void MorphWindow::render(std::function<void(GLRenderer &, DirtyStats &)> overlay
 {
     if (!m_handle)
         return;
-    // Legacy single-threaded path: drain the presenter so its thread
-    // cannot be mid-present (holding the context) when we bind here.
-    drainPresenter();
-    glfwMakeContextCurrent(m_handle);
+    // Legacy single-threaded path: suspend+drain the presenter and
+    // bind the context here (released at the tail via
+    // releaseMainGlContext below).
+    acquireMainGlContext();
+    if (!presenterActive())
+        glfwMakeContextCurrent(m_handle);
     glViewport(0, 0, m_width, m_height);
     m_renderer.setFBHeight(m_height);
     float proj[16];

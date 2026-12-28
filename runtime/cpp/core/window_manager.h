@@ -897,8 +897,19 @@ public:
             // path is GL-free and the presenter owns the context between
             // jobs (binding here would steal it mid-present). Synchronous
             // fallbacks (forge/overlay) re-acquire explicitly instead.
+            // Binding an unthreaded window must first suspend+drain every
+            // OTHER window's presenter, or this makeCurrent would steal
+            // a context a presenter is mid-job on (X_GLXMakeCurrent
+            // BadAccess). Resumed right after this window's iteration.
+            bool boundUnthreaded = false;
             if (w->handle() && !w->presenterActive())
+            {
+                for (auto& [oid, ow] : m_windows)
+                    if (ow != w && ow->presenterActive())
+                        ow->suspendPresenter();
                 glfwMakeContextCurrent(w->handle());
+                boundUnthreaded = true;
+            }
             // Advance transitions/animations; cheap when idle.
             w->update(dt);
             // Dirty rendering: skip layout, paint and the GL swap entirely
@@ -907,6 +918,12 @@ public:
             {
                 w->commitFrame();
                 w->renderFrame();
+            }
+            if (boundUnthreaded)
+            {
+                for (auto& [oid, ow] : m_windows)
+                    if (ow != w && ow->presenterActive())
+                        ow->resumePresenter();
             }
         }
     }
