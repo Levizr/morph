@@ -94,9 +94,15 @@ inline int resolveBorderSides(const BorderStyle& b, const UnitEnv& env, float wi
 inline bool borderSidesUniform(const float widths[4], const float* colors[4],
                                const float modes[4])
 {
+    // Modes pack (side+1)*16 + style, so the raw packs never match
+    // across sides: compare the style part only (as borderSidesMatch
+    // does). Comparing raw packs made this always false, forcing
+    // every uniform border through the per-side ring path.
+    float style0 = modes[0] - 16.0f;
     for (int side = 1; side < 4; side++)
     {
-        if (widths[side] != widths[0] || modes[side] != modes[0])
+        float styleS = modes[side] - (float)((side + 1) * 16);
+        if (widths[side] != widths[0] || styleS != style0)
         {
             return false;
         }
@@ -158,12 +164,20 @@ inline bool borderColorsMatch(const float* colors[4], int a, int b)
 // A mitered blend of two opaque identical paints tops out at 75%
 // coverage under painter's compositing and reads as a dark smear.
 // Patterned sides (dotted/dashed) always miter like Chrome: overlapping
-// patterns would merge into blobs at the corner.
+// patterns would merge into blobs at the corner. Butt overlap is only
+// invisible when the paint is opaque: a translucent border would
+// composite twice in the corner overlap (double alpha — the "grown
+// corner" artifact), so translucent identical solids take the hard
+// miter instead (exact tiling, single paint per pixel).
 inline bool borderSidesMatch(const float* colors[4], const float modes[4], int a, int b)
 {
     float styleA = modes[a] - (float)((a + 1) * 16);
     float styleB = modes[b] - (float)((b + 1) * 16);
     if (styleA != styleB || styleA != (float)static_cast<int>(CSS::BorderStyle::Solid))
+    {
+        return false;
+    }
+    if (colors[a][3] < 1.0f)
     {
         return false;
     }
