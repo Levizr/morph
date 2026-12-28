@@ -412,7 +412,7 @@ void main() {
     // BROWSER FIX: Compute axis-aligned directional derivatives explicitly
     // This prevents fwidth() from merging X and Y rate-of-change variances 
     vec2 dDist = vec2(dFdx(dist_outer), dFdy(dist_outer));
-    float edgeSoftness = length(dDist) * 0.70710678118; // Exact pixel corner scale invariant factor
+    float edgeSoftness = length(dDist) * 0.5; // 1px coverage ramp: |grad| is the dist units per pixel, so half-width 0.5*|grad| spans exactly one pixel
     
     // Symmetrical 1-pixel wide screenspace coverage transition
     float alpha_outer = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, dist_outer);
@@ -452,7 +452,9 @@ void main() {
         // Joint AA floor: edgeSoftness is derivative-based and collapses
         // to 0 exactly on the max() crease the joint diagonal follows
         // (probed: aa reads 0 all along the joint ray), which would
-        // alias every miter. 0.7 is the nominal 1px SDF fringe.
+        // alias every miter. The floor stays wider than the nominal
+        // 0.5px edge fringe precisely because the derivative is
+        // unreliable along this ray.
         float ringMask = borderSideMask(p, halfSize, vBorderWidth, bSide, vBorderAdj,
                                         max(edgeSoftness, 0.7), joint, fitR);
         if (bStyle > 1.5 && bStyle < 3.5) {
@@ -736,7 +738,7 @@ void main() {
     float dist_outer = sdRoundedBox(p, halfSize, rad);
 
     vec2 dDist = vec2(dFdx(dist_outer), dFdy(dist_outer));
-    float edgeSoftness = length(dDist) * 0.70710678118;
+    float edgeSoftness = length(dDist) * 0.5;
 
     float alpha_outer = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, dist_outer);
 
