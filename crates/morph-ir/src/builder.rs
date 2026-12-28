@@ -11241,10 +11241,43 @@ fn parse_outline_shorthand(style: &mut IRStyle, val: &str) {
     style.outline_color_current = color_current;
 }
 
+/// Split a CSS value into top-level tokens, keeping parenthesized
+/// groups (rgba(...), var(...)) intact even when they contain
+/// spaces — `border: 1px solid rgba(255, 255, 255, 0.16)` must
+/// tokenize as width/style/color, not fragments.
+fn split_css_tokens(val: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for ch in val.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && depth <= 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Split the CSS `border` shorthand (`1px solid #232b3d`) into
 /// width/style/color. Mirrors Python's `_css_to_ir_kw` branch.
 fn parse_border_shorthand(style: &mut IRStyle, val: &str) {
-    for part in val.split_whitespace() {
+    for part in split_css_tokens(val) {
+        let part = part.as_str();
         if matches!(part, "solid" | "dashed" | "dotted" | "double" | "none") {
             style.border_style = part.to_string();
         } else if let Some(w) = parse_length_no_pct(part) {
@@ -11284,7 +11317,8 @@ fn parse_border_side_shorthand(style: &mut IRStyle, side: usize, val: &str) {
             &mut style.border_left_style,
         ),
     };
-    for part in val.split_whitespace() {
+    for part in split_css_tokens(val) {
+        let part = part.as_str();
         if matches!(part, "solid" | "dashed" | "dotted" | "double" | "none") {
             *bstyle = Some(part.to_string());
         } else if let Some(w) = parse_length_no_pct(part) {

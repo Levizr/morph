@@ -4159,7 +4159,10 @@ fn box_shorthand_to_cpp(
     };
     let mut out = Vec::new();
     for i in 0..4 {
-        let target = format!("{node_var}->style.{css_prop}[{}]", idx[i]);
+        // Target is side i; the VALUE comes from vals[idx[i]] (the CSS
+        // shorthand source slot for that side). Using idx[i] for the
+        // target too wrote 1-value shorthands to padding[0] four times.
+        let target = format!("{node_var}->style.{css_prop}[{i}]");
         match vals[idx[i]] {
             Some((v, unit)) => {
                 out.push(format!("{indent}        {target}.value = {};", fmt(v)));
@@ -4192,6 +4195,12 @@ pub(crate) fn css_val_to_cpp(
     }
     if css_prop == "padding" || css_prop == "margin" {
         return box_shorthand_to_cpp(node_var, css_prop, css_val, indent);
+    }
+    if matches!(
+        css_prop,
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
+    ) {
+        return border_shorthand_to_cpp(node_var, css_prop, css_val, indent);
     }
     if css_prop == "overflow" {
         // Shorthand sets both axes (one value) or x then y (two values),
@@ -4320,39 +4329,188 @@ pub(crate) fn css_val_to_cpp(
 }
 
 fn parse_color_val(input: &str) -> Option<(f32, f32, f32, f32)> {
+    // Mirrors the IR builder's parse_color exactly: #rgb/#rgba/#rrggbb/
+    // #rrggbbaa, rgb()/rgba() (int or % components, float or % alpha),
+    // and the keyword set. The dynamic/conditional paths dropped
+    // every rgba() color before this (e.g. `.media-card.active`
+    // background never applied on class swap).
     let lower = input.trim().to_lowercase();
     if let Some(hex) = lower.strip_prefix('#') {
-        let (red, green, blue) = match hex.len() {
-            3 => {
-                let red = u8::from_str_radix(&format!("{}{}", &hex[0..1], &hex[0..1]), 16).ok()?;
-                let green =
-                    u8::from_str_radix(&format!("{}{}", &hex[1..2], &hex[1..2]), 16).ok()?;
-                let blue = u8::from_str_radix(&format!("{}{}", &hex[2..3], &hex[2..3]), 16).ok()?;
-                (red, green, blue)
-            }
-            6 => {
-                let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                (red, green, blue)
-            }
+        let dup = |s: &str| u8::from_str_radix(&s.repeat(2), 16);
+        let pair = |s: &str| u8::from_str_radix(s, 16);
+        let (red, green, blue, alpha) = match hex.len() {
+            3 => (dup(&hex[0..1]).ok()?, dup(&hex[1..2]).ok()?, dup(&hex[2..3]).ok()?, 255u8),
+            4 => (
+                dup(&hex[0..1]).ok()?,
+                dup(&hex[1..2]).ok()?,
+                dup(&hex[2..3]).ok()?,
+                dup(&hex[3..4]).ok()?,
+            ),
+            6 => (pair(&hex[0..2]).ok()?, pair(&hex[2..4]).ok()?, pair(&hex[4..6]).ok()?, 255u8),
+            8 => (
+                pair(&hex[0..2]).ok()?,
+                pair(&hex[2..4]).ok()?,
+                pair(&hex[4..6]).ok()?,
+                pair(&hex[6..8]).ok()?,
+            ),
             _ => return None,
         };
         return Some((
             f32::from(red) / 255.0,
             f32::from(green) / 255.0,
             f32::from(blue) / 255.0,
-            1.0,
+            f32::from(alpha) / 255.0,
         ));
+    }
+    if lower.starts_with("rgb") {
+        let inner = lower.find('(')?;
+        let end = lower.rfind(')')?;
+        let parts: Vec<&str> = lower[inner + 1..end]
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() < 3 {
+            return None;
+        }
+        let comp = |p: &str| -> Option<f32> {
+            let p = p.trim();
+            if let Some(v) = p.strip_suffix('%') {
+                Some(v.trim().parse::<f32>().ok()? / 100.0)
+            } else {
+                Some(p.parse::<f32>().ok()? / 255.0)
+            }
+        };
+        let r = comp(parts[0])?;
+        let g = comp(parts[1])?;
+        let b = comp(parts[2])?;
+        let a = if parts.len() > 3 {
+            let p = parts[3].trim();
+            if let Some(v) = p.strip_suffix('%') {
+                v.trim().parse::<f32>().ok()? / 100.0
+            } else {
+                p.parse::<f32>().ok()?
+            }
+        } else {
+            1.0
+        };
+        return Some((r, g, b, a));
     }
     Some(match lower.as_str() {
         "transparent" => (0.0, 0.0, 0.0, 0.0),
         "white" => (1.0, 1.0, 1.0, 1.0),
         "black" => (0.0, 0.0, 0.0, 1.0),
         "red" => (1.0, 0.0, 0.0, 1.0),
+        "green" => (0.0, 0.5, 0.0, 1.0),
         "blue" => (0.0, 0.0, 1.0, 1.0),
+        "gray" | "grey" => (0.5, 0.5, 0.5, 1.0),
         _ => return None,
     })
+}
+
+/// Split a CSS value into top-level tokens, keeping parenthesized
+/// groups (rgba(...), var(...), gradients) intact even when they
+/// contain spaces — `border: 1px solid rgba(255, 255, 255, 0.16)`
+/// tokenizes as width/style/color, not fragments.
+pub(crate) fn split_css_tokens(val: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for ch in val.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && depth <= 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// `border` / `border-<side>` shorthand for the dynamic paths,
+/// mirroring the IR builder's parse_border_shorthand: tokens in any
+/// order (width length, style keyword, color); a color on the
+/// all-side shorthand also clears per-side color longhands (runtime
+/// sentinel {-1,-1,-1,-1}). Unknown tokens drop like the builder.
+fn border_shorthand_to_cpp(
+    node_var: &str,
+    css_prop: &str,
+    css_val: &str,
+    indent: &str,
+) -> Vec<String> {
+    let side: Option<&str> = match css_prop {
+        "border" => None,
+        "border-top" => Some("Top"),
+        "border-right" => Some("Right"),
+        "border-bottom" => Some("Bottom"),
+        "border-left" => Some("Left"),
+        _ => return vec![],
+    };
+    let pad = format!("{indent}        {node_var}->style");
+    let mut out = Vec::new();
+    for part in split_css_tokens(css_val) {
+        let low = part.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "solid" | "dashed" | "dotted" | "double" | "none" | "hidden" | "groove" | "ridge"
+                | "inset" | "outset"
+        ) {
+            let field: &'static str = match side {
+                None => "borderStyle",
+                Some("Top") => "borderTopStyle",
+                Some("Right") => "borderRightStyle",
+                Some("Bottom") => "borderBottomStyle",
+                Some(_) => "borderLeftStyle",
+            };
+            if let Some(lit) = keyword_literal(field, &low) {
+                out.push(format!("{pad}.{field} = {lit};"));
+            }
+        } else if !part.ends_with('%') {
+            if let Some((v, unit)) = parse_css_length(&part) {
+                let field = match side {
+                    None => "borderWidth",
+                    Some("Top") => "borderTopWidth",
+                    Some("Right") => "borderRightWidth",
+                    Some("Bottom") => "borderBottomWidth",
+                    Some(_) => "borderLeftWidth",
+                };
+                out.push(format!("{pad}.{field}.value = {};", fmt(v)));
+                out.push(format!("{pad}.{field}.unit = LengthUnit::{unit};"));
+            } else if let Some((r, g, b, a)) = parse_color_val(&part) {
+                match side {
+                    None => {
+                        for (i, c) in [r, g, b, a].iter().enumerate() {
+                            out.push(format!("{pad}.borderColor[{i}] = {c:.4}f;"));
+                        }
+                        for s in ["Top", "Right", "Bottom", "Left"] {
+                            for i in 0..4 {
+                                out.push(format!("{pad}.border{s}Color[{i}] = -1.0f;"));
+                            }
+                        }
+                    }
+                    Some(s) => {
+                        for (i, c) in [r, g, b, a].iter().enumerate() {
+                            out.push(format!("{pad}.border{s}Color[{i}] = {c:.4}f;"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Port of Python `_emit_node_effects` reactive portions (logic_emitter.py:652-772):
@@ -4895,6 +5053,32 @@ mod tests {
             emit_grid_delta("node_0000->hoverStyle", &hover, &node.style, &features).join("\n");
         assert!(out.contains("rowGapSet = true"), "{out}");
         assert!(out.contains("columnGapSet = true"), "{out}");
+    }
+
+    #[test]
+    fn box_shorthand_targets_each_side_and_border_rgba_parses() {
+        // 1-value padding must write all four sides (regression: it
+        // wrote padding[0] four times, leaving UA padding on r/b/l).
+        let out = css_val_to_cpp("n_1", "padding", "5px", "\n");
+        for i in 0..4 {
+            assert!(out.iter().any(|l| l.contains(&format!("padding[{i}].value = 5.0f;"))), "{out:?}");
+        }
+        // 2-value margin: vertical/horizontal sources map to t/b, r/l.
+        let out = css_val_to_cpp("n_1", "margin", "1px 6px", "\n");
+        assert!(out.iter().any(|l| l.contains("margin[0].value = 1.0f;")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("margin[1].value = 6.0f;")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("margin[2].value = 1.0f;")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("margin[3].value = 6.0f;")), "{out:?}");
+        // Border shorthand with spaced rgba() must tokenize as one
+        // color (regression: split_whitespace fragmented it, and the
+        // dynamic path had no border arm at all).
+        let out = css_val_to_cpp("n_1", "border", "1px solid rgba(255, 255, 255, 0.16)", "\n");
+        assert!(out.iter().any(|l| l.contains("borderWidth.value = 1.0f;")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("borderColor[3] = 0.1600f;")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("borderTopColor[0] = -1.0f;")), "{out:?}");
+        // rgba() background (dynamic class path dropped it before).
+        let out = css_val_to_cpp("n_1", "background", "rgba(56, 189, 248, 0.08)", "\n");
+        assert!(out.iter().any(|l| l.contains("bgColor[3] = 0.0800f;")), "{out:?}");
     }
 
     #[test]
