@@ -541,11 +541,13 @@ void main() {
 
     // Supersampled coverage near curved/bordered edges. A single
     // center sample makes diagonal arcs step between full and dim
-    // pixels (the "not smooth" corner artifact vs browsers' exact
-    // area coverage); averaging a 3x3 subpixel grid over the ~2px
-    // edge band approximates true coverage. Deep interiors and
-    // sharp rects keep the single-tap path untouched, and each tap
-    // uses a 1/3-width ramp (its subpixel's own coverage transition).
+    // pixels; a per-tap ramp instead over-credits fringe taps and
+    // grows extra bright pixels outside the arc. Browsers credit
+    // only sample points inside the shape (a pixel with no inside
+    // samples paints nothing), so taps here are binary point
+    // samples on a 4x4 grid: coverage = inside-fraction, never
+    // spilling past the outermost sample row. Deep interiors and
+    // sharp rects keep the single-tap path untouched.
     bool curved = vBorderWidth > 0.0
         || fitR.x > 0.0 || fitR.y > 0.0 || fitR.z > 0.0 || fitR.w > 0.0;
     bool nearEdge = abs(dist_outer) < 2.0 * edgeSoftness;
@@ -561,15 +563,15 @@ void main() {
         FragColor = evalQuad(p, halfSize, fitR, edgeSoftness);
         return;
     }
-    float tapSoft = edgeSoftness * (1.0 / 3.0);
+    float tapSoft = edgeSoftness * 0.02; // near-binary: step at the tap point
     vec4 acc = vec4(0.0);
-    for (int i = 0; i < 9; i++) {
-        float ox = float(i % 3 - 1) * (1.0 / 3.0);
-        float oy = float(i / 3 - 1) * (1.0 / 3.0);
+    for (int i = 0; i < 16; i++) {
+        float ox = (float(i % 4) + 0.5) * 0.25 - 0.5;
+        float oy = (float(i / 4) + 0.5) * 0.25 - 0.5;
         vec4 c = evalQuad(p + dpdx * ox + dpdy * oy, halfSize, fitR, tapSoft);
         acc += vec4(c.rgb * c.a, c.a);
     }
-    acc /= 9.0;
+    acc /= 16.0;
     if (acc.a < 0.001) discard;
     FragColor = vec4(acc.rgb / max(acc.a, 1e-6), acc.a);
 }
@@ -913,8 +915,9 @@ void main() {
     }
 
     // Supersampled coverage near curved/bordered edges (see the quad
-    // shader): 3x3 taps over the ~2px edge band, single tap elsewhere
-    // and for sharp rects. The shadow pass above keeps its soft blur.
+    // shader): binary 4x4 point samples over the ~2px edge band,
+    // single tap elsewhere and for sharp rects. The shadow pass
+    // above keeps its soft blur.
     bool curved = uBorderWidth > 0.0
         || fitR.x > 0.0 || fitR.y > 0.0 || fitR.z > 0.0 || fitR.w > 0.0;
     bool nearEdge = abs(dist_outer) < 2.0 * edgeSoftness;
@@ -923,18 +926,18 @@ void main() {
                                           pickRadius(p, max(fitR - uBorderWidth, 0.0)));
         nearEdge = abs(dist_inner_c) < 2.0 * edgeSoftness;
     }
-    int tapCount = (curved && nearEdge) ? 9 : 1;
+    int tapCount = (curved && nearEdge) ? 16 : 1;
     vec4 acc = vec4(0.0);
     for (int i = 0; i < tapCount; i++) {
     vec2 tp = p;
     vec2 tuv = vUV;
     float tsoft = edgeSoftness;
-    if (tapCount == 9) {
-        float ox = float(i % 3 - 1) * (1.0 / 3.0);
-        float oy = float(i / 3 - 1) * (1.0 / 3.0);
+    if (tapCount == 16) {
+        float ox = (float(i % 4) + 0.5) * 0.25 - 0.5;
+        float oy = (float(i / 4) + 0.5) * 0.25 - 0.5;
         tp = p + dpdx * ox + dpdy * oy;
         tuv = vUV + duvdx * ox + duvdy * oy;
-        tsoft = edgeSoftness * (1.0 / 3.0);
+        tsoft = edgeSoftness * 0.02; // near-binary point samples
     }
     float alpha_outer_t = 1.0 - smoothstep(-tsoft, tsoft,
         sdRoundedBox(tp, halfSize, pickRadius(tp, fitR)));
