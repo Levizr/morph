@@ -314,6 +314,7 @@ public:
     float m_flatRadii[4] = {0, 0, 0, 0};
     float m_flatBorderRadius = 0.0f;
     float m_flatBorderWidth = 0.0f;
+    float m_flatBorderWidths[4] = {0, 0, 0, 0};
 #ifdef MORPH_FEATURE_SHADOW
     BoxShadow m_flatShadows[MORPH_SHADOW_MAX] = {};
     int m_flatShadowCount = 0;

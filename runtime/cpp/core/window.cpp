@@ -1492,6 +1492,25 @@ void MorphWindow::renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
     float nodeRadii[4];
     resolveNodeRadii(node, nodeRadii);
     bool radiusClip = maxRadius4(nodeRadii) > 0.0f;
+    // Padding box (border box inset by resolved border widths) with
+    // inner radii: CSS clips overflow descendants to the padding
+    // box, so a child background can't paint over the border arc
+    // intruding into the content-box corners (the preview panel's
+    // bottom corners lost their border diagonal to its footer bar).
+    float padX = sx + node.borderWidths[3];
+    float padY = sy + node.borderWidths[0];
+    float padW = std::max(sw - node.borderWidths[3] - node.borderWidths[1], 0.0f);
+    float padH = std::max(sh - node.borderWidths[0] - node.borderWidths[2], 0.0f);
+    float innerRadii[4];
+    {
+        const float adjMin[4] = {
+            std::min(node.borderWidths[0], node.borderWidths[3]),
+            std::min(node.borderWidths[0], node.borderWidths[1]),
+            std::min(node.borderWidths[2], node.borderWidths[1]),
+            std::min(node.borderWidths[2], node.borderWidths[3])};
+        for (int i = 0; i < 4; i++)
+            innerRadii[i] = std::max(nodeRadii[i] - adjMin[i], 0.0f);
+    }
     // Rounded-only clips (buttons, cards) with fully-fitting content enforce
     // nothing — skip them. Scroll/overflow-hidden clips are untouched.
     // Flatten precomputed the raw-box fits bottom-up; use it when the
@@ -1729,12 +1748,17 @@ void MorphWindow::renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
         if (overflowClipped)
         {
             if (transformed)
-                r.beginRoundedClip(sx, sy, sw, sh, kSharpRadii);
+                r.beginRoundedClip(padX, padY, padW, padH, kSharpRadii);
             else
-                r.beginClip(sx, sy, sw, sh);
+                r.beginClip(padX, padY, padW, padH);
         }
         if (radiusClip)
-            r.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
+        {
+            if (overflowClipped)
+                r.beginRoundedClip(padX, padY, padW, padH, innerRadii);
+            else
+                r.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
+        }
     }
 
     // 3. Scroll push + children
@@ -1791,9 +1815,14 @@ void MorphWindow::renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
         if (exempt)
         {
             if (overflowClipped)
-                r.beginClip(sx, sy, sw, sh);
+                r.beginClip(padX, padY, padW, padH);
             if (radiusClip)
-                r.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
+            {
+                if (overflowClipped)
+                    r.beginRoundedClip(padX, padY, padW, padH, innerRadii);
+                else
+                    r.beginRoundedClip(sx, sy, sw, sh, nodeRadii);
+            }
         }
         if (exempt && scrolling)
             r.pushScrollOffset(-nodeScrollX, -nodeScrollY);

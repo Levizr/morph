@@ -60,6 +60,10 @@ struct FlatRenderNode {
     // Per-corner longhands (unset entries fall back to borderRadius).
     float cornerRadii[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
     float borderWidth;
+    // Resolved per-side border widths (top, right, bottom, left) for
+    // padding-box clip inset in renderNode (overflow clipping clips
+    // descendants to the padding box, inside the border).
+    float borderWidths[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float borderColor[4];
     CSS::BorderStyle borderStyle = CSS::BorderStyle::None;
 

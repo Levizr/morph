@@ -266,6 +266,7 @@ accDone:;
     {
         memcpy(fn.cornerRadii, m_flatRadii, sizeof(fn.cornerRadii));
         fn.borderRadius = m_flatBorderRadius;
+        memcpy(fn.borderWidths, m_flatBorderWidths, sizeof(fn.borderWidths));
     }
     else
     {
@@ -279,6 +280,14 @@ accDone:;
     fn.borderStyle = CSS::BorderStyle::None;
 #ifdef MORPH_FEATURE_BORDER
     fn.borderWidth = flatHit ? m_flatBorderWidth : resolveUnits(style.borderWidth, bwEnv);
+    if (!flatHit)
+    {
+        float sideWidths[4];
+        const float* sideColors[4];
+        float sideModes[4];
+        resolveBorderSides(style, bwEnv, sideWidths, sideColors, sideModes);
+        memcpy(fn.borderWidths, sideWidths, sizeof(fn.borderWidths));
+    }
     memcpy(fn.borderColor, style.borderColor, sizeof(float)*4);
     fn.borderStyle = style.borderStyle;
 #endif
@@ -311,6 +320,7 @@ accDone:;
         memcpy(m_flatRadii, fn.cornerRadii, sizeof(m_flatRadii));
         m_flatBorderRadius = fn.borderRadius;
         m_flatBorderWidth = fn.borderWidth;
+        memcpy(m_flatBorderWidths, fn.borderWidths, sizeof(m_flatBorderWidths));
 #ifdef MORPH_FEATURE_SHADOW
         m_flatShadowSet = fn.boxShadowSet;
         m_flatShadowCount = fn.boxShadowCount;
