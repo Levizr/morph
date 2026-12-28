@@ -540,6 +540,42 @@ inline void restoreProps(MorphNode* node, const MorphStyle& base,
 
 } // namespace morph_anim_detail
 
+// Tick predicate for CSS animations (see MorphNode::localTickWork):
+// a tick is needed while any configured animation is not yet in its
+// terminal reverted state. Paused animations are included (their
+// tick re-applies the frozen frame over external writes, matching
+// updateCssAnimations), as are delayed (Before) ones whose clock
+// must advance, and FinishedHold ones whose fill the tick re-applies
+// every frame. Only a finished-revert whose revert has been applied
+// is quiescent — after that, state size/style changes re-enter via
+// their paint marks.
+bool MorphNode::cssAnimTickPending() const {
+    const auto& anims = style.animations;
+    if (anims.empty())
+        return false;
+    if (m_cssAnimStates.size() != anims.size())
+        return true; // first tick creates/syncs the state slots
+    for (size_t i = 0; i < anims.size(); i++)
+    {
+        const CssAnimation& anim = anims[i];
+        if (anim.duration <= 0.0f || anim.iterations == 0.0f)
+            continue;
+        const CssAnimationState& st = m_cssAnimStates[i];
+        float te = 0.0f;
+        auto phase = morph_anim_detail::animationPhase(anim, st.elapsed, te);
+        // FinishedRevert needs one more tick only to apply the revert
+        // (base captured but not yet restored). With no base captured
+        // (a long sleep jumped the clock straight past the active
+        // window) nothing was ever applied and ticks are no-ops —
+        // quiescent, matching the old st.active-derived flags.
+        if (phase == morph_anim_detail::AnimPhase::FinishedRevert &&
+            (!st.baseCaptured || st.reverted))
+            continue;
+        return true;
+    }
+    return false;
+}
+
 void MorphNode::updateCssAnimations(float dt) {
     auto& anims = style.animations;
     if (anims.empty()) return;

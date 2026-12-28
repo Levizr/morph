@@ -331,6 +331,21 @@ public:
     // ancestors' paint versions, so the key is sound.
     mutable uint32_t m_mayMoveCacheVer = 0xFFFFFFFFu;
     mutable bool m_mayMoveCacheVal = false;
+    // update()-walk pruning memos (same paint-version keying): the
+    // pump's per-frame update()/isAnimating()/nextUpdateDelay()
+    // walks prune subtrees with no time-driven work in O(1) instead
+    // of recursing the whole tree every pump. Sound because every
+    // tick-work activation paint-marks the activating node (state/
+    // ancestor transition starts, startAnimation, scroll-target sets,
+    // focus changes, style writes) and paint marks bump every
+    // ancestor's m_paintVersion — a stale cache can therefore never
+    // hide work that appeared since it was taken. While tick work
+    // runs it paint-marks per tick, so caches on the ticking path
+    // recompute in O(changed path) and static subtrees stay pruned.
+    mutable uint32_t m_tickCacheVer = 0xFFFFFFFFu;
+    mutable bool m_tickCacheVal = false;
+    mutable uint32_t m_schedCacheVer = 0xFFFFFFFFu;
+    mutable bool m_schedCacheVal = false;
     uint32_t m_forgeAnimSeen = 0xFFFFFFFFu;
     int m_forgeAnimCount = 0;
     uint32_t m_forgeDmgGeom = 0xFFFFFFFFu;
@@ -701,20 +716,35 @@ public:
         return true;
     }
 
+    // Time-driven work owned by THIS node only (active transitions,
+    // running animations, smooth-scroll glide, CSS animations).
+    // Overrides add node-specific tick needs (caret blink, SVG element
+    // sampler, select popup). subtreeTickWork() memoizes the
+    // whole-subtree answer on m_paintVersion (see m_tickCacheVer) so
+    // update()/isAnimating() prune static subtrees in O(1).
+    virtual bool localTickWork() const;
+    bool subtreeTickWork() const;
+#ifdef MORPH_FEATURE_ANIMATION
+    bool cssAnimTickPending() const;
+#endif
+
     // True while time-driven work needs update() every frame (transitions,
     // keyframe animations, smooth scrolling). Unlike the dirty flags this
     // survives a commit: the main loop uses it to decide whether to keep the
-    // 60 Hz cadence or block until an event.
+    // 60 Hz cadence or block until an event. Equivalent to the subtree
+    // tick predicate: the transitioning flags are recomputed from the
+    // same active states every tick, and smooth-scroll-in-progress is
+    // part of the predicate.
     virtual bool isAnimating() const
     {
-        if (m_isTransitioning || m_hasLayoutTransition) return true;
-#ifdef MORPH_FEATURE_SCROLL
-        if (scrollTargetX != scrollX || scrollTargetY != scrollY) return true;
-#endif
-        for (auto* c : children)
-            if (c->isAnimating()) return true;
-        return false;
+        return subtreeTickWork();
     }
+
+    // This node schedules its own sparse time-based work (caret blink
+    // deadline). subtreeHasSchedule() memoizes existence subtree-wide
+    // on m_paintVersion so nextUpdateDelay() prunes static subtrees.
+    virtual bool localHasSchedule() const { return false; }
+    bool subtreeHasSchedule() const;
 
     // Shortest delay until this subtree needs update() for sparse time-based
     // work (a focused input's caret blink). -1 = nothing scheduled.
@@ -723,6 +753,7 @@ public:
         double best = -1.0;
         for (auto* c : children)
         {
+            if (!c->subtreeHasSchedule()) continue;
             const double d = c->nextUpdateDelay();
             if (d >= 0.0 && (best < 0.0 || d < best)) best = d;
         }

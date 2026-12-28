@@ -285,6 +285,13 @@ public:
         return false;
     }
 
+    // An open popup must tick so the blur safety-net in update()
+    // below runs even when nothing else in the subtree is active.
+    bool localTickWork() const override
+    {
+        return MorphNode::localTickWork() || (m_popup && m_popup->isOpen());
+    }
+
     void update(float dt) override
     {
         MorphNode::update(dt);

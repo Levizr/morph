@@ -928,6 +928,24 @@ public:
         }
     }
 
+    // Tick-work/schedule predicates for update() pruning: a focused
+    // text input must tick (caret blink deadline; the idle/undo timer
+    // is wall-clock based and self-corrects across skipped calls).
+    // Range inputs have no caret. Textareas also tick while their
+    // follow-caret scroll target is unreached.
+    bool localTickWork() const override {
+        if (MorphNode::localTickWork()) return true;
+        if (!isRange && focused && !disabled) return true;
+#ifdef MORPH_FEATURE_TEXTAREA
+        if (m_scrollTargetY != m_scrollY) return true;
+#endif
+        return false;
+    }
+
+    bool localHasSchedule() const override {
+        return !isRange && focused && !disabled;
+    }
+
     // The main loop sleeps until this deadline when nothing else is active.
     double nextUpdateDelay() const override {
         if (!focused || disabled) return MorphNode::nextUpdateDelay();

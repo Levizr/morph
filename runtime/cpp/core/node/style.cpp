@@ -1121,7 +1121,77 @@ static bool isLayoutAnimProperty(AnimProperty p) {
         || p == AnimProperty::W || p == AnimProperty::H;
 }
 
+bool MorphNode::localTickWork() const {
+    if (m_stateTransition && m_stateTransition->active)
+        return true;
+    if (m_ancestorHoverTransition && m_ancestorHoverTransition->active)
+        return true;
+    if (m_ancestorActiveTransition && m_ancestorActiveTransition->active)
+        return true;
+    for (const auto& a : m_animations)
+        if (a.running && !a.finished)
+            return true;
+#ifdef MORPH_FEATURE_SCROLL
+    if (scrollTargetX != scrollX || scrollTargetY != scrollY)
+        return true;
+#endif
+#ifdef MORPH_FEATURE_ANIMATION
+    if (cssAnimTickPending())
+        return true;
+#endif
+    return false;
+}
+
+bool MorphNode::subtreeTickWork() const {
+    if (m_tickCacheVer == m_paintVersion)
+        return m_tickCacheVal;
+    bool r = localTickWork();
+    if (!r)
+    {
+        for (auto* c : children)
+            if (c->subtreeTickWork()) { r = true; break; }
+    }
+    m_tickCacheVer = m_paintVersion;
+    m_tickCacheVal = r;
+    return r;
+}
+
+bool MorphNode::subtreeHasSchedule() const {
+    if (m_schedCacheVer == m_paintVersion)
+        return m_schedCacheVal;
+    bool r = localHasSchedule();
+    if (!r)
+    {
+        for (auto* c : children)
+            if (c->subtreeHasSchedule()) { r = true; break; }
+    }
+    m_schedCacheVer = m_paintVersion;
+    m_schedCacheVal = r;
+    return r;
+}
+
 void MorphNode::update(float dt) {
+    // Prune static subtrees: no time-driven work anywhere below (and
+    // none on this node) means every tick function would early-out
+    // and the flag recompute below would only re-derive false/false.
+    // Invalidation is sound via m_paintVersion (see node.h): tick
+    // work can only appear through paint-marking activations.
+    if (!subtreeTickWork())
+    {
+        // Defensive flag hygiene: interruptStateTransitions() can
+        // clear tick work without an update() recompute in between;
+        // never leave stale transitioning flags behind (they would
+        // keep isAnimating()'s old flag readers honest and mirror
+        // the recompute tail below).
+        if (m_isTransitioning || m_hasLayoutTransition)
+        {
+            m_isTransitioning = false;
+            m_hasLayoutTransition = false;
+            markDirty(PaintDirty);
+        }
+        return;
+    }
+    const uint32_t paintVerBefore = m_paintVersion;
     bool wasTransitioning = m_isTransitioning;
     bool wasLayoutTransition = m_hasLayoutTransition;
     m_isTransitioning = false;
@@ -1181,4 +1251,16 @@ void MorphNode::update(float dt) {
 
     if (m_isTransitioning != wasTransitioning) markDirty(PaintDirty);
     if (m_hasLayoutTransition != wasLayoutTransition) markDirty(PaintDirty);
+
+    // Some tick sources advance time without paint-marking (CSS
+    // animation delay phases, a clock jump straight past the active
+    // window, caret idle timers). Their tick predicates read state
+    // that changed without a version bump, which would leave
+    // subtreeTickWork()'s cache stale-true forever. If this tick
+    // produced no paint mark anywhere in the subtree, bump the
+    // chain so caches recompute next pump (descendant bumps during
+    // the loop above already changed m_paintVersion, which is how
+    // ancestors detect their subtree ticked-with-marks).
+    if (m_paintVersion == paintVerBefore)
+        bumpPaintVersionChain();
 }

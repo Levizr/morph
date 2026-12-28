@@ -601,8 +601,59 @@ public:
         return svgAnimRunning || MorphNode::isAnimating();
     }
 
+    // Tick predicate for update() pruning: the element sampler must
+    // run while keyframe animations are live (including delayed
+    // starts whose clocks advance only here), while hover/active
+    // element transitions are mid-flight, or while the sampler's own
+    // last pass left work running. Mirrors sampleSvgAnimations'
+    // gating so a pruned pass would have sampled nothing new.
+    bool localTickWork() const override {
+        if (MorphNode::localTickWork()) return true;
+        if (svgAnimRunning) return true;
+        const size_t n = elements.size();
+        if (n == 0) return false;
+        for (size_t i = 0; i < n; i++)
+        {
+            for (size_t j = 0; j < elements[i].animations.size(); j++)
+            {
+                const SvgAnimConfig& cfg = elements[i].animations[j];
+                if (!cfg.running || cfg.duration <= 0.0f || cfg.iterations == 0.0f)
+                    continue;
+                // Finished-revert elements sample to a no-op in the
+                // sampler; everything else (delay/before/active/hold)
+                // still needs its clock advanced here.
+                float elapsed = 0.0f;
+                if (i < svgAnimElapsed.size() && j < svgAnimElapsed[i].size())
+                    elapsed = svgAnimElapsed[i][j];
+                float te = 0.0f;
+                auto phase = morph_anim_detail::animationPhase(toCssAnimation(cfg), elapsed, te);
+                if (phase != morph_anim_detail::AnimPhase::FinishedRevert)
+                    return true;
+            }
+            if (elements[i].transitionDuration > 0.0f)
+            {
+                if (i >= svgHoverProgress.size() || i >= svgActiveProgress.size())
+                    return true; // first sample initializes tracking
+                bool hovered = false;
+                if (svgHoveredShape >= 0 && (size_t)svgHoveredShape < shapes.size())
+                {
+                    for (const auto& e : shapes[(size_t)svgHoveredShape].chain)
+                        if (e.element == i) { hovered = true; break; }
+                }
+                float ht = hovered ? 1.0f : 0.0f;
+                float at = (hovered && m_activeState) ? 1.0f : 0.0f;
+                if (svgHoverProgress[i] != ht || svgActiveProgress[i] != at)
+                    return true;
+            }
+        }
+        return false;
+    }
+
     void update(float dt) override {
         MorphNode::update(dt);
+        // Base update pruned the subtree (nothing ticking anywhere):
+        // the sampler would compute the same quiescent result.
+        if (!subtreeTickWork()) return;
         sampleSvgAnimations(dt);
     }
 
