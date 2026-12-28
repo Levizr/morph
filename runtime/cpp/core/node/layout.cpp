@@ -207,7 +207,8 @@ static bool trySplitInlineItem(std::vector<InlineItem>& items, size_t i,
     // internal line breaking) keeps its full box. Fragmenting it would
     // emit one single-line fragment per visual line and drop the rest of
     // the text, because the fragments carry no internal wrapping.
-    if (n->h > n->resolvedFontSize(r) * 1.4f + 0.5f) return false;
+    if (n->h > (r ? r->lineHeightPx(n->resolvedFontSize(r), n->resolvedFontWeight())
+                  : n->resolvedFontSize(r) * 1.4f) + 0.5f) return false;
     std::string text = n->textContent();
     if (text.find('\n') != std::string::npos) return false;
     std::vector<std::string> words = splitInlineWords(text);
@@ -231,7 +232,7 @@ static bool trySplitInlineItem(std::vector<InlineItem>& items, size_t i,
     // Fragments each hold one visual line: single-line height, not the
     // whole node's measured height (multi-line measured text would inflate
     // every spanned row otherwise).
-    float fragH = (fontSize > 0.0f) ? (fontSize * 1.4f) : it.h;
+    float fragH = (fontSize > 0.0f) ? r->lineHeightPx(fontSize, n->resolvedFontWeight()) : it.h;
     // The boundary space belongs to the prefix box (it separates the frags
     // visually when both land on one row) while staying invisible at a line
     // end when the remainder wraps, like browsers.
@@ -1808,7 +1809,9 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 // would push siblings down a line until content arrives.
                 if (iw <= 0.0f)
                     iw = c->isEmptyText() ? 0.0f : cw;
-                float ih = (c->h > 0.0f) ? c->h : (c->resolvedFontSize(r) * 1.4f);
+                float ih = (c->h > 0.0f) ? c->h
+                    : (r ? r->lineHeightPx(c->resolvedFontSize(r), c->resolvedFontWeight())
+                         : c->resolvedFontSize(r) * 1.4f);
                 // Vertical padding on a non-replaced inline element paints
                 // outside the line box and must not grow it.
                 float padV = c->style.display == CSS::Display::Inline
@@ -1878,6 +1881,12 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
             float lineY = curY;
             float lineH = 0.0f;
             size_t lineStart = 0;
+            // white-space: nowrap/pre on this container (or an
+            // ancestor) suppresses ALL soft line breaks inside it,
+            // including breaks between inline runs — content
+            // overflows on one line (clipped by overflow, like
+            // browsers) instead of wrapping run-by-run.
+            const bool containerNoWrap = whiteSpaceNoWrap();
 
             auto positionItems = [&](size_t end) {
                 float alignX = cx;
@@ -2000,7 +2009,7 @@ void MorphNode::layout(float px, float py, float parentW, float parentH,
                 float mr = isCont(i) ? 0.0f : resolveUnits(items[i].node->style.margin[1], iEnv);
                 float need = ml + items[i].w + mr;
 
-                if (i > lineStart && lineX + need > cx + cw) {
+                if (!containerNoWrap && i > lineStart && lineX + need > cx + cw) {
                     // Overflow with content on the line: try splitting a
                     // multi-word text run at word boundaries (browser line
                     // breaking). On success items[i] shrinks to the fitting
@@ -2333,6 +2342,79 @@ after_children:
             c->m_winW = m_winW; c->m_winH = m_winH;
         }
     }
+    // Flex containers: an abspos child's static position is where it
+    // would land as the SOLE flex item — main axis per justify-content,
+    // cross axis per align-self/align-items (Flexbox §8.2). Without
+    // this, centered overlays (canvas glows, badges) pin to the
+    // container's top-left instead of centering like browsers.
+#ifdef MORPH_FEATURE_FLEX
+    auto flexStaticAlign = [&](MorphNode* c) {
+        if (style.display != CSS::Display::Flex)
+            return;
+        bool isCol = style.flexDirection == CSS::FlexDirection::Column
+                  || style.flexDirection == CSS::FlexDirection::ColumnReverse;
+        float innerMain = isCol ? ch : cw;
+        float innerCross = isCol ? cw : ch;
+        float childMain = isCol ? c->h : c->w;
+        float childCross = isCol ? c->w : c->h;
+        float mMainStart = isCol ? c->m_computedMargin[0] : c->m_computedMargin[3];
+        float mMainEnd = isCol ? c->m_computedMargin[2] : c->m_computedMargin[1];
+        float mCrossStart = isCol ? c->m_computedMargin[3] : c->m_computedMargin[0];
+        float mCrossEnd = isCol ? c->m_computedMargin[1] : c->m_computedMargin[2];
+        float mainOff = mMainStart;
+        switch (style.justifyContent)
+        {
+            case CSS::JustifyContent::Center:
+            case CSS::JustifyContent::SpaceAround:
+            case CSS::JustifyContent::SpaceEvenly:
+                mainOff += std::max(0.0f, (innerMain - mMainStart - mMainEnd - childMain) * 0.5f);
+                break;
+            case CSS::JustifyContent::FlexEnd:
+            case CSS::JustifyContent::End:
+                mainOff += std::max(0.0f, innerMain - mMainStart - mMainEnd - childMain);
+                break;
+            default:
+                break;
+        }
+        float crossOff = mCrossStart;
+        switch (effCrossAlign(style, c->style))
+        {
+            case CSS::AlignItems::Center:
+                crossOff += std::max(0.0f, (innerCross - mCrossStart - mCrossEnd - childCross) * 0.5f);
+                break;
+            case CSS::AlignItems::FlexEnd:
+                crossOff += std::max(0.0f, innerCross - mCrossStart - mCrossEnd - childCross);
+                break;
+            default:
+                break;
+        }
+        float newSx = isCol ? cx + crossOff : cx + mainOff;
+        float newSy = isCol ? cy + mainOff : cy + crossOff;
+        float dx = newSx - c->m_staticX;
+        float dy = newSy - c->m_staticY;
+        if (dx != 0.0f || dy != 0.0f)
+        {
+            // Move self + descendants (shiftChildrenSubtree is
+            // INLINE-guarded and skips self; do it directly here).
+            std::function<void(MorphNode*, float, float)> shiftAll =
+                [&](MorphNode* n, float ddx, float ddy) {
+                    n->x += ddx;
+                    n->y += ddy;
+                    n->m_flowX += ddx;
+                    n->m_flowY += ddy;
+                    for (auto* ch : n->children)
+                        shiftAll(ch, ddx, ddy);
+                };
+            shiftAll(c, dx, dy);
+            c->m_staticX = newSx;
+            c->m_staticY = newSy;
+            markSubtreePaintDirty(c);
+        }
+    };
+#else
+    auto flexStaticAlign = [](MorphNode*) {};
+#endif
+
     for (auto* c : absChildren) {
         float sx = cx, sy = cy;
         for (auto* s : children) {
@@ -2350,6 +2432,7 @@ after_children:
         c->m_staticX = sx;
         c->m_staticY = sy;
         c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+        flexStaticAlign(c);
     }
     // Fixed children are positioned relative to the viewport.
     for (auto* c : fixedChildren) {
@@ -2371,6 +2454,7 @@ after_children:
         c->m_staticX = sx;
         c->m_staticY = sy;
         c->layout(0.0f, 0.0f, 0.0f, 0.0f, r);
+        flexStaticAlign(c);
     }
 #endif
 

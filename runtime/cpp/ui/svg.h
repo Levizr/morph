@@ -1007,6 +1007,46 @@ public:
     }
 #endif
 
+    // Intrinsic size floor: shapes are not layout children, so the
+    // base min-content sees only padding/border (~0) and flex could
+    // shrink an icon to nothing (the vanishing transport play button
+    // at narrow widths). With a definite px size, that size is the
+    // floor; otherwise fall back to any measured content. (Outside
+    // the ANIMATE_CSS block above so it exists in every build.)
+    float minContentWidth(Renderer* r) override {
+        float base = MorphNode::minContentWidth(r);
+        if (style.explicitWidth.isSet() && !style.explicitWidth.isPercent())
+        {
+            UnitEnv env = unitEnv(0.0f, r);
+            float extras = resolveUnits(style.padding[3], env)
+                         + resolveUnits(style.padding[1], env);
+#ifdef MORPH_FEATURE_BORDER
+            extras += borderOuterH(style, env);
+#endif
+            float spec = resolveUnits(style.explicitWidth, env);
+            float outer = style.boxSizing == CSS::BoxSizing::BorderBox ? spec : spec + extras;
+            return base <= extras ? outer : std::min(base, outer);
+        }
+        return base;
+    }
+
+    float minContentHeight() override {
+        float base = MorphNode::minContentHeight();
+        if (style.explicitHeight.isSet() && !style.explicitHeight.isPercent())
+        {
+            UnitEnv env = unitEnv(0.0f, nullptr);
+            float extras = resolveUnits(style.padding[0], env)
+                         + resolveUnits(style.padding[2], env);
+#ifdef MORPH_FEATURE_BORDER
+            extras += borderOuterV(style, env);
+#endif
+            float spec = resolveUnits(style.explicitHeight, env);
+            float outer = style.boxSizing == CSS::BoxSizing::BorderBox ? spec : spec + extras;
+            return base <= extras ? outer : std::min(base, outer);
+        }
+        return base;
+    }
+
     // Replaced-element aspect derivation from the baked intrinsic size,
     // mirroring ImageNode: one declared dimension derives the other;
     // neither declared falls back to the intrinsic size. Inline scenes

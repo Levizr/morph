@@ -748,6 +748,8 @@ public:
     float measureTextWidth(const std::string &text, float fontSize,
                            CSS::FontWeight fontWeight,
                            float letterSpacing = 0.0f) override;
+    float lineHeightPx(float fontSize,
+                       CSS::FontWeight fontWeight = CSS::FontWeight::Normal) override;
     void drawText(const std::string &text, float x, float y,
                   float color[4], TextAlign align,
                   float fontSize,

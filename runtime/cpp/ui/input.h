@@ -223,7 +223,8 @@ public:
                 Renderer* r = nullptr, bool applyMargins = true) override {
         MorphNode::layout(px, py, parentW, parentH, r, applyMargins);
         if (!style.explicitHeight.isSet()) {
-            float lineH = m_computedFontSize * 1.4f;
+            float lineH = r ? r->lineHeightPx(m_computedFontSize, resolvedFontWeight())
+                            : m_computedFontSize * 1.4f;
             int lines = multiline ? (rows > 0 ? rows : 1) : 1;
             float need = lineH * (float)lines
                          + m_computedPadding[0] + m_computedPadding[2];
@@ -1153,7 +1154,7 @@ public:
         m_textLeft = left;
         m_textTop = top;
         m_viewH = bottom - top > 0.0f ? bottom - top : 0.0f;
-        m_lineH = m_fsCache * 1.4f;
+        m_lineH = r.lineHeightPx(m_fsCache, m_fwCache);
         m_overlayH = m_lineH;
         m_caretYPos = top;
         m_dispCache = value;

@@ -696,6 +696,24 @@ void GLRenderer::shapeText(const std::string &text, FontAtlas &atlas,
 #endif
 }
 
+float GLRenderer::lineHeightPx(float fontSize, CSS::FontWeight fontWeight)
+{
+    if (!(fontSize > 0.0f))
+        return 0.0f;
+    auto& atlas = getOrCreateAtlas((int)fontSize, fontWeight);
+    FT_Face face = atlas.ftFace;
+    if (!face || face->units_per_EM == 0)
+        return fontSize * 1.4f;
+    // hhea total height (ascender - descender + lineGap) in font units:
+    // the face's natural CSS `line-height: normal` ratio. DejaVu Sans
+    // measures 1.164 — matching browser layout of the same font, where
+    // the fixed historical 1.4em inflated every text line by ~20%.
+    float natural = (float)face->height / (float)face->units_per_EM;
+    if (!(natural > 0.5f && natural < 3.0f))
+        return fontSize * 1.4f;
+    return fontSize * natural;
+}
+
 float GLRenderer::measureTextWidth(const std::string &text, float fontSize,
                                    CSS::FontWeight fontWeight,
                                    float letterSpacing)
@@ -769,7 +787,8 @@ void GLRenderer::drawText(const std::string &text, float x, float y,
     float penX = std::round(x + m_scrollX);
 
     // Measure the run's glyph ink bounds (relative to the baseline) so the
-    // text is optically centered inside its line box (height = 1.4em).
+    // text is optically centered inside its line box (height = the
+    // font's natural line height, matching layout's line boxes).
     // Placing the baseline at y + fontSize only centers the em box, which
     // leaves the visible ink a few px above the middle.
     float inkTop = 0.0f, inkBottom = 0.0f;
@@ -804,7 +823,7 @@ void GLRenderer::drawText(const std::string &text, float x, float y,
     // wrong for runs sharing a line (siblings would each get their own
     // baseline). Shared-line runs use the content-independent em baseline.
     if (centerInk && haveInk)
-        penY = std::round(y + m_scrollY + fontSize * 1.4f * 0.5f
+        penY = std::round(y + m_scrollY + lineHeightPx(fontSize, fontWeight) * 0.5f
                           - (inkTop + inkBottom) * 0.5f);
 
     // Measure total width for alignment

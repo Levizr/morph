@@ -550,6 +550,24 @@ float MorphNode::minContentWidth(Renderer* r)
         return resolveUnits(c->style.margin[3], cEnv)
                + resolveUnits(c->style.margin[1], cEnv);
     };
+    // CSS Flexbox §4.5: the automatic minimum size is the smaller of
+    // the content-based minimum and the specified (definite) size.
+    // (Leaf replaced-ish nodes report a real intrinsic size from
+    // their own minContentWidth overrides — see SvgNode — so their
+    // content-based minimum is genuine, not padding-only.)
+    float definiteOuter = -1.0f;
+    if (style.explicitWidth.isSet() && !style.explicitWidth.isPercent())
+    {
+        float spec = resolveUnits(style.explicitWidth, env);
+        definiteOuter = style.boxSizing == CSS::BoxSizing::BorderBox
+                              ? spec
+                              : spec + pl + pr + bwH;
+    }
+    auto clampDefinite = [&](float contentMin) {
+        if (definiteOuter < 0.0f)
+            return contentMin;
+        return std::min(contentMin, definiteOuter);
+    };
 
 #ifdef MORPH_FEATURE_FLEX
     if (style.display == CSS::Display::Flex && style.flexDirection == CSS::FlexDirection::Row)
@@ -570,7 +588,7 @@ float MorphNode::minContentWidth(Renderer* r)
 #ifdef MORPH_FEATURE_GAP
         if (count > 1) total += (count - 1) * resolveUnits(style.gap, env);
 #endif
-        return total + pl + pr + bwH;
+        return clampDefinite(total + pl + pr + bwH);
     }
 #endif
 
@@ -586,7 +604,7 @@ float MorphNode::minContentWidth(Renderer* r)
         cw += childMarginW(c);
         if (cw > maxCW) maxCW = cw;
     }
-    return maxCW + pl + pr + bwH;
+    return clampDefinite(maxCW + pl + pr + bwH);
 }
 
 // Min-content height: explicit heights ignored. Block/flex-column
@@ -639,5 +657,15 @@ float MorphNode::minContentHeight()
         else
             acc += ch;
     }
-    return acc + pt + pb + bwV;
+    float result = acc + pt + pb + bwV;
+    // §4.5 definite-size clamp (see minContentWidth).
+    if (style.explicitHeight.isSet() && !style.explicitHeight.isPercent())
+    {
+        float spec = resolveUnits(style.explicitHeight, env);
+        float definiteOuter = style.boxSizing == CSS::BoxSizing::BorderBox
+                                    ? spec
+                                    : spec + pt + pb + bwV;
+        result = std::min(result, definiteOuter);
+    }
+    return result;
 }

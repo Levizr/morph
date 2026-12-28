@@ -66,6 +66,9 @@ class TextNode : public MorphNode {
 public:
     std::string text;
     std::vector<std::string> lines;
+    // Last renderer-resolved line height from layout(), reused by
+    // minContentHeight() (which has no renderer parameter).
+    float m_lineHCache = 0.0f;
 
     // Display list helpers
     struct TextOp {
@@ -158,7 +161,7 @@ public:
             }
             return;
         }
-        float lh = _effFontSize() * 1.4f;
+        float lh = r.lineHeightPx(_effFontSize(), _effFontWeight());
         float py = y;
         for (auto& line : lines) {
             float lx = x;
@@ -256,7 +259,9 @@ public:
         if (lines.empty())
             lines.push_back(text);
 
-        float lh = _effFontSize() * 1.4f;
+        float lh = r ? r->lineHeightPx(_effFontSize(), _effFontWeight())
+                     : _effFontSize() * 1.4f;
+        m_lineHCache = lh;
         h = (float)lines.size() * lh;
         if (w <= 0.0f && wrapW > 0.0f) w = wrapW;
     }
@@ -360,7 +365,7 @@ public:
 #ifdef MORPH_FEATURE_TRANSFORM
         bool pushedSelf = pushSelfTransform(r, x, y);
 #endif
-        float lh = _effFontSize() * 1.4f;
+        float lh = r.lineHeightPx(_effFontSize(), _effFontWeight());
         float py = y;
         float spacing = _effLetterSpacing(&r);
 #ifdef MORPH_FEATURE_TEXT_SHADOW
@@ -436,7 +441,9 @@ public:
         UnitEnv twEnv = unitEnv(0.0f, r);
         float pl = resolveUnits(style.padding[3], twEnv);
         float pr = resolveUnits(style.padding[1], twEnv);
-        bool noWrap = style.whiteSpace == "nowrap" || style.whiteSpace == "pre";
+        // Ancestor-aware: the nowrap declaration usually sits on a
+        // wrapper (e.g. .panel-label on the span), not the text run.
+        bool noWrap = whiteSpaceNoWrap();
         float tw = 0.0f;
         size_t start = 0;
         while (start <= text.size()) {
@@ -478,7 +485,7 @@ public:
     }
 
     float minContentHeight() override {
-        float lh = _effFontSize() * 1.4f;
+        float lh = m_lineHCache > 0.0f ? m_lineHCache : _effFontSize() * 1.4f;
         UnitEnv env = unitEnv(0.0f, nullptr);
         return lh + resolveUnits(style.padding[0], env)
                + resolveUnits(style.padding[2], env);

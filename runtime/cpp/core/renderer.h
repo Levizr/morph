@@ -55,6 +55,18 @@ public:
                                     float fontSize,
                                     CSS::FontWeight fontWeight = CSS::FontWeight::Normal,
                                     float letterSpacing = 0.0f) { return 0; }
+    // CSS `line-height: normal` for a font size: the font's natural
+    // line height (hhea ascender - descender + gap, scaled). GLRenderer
+    // overrides with the loaded face's metrics; the default preserves
+    // the historical 1.4em for headless/test renderers without faces.
+    // Layout, paint, and optical centering MUST all use this same
+    // value or text drifts vertically within its line box.
+    virtual float lineHeightPx(float fontSize,
+                               CSS::FontWeight fontWeight = CSS::FontWeight::Normal)
+    {
+        (void)fontWeight;
+        return fontSize * 1.4f;
+    }
     virtual void beginClip(float x, float y, float w, float h) {}
     virtual void endClip() {}
     virtual void beginRoundedClip(float x, float y, float w, float h, const float radii[4]) {}
