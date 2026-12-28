@@ -397,36 +397,12 @@ float borderSideCoord(vec2 p, vec2 halfSize, float side, vec4 radii, float bw) {
     return hy - p.y;
 }
 
-void main() {
-    vec2 halfSize = vSize * 0.5;
-    vec2 p = vUV * vSize - halfSize;
-    
-    // Fitted per-corner radii (clamped + CSS scale-down); the inner
-    // ring derives per corner by border width, matching CSS.
-    vec4 fitR = fitRadii(vRadii, halfSize);
+// Straight-alpha quad color at local point p (box-centered coords).
+// `soft` is the coverage ramp half-width in dist units.
+vec4 evalQuad(vec2 p, vec2 halfSize, vec4 fitR, float soft) {
     float rad = pickRadius(p, fitR);
-
-    // 1. Calculate Exact Outer Signed Distance
     float dist_outer = sdRoundedBox(p, halfSize, rad);
-    
-    // BROWSER FIX: Compute axis-aligned directional derivatives explicitly
-    // This prevents fwidth() from merging X and Y rate-of-change variances 
-    vec2 dDist = vec2(dFdx(dist_outer), dFdy(dist_outer));
-    float edgeSoftness = length(dDist) * 0.5; // 1px coverage ramp: |grad| is the dist units per pixel, so half-width 0.5*|grad| spans exactly one pixel
-    
-    // Symmetrical 1-pixel wide screenspace coverage transition
-    float alpha_outer = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, dist_outer);
-
-    // Stencil optimization mode
-    if (uStencilMode) {
-        if (alpha_outer < 0.5) discard;
-        FragColor = vec4(1.0);
-        return;
-    }
-
-    // Early discard optimization for completely transparent pixels
-    if (alpha_outer < 0.001) discard;
-
+    float alpha_outer = 1.0 - smoothstep(-soft, soft, dist_outer);
     vec4 color;
     if (vBorderWidth > 0.0) {
         // Calculate Exact Inner Signed Distance (nested concentric layout matching CSS rules)
@@ -435,7 +411,7 @@ void main() {
         float innerRad = pickRadius(p, fitRIn);
 
         float dist_inner = sdRoundedBox(p, innerHalfSize, innerRad);
-        float alpha_inner = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, dist_inner);
+        float alpha_inner = 1.0 - smoothstep(-soft, soft, dist_inner);
 
         // Per-side subset (0 = full ring) and dotted/dashed pattern.
         // Mode packs side * 16 + BorderStyle + joint fraction
@@ -456,7 +432,7 @@ void main() {
         // 0.5px edge fringe precisely because the derivative is
         // unreliable along this ray.
         float ringMask = borderSideMask(p, halfSize, vBorderWidth, bSide, vBorderAdj,
-                                        max(edgeSoftness, 0.7), joint, fitR);
+                                        max(soft, 0.7), joint, fitR);
         if (bStyle > 1.5 && bStyle < 3.5) {
             float s = borderSideCoord(p, halfSize, bSide, fitR, vBorderWidth);
             float t2 = (dist_outer + dist_inner) * 0.5;
@@ -510,7 +486,7 @@ void main() {
                 s -= insS;
                 fitLen = pathLen - (insS + insE);
             }
-            ringMask *= borderPattern(s, t2, vBorderWidth, bStyle, edgeSoftness, fitLen);
+            ringMask *= borderPattern(s, t2, vBorderWidth, bStyle, soft, fitLen);
         }
 
         if (vBorderOnly > 0.5) {
@@ -528,8 +504,74 @@ void main() {
     } else {
         color = vec4(vColor.rgb, vColor.a * alpha_outer);
     }
+    return color;
+}
 
-    FragColor = color;
+void main() {
+    vec2 halfSize = vSize * 0.5;
+    vec2 p = vUV * vSize - halfSize;
+
+    // Fitted per-corner radii (clamped + CSS scale-down); the inner
+    // ring derives per corner by border width, matching CSS.
+    vec4 fitR = fitRadii(vRadii, halfSize);
+    float rad = pickRadius(p, fitR);
+
+    // 1. Calculate Exact Outer Signed Distance
+    float dist_outer = sdRoundedBox(p, halfSize, rad);
+
+    // BROWSER FIX: Compute axis-aligned directional derivatives explicitly
+    // This prevents fwidth() from merging X and Y rate-of-change variances
+    vec2 dDist = vec2(dFdx(dist_outer), dFdy(dist_outer));
+    float edgeSoftness = length(dDist) * 0.5; // 1px coverage ramp: |grad| is the dist units per pixel, so half-width 0.5*|grad| spans exactly one pixel
+    // Tap strides for the supersampled path below. Derivatives must
+    // be taken unconditionally: inside the near-edge branch they are
+    // undefined (non-uniform control flow) and read back garbage.
+    vec2 dpdx = dFdx(p);
+    vec2 dpdy = dFdy(p);
+
+    // Symmetrical 1-pixel wide screenspace coverage transition
+    float alpha_outer = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, dist_outer);
+
+    // Stencil optimization mode (center sample: clip geometry is binary)
+    if (uStencilMode) {
+        if (alpha_outer < 0.5) discard;
+        FragColor = vec4(1.0);
+        return;
+    }
+
+    // Supersampled coverage near curved/bordered edges. A single
+    // center sample makes diagonal arcs step between full and dim
+    // pixels (the "not smooth" corner artifact vs browsers' exact
+    // area coverage); averaging a 3x3 subpixel grid over the ~2px
+    // edge band approximates true coverage. Deep interiors and
+    // sharp rects keep the single-tap path untouched, and each tap
+    // uses a 1/3-width ramp (its subpixel's own coverage transition).
+    bool curved = vBorderWidth > 0.0
+        || fitR.x > 0.0 || fitR.y > 0.0 || fitR.z > 0.0 || fitR.w > 0.0;
+    bool nearEdge = abs(dist_outer) < 2.0 * edgeSoftness;
+    if (curved && vBorderWidth > 0.0 && !nearEdge) {
+        vec2 innerHalfSize = halfSize - vBorderWidth;
+        float dist_inner_c = sdRoundedBox(p, innerHalfSize,
+                                          pickRadius(p, max(fitR - vBorderWidth, 0.0)));
+        nearEdge = abs(dist_inner_c) < 2.0 * edgeSoftness;
+    }
+    if (!curved || !nearEdge) {
+        // Early discard optimization for completely transparent pixels
+        if (alpha_outer < 0.001) discard;
+        FragColor = evalQuad(p, halfSize, fitR, edgeSoftness);
+        return;
+    }
+    float tapSoft = edgeSoftness * (1.0 / 3.0);
+    vec4 acc = vec4(0.0);
+    for (int i = 0; i < 9; i++) {
+        float ox = float(i % 3 - 1) * (1.0 / 3.0);
+        float oy = float(i / 3 - 1) * (1.0 / 3.0);
+        vec4 c = evalQuad(p + dpdx * ox + dpdy * oy, halfSize, fitR, tapSoft);
+        acc += vec4(c.rgb * c.a, c.a);
+    }
+    acc /= 9.0;
+    if (acc.a < 0.001) discard;
+    FragColor = vec4(acc.rgb / max(acc.a, 1e-6), acc.a);
 }
 )glsl";
 
@@ -739,6 +781,13 @@ void main() {
 
     vec2 dDist = vec2(dFdx(dist_outer), dFdy(dist_outer));
     float edgeSoftness = length(dDist) * 0.5;
+    // Tap strides for the supersampled path below, taken
+    // unconditionally (derivatives inside a non-uniform branch are
+    // undefined). dp* in local px, duv* in UV units.
+    vec2 dpdx = dFdx(p);
+    vec2 dpdy = dFdy(p);
+    vec2 duvdx = dFdx(vUV);
+    vec2 duvdy = dFdy(vUV);
 
     float alpha_outer = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, dist_outer);
 
@@ -863,12 +912,37 @@ void main() {
         return;
     }
 
-    if (alpha_outer < 0.001) discard;
+    // Supersampled coverage near curved/bordered edges (see the quad
+    // shader): 3x3 taps over the ~2px edge band, single tap elsewhere
+    // and for sharp rects. The shadow pass above keeps its soft blur.
+    bool curved = uBorderWidth > 0.0
+        || fitR.x > 0.0 || fitR.y > 0.0 || fitR.z > 0.0 || fitR.w > 0.0;
+    bool nearEdge = abs(dist_outer) < 2.0 * edgeSoftness;
+    if (curved && uBorderWidth > 0.0 && !nearEdge) {
+        float dist_inner_c = sdRoundedBox(p, halfSize - uBorderWidth,
+                                          pickRadius(p, max(fitR - uBorderWidth, 0.0)));
+        nearEdge = abs(dist_inner_c) < 2.0 * edgeSoftness;
+    }
+    int tapCount = (curved && nearEdge) ? 9 : 1;
+    vec4 acc = vec4(0.0);
+    for (int i = 0; i < tapCount; i++) {
+    vec2 tp = p;
+    vec2 tuv = vUV;
+    float tsoft = edgeSoftness;
+    if (tapCount == 9) {
+        float ox = float(i % 3 - 1) * (1.0 / 3.0);
+        float oy = float(i / 3 - 1) * (1.0 / 3.0);
+        tp = p + dpdx * ox + dpdy * oy;
+        tuv = vUV + duvdx * ox + duvdy * oy;
+        tsoft = edgeSoftness * (1.0 / 3.0);
+    }
+    float alpha_outer_t = 1.0 - smoothstep(-tsoft, tsoft,
+        sdRoundedBox(tp, halfSize, pickRadius(tp, fitR)));
 
     // Gradient position along the axis, 0..1 across the gradient line.
     float projLen = abs(vSize.x * uGradDir.x) + abs(vSize.y * uGradDir.y);
     projLen = max(projLen, 1e-4);
-    float t = gradParam(vUV, vSize, uGradKind, uGradCenter, uGradRadius,
+    float t = gradParam(tuv, vSize, uGradKind, uGradCenter, uGradRadius,
                         uGradFrom, uGradDir, projLen);
 
     if (uGradRepeating > 0 && uGradCount >= 2) {
@@ -903,10 +977,10 @@ void main() {
     vec4 color;
     if (uBorderWidth > 0.0) {
         vec2 innerHalfSize = halfSize - uBorderWidth;
-        float innerRad = pickRadius(p, max(fitR - uBorderWidth, 0.0));
+        float innerRad = pickRadius(tp, max(fitR - uBorderWidth, 0.0));
 
-        float dist_inner = sdRoundedBox(p, innerHalfSize, innerRad);
-        float alpha_inner = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, dist_inner);
+        float dist_inner = sdRoundedBox(tp, innerHalfSize, innerRad);
+        float alpha_inner = 1.0 - smoothstep(-tsoft, tsoft, dist_inner);
 
         // Border gradient: evaluate if uBorderCount > 0. Unrolled with
         // constant indices like the fill above: dynamic indexing of
@@ -915,7 +989,7 @@ void main() {
         if (uBorderCount > 0) {
             // Border gradients evaluate in their own kind's parameter
             // space (a radial border over a linear fill, or vice versa).
-            float bt = gradParam(vUV, vSize, uBorderKind, uBorderCenter,
+            float bt = gradParam(tuv, vSize, uBorderKind, uBorderCenter,
                                  uBorderRadius, uBorderFrom, uBorderDir, uBorderProjLen);
             if (uBorderRepeating > 0 && uBorderCount >= 2) {
                 float bo0 = uBorderOffsets[0];
@@ -950,12 +1024,15 @@ void main() {
         vec4 borderLayer = vec4(borderColorVal.rgb, borderColorVal.a);
 
         color = mix(interiorFill, borderLayer, borderLayer.a * (1.0 - alpha_inner));
-        color.a *= alpha_outer;
+        color.a *= alpha_outer_t;
     } else {
-        color = vec4(g.rgb, g.a * alpha_outer);
+        color = vec4(g.rgb, g.a * alpha_outer_t);
     }
-
-    FragColor = color;
+    acc += vec4(color.rgb * color.a, color.a);
+    }
+    acc /= float(tapCount);
+    if (acc.a < 0.001) discard;
+    FragColor = vec4(acc.rgb / max(acc.a, 1e-6), acc.a);
 }
 )glsl";
 #endif
