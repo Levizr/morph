@@ -1852,32 +1852,41 @@ void MorphWindow::renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
 }
 
 #ifdef MORPH_SOKOL_PRESENT
-// Flash-style full redraw through SokolRenderer into the GLFW window's
-// default framebuffer (sokol GLCORE swapchain = framebuffer 0). Returns
-// false only when sokol setup failed — the caller then runs the Morph
-// GL path for this frame (and every later one: tried-once latch).
-bool MorphWindow::presentFrameSokol()
+// One-time sokol setup on the main thread (window context current
+// there), before the presenter takes over the context. Tried-once latch:
+// setup failure leaves m_sokolReady false and every present falls
+// through to the Morph GL path (threaded flash) instead.
+void MorphWindow::initSokolPresent()
 {
-    if (!m_sokolTried)
-    {
-        m_sokolTried = true;
-        m_sokolReady = m_sokolRenderer.init();
-        std::fprintf(stderr,
-                     "[morph-gfx] sokol present %s — %s\n",
-                     m_sokolReady ? "active (glcore)" : "unavailable",
-                     m_sokolReady ? "Morph OpenGL loader/context shared"
-                                  : "falling back to Morph OpenGL path");
-    }
-    if (!m_sokolReady)
-        return false;
+    if (m_sokolTried)
+        return;
+    m_sokolTried = true;
+    m_sokolReady = m_sokolRenderer.init();
+    std::fprintf(stderr,
+                 "[morph-gfx] sokol present %s — %s\n",
+                 m_sokolReady ? "active (glcore)" : "unavailable",
+                 m_sokolReady ? "Morph OpenGL loader/context shared"
+                              : "falling back to Morph OpenGL path");
+}
 
-    m_frameChannel.waitForInterpolation();
-    auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
+// Presenter-thread sokol present (job kind 3): context is current on
+// this thread. Wrapped GL textures (viewport registry + img nodes,
+// recorded as deferred GLRenderer handles during commit) must exist as
+// real GL textures before sokol wraps them; imageForDraw() also flushes
+// lazily per texture, this sweeps every pending record up front.
+void MorphWindow::presentSokolFrame(RenderFrame *frame, int w, int h,
+                                    const float clear[4])
+{
+    // Interpolation wait mirrors presentFlashFrame.
+    if (frame && !frame->animations.empty())
+        m_frameChannel.waitForInterpolation();
+    else if (!frame)
+        m_frameChannel.waitForInterpolation();
 
     sg_swapchain sc{};
     sc.invalid = false;
-    sc.width = m_width;
-    sc.height = m_height;
+    sc.width = w;
+    sc.height = h;
     sc.sample_count = 1;
     sc.color_format = SG_PIXELFORMAT_RGBA8;
     sc.depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
@@ -1885,18 +1894,11 @@ bool MorphWindow::presentFrameSokol()
     sg_pass pass{};
     pass.swapchain = sc;
 
-    // Wrapped GL textures (viewport registry + img nodes, recorded as
-    // deferred GLRenderer handles during commit) must exist as real GL
-    // textures before sokol wraps them. imageForDraw() also flushes
-    // lazily per texture; this sweeps every pending record up front.
-    // Context is current here.
     m_sokolRenderer.setGlTextureSource(&m_renderer);
     m_renderer.flushPendingTextures();
 
-    float clear[4];
-    bodyClearColor(clear);
     m_sokolRenderer.setClearColor(clear[0], clear[1], clear[2], clear[3]);
-    m_sokolRenderer.setFBHeight(m_height);
+    m_sokolRenderer.setFBHeight(h);
 
     // Rootless window: present() with no draws is a clear-only frame.
     if (frame)
@@ -1907,11 +1909,9 @@ bool MorphWindow::presentFrameSokol()
                 renderNode(m_sokolRenderer, frame, (int)i);
         }
     }
-    m_sokolRenderer.present(pass, m_width, m_height);
+    m_sokolRenderer.present(pass, w, h);
     maybeScreenshot();
     glfwSwapBuffers(m_handle);
-    clearPendingRender();
-    return true;
 }
 #endif
 
@@ -1926,7 +1926,12 @@ bool MorphWindow::presentFrameSokol()
 
 bool MorphWindow::flashThreadingEligible()
 {
-#ifndef MORPH_SOKOL_PRESENT
+#ifdef MORPH_SOKOL_PRESENT
+    // Sokol presents ride the same presenter thread (job kind 3) once
+    // sokol setup succeeded; before that (or on failure) the threaded
+    // flash present below is the fallback — also on the presenter.
+    return true;
+#else
 #ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
     return activeRenderMode() == RenderMode::Flash;
 #elif defined(MORPH_RENDERER_FORGE)
@@ -1934,8 +1939,6 @@ bool MorphWindow::flashThreadingEligible()
 #else
     return true;
 #endif
-#else
-    return false;
 #endif
 }
 
@@ -1980,7 +1983,11 @@ void MorphWindow::postPresentJob(int kind)
         m_presentW = m_width;
         m_presentH = m_height;
         m_presentKind = kind;
-        if (kind == 0)
+        if (kind == 0
+#ifdef MORPH_SOKOL_PRESENT
+            || kind == 3
+#endif
+        )
         {
             // Snapshot on main: the presenter may outlive tree edits
             // (clearRoot) that bodyClearColor would otherwise race.
@@ -2148,6 +2155,10 @@ void MorphWindow::presenterLoop()
                 presentBlankFlash(w, h);
 #endif
             }
+#ifdef MORPH_SOKOL_PRESENT
+            else if (kind == 3)
+                presentSokolFrame(frame, w, h, clear);
+#endif
             else
                 presentFlashFrame(frame, {}, w, h, clear);
             glfwMakeContextCurrent(nullptr);
@@ -2248,10 +2259,20 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
 
 #ifdef MORPH_SOKOL_PRESENT
     // Sokol chain head (GLCORE parity): present through SokolRenderer on
-    // the shared GL context. Any GL-only overlay (devtools) opts out to
-    // the GL path below. Setup failure also falls through (once logged).
-    if (!overlayFn && presentFrameSokol())
-        return;
+    // the shared GL context via the render-thread presenter (job kind
+    // 3), exactly like flash. Setup runs once here while main still owns
+    // the context; failure falls through to the threaded flash present
+    // below. Any GL-only overlay (devtools) opts out to the GL path.
+    if (!overlayFn)
+    {
+        initSokolPresent();
+        if (m_sokolReady)
+        {
+            ensurePresenterStarted();
+            postPresentJob(3);
+            return;
+        }
+    }
 #endif
 
     if (!m_root)

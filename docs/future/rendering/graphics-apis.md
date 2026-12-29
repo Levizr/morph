@@ -180,10 +180,10 @@ driver code is identical on Morph's OpenGL and on sokol.
 2. **SokolRenderer parity** on sokol's OpenGL backend (Linux dev harness,
    internal only): ✅ **Done for the GLCORE parity backend.** Select
    `"glcore"` (alias `"sokol-opengl"`) as chain head — windows present
-   through `SokolRenderer` on the shared GLFW GL context (flash-style
-   full redraw; forge-on-sokol logs an explicit fallback to it; sokol
-   builds stay off the render-thread presenter until the sokol present
-   is thread-migrated). Text mirrors GLRenderer's FreeType advances,
+   through `SokolRenderer` on the shared GLFW GL context via the
+   render-thread presenter (job kind 3, exactly like flash; forge-on-
+   sokol logs an explicit fallback to flash-on-sokol). Text mirrors
+   GLRenderer's FreeType advances,
    font-natural `lineHeightPx`, and per-glyph rounding; gradients are
    strip approximations; shadows are layered rounded rects (no blur
    SDF yet); rounded corners are polygon fans (no SDF AA yet).
@@ -194,6 +194,9 @@ driver code is identical on Morph's OpenGL and on sokol.
    presenter + deferred-upload rework: OpenGL-only binaries still carry
    zero sokol trace, and glcore presents cleanly (sokol validation +
    GL-error drain + `sg_reset_state_cache` for the shared context).
+   The sokol present now runs on the presenter thread (kind 3) like
+   flash — main-thread commit coordination (suspension gate, frame-
+   buffer backpressure) is shared, not bypassed.
 3. **Native backends:** Metal glue, then D3D11 glue (define swap only —
    renderer code unchanged). Vulkan entry allowed but warned
    experimental; native WebGPU deferred.

@@ -58,11 +58,14 @@ class MorphWindow
     morph::gfx::SokolRenderer m_sokolRenderer;
     bool m_sokolTried = false;
     bool m_sokolReady = false;
-    // Phase 2 present via sokol on the shared GL context (flash-style
-    // full redraw). Returns false when sokol is unavailable (setup
-    // failed / GL-only overlay requested) so the caller falls through
-    // to the Morph GL path below. Defined under MORPH_SOKOL_PRESENT.
-    bool presentFrameSokol();
+    // Sokol present (flash-style full redraw) on the shared GL context,
+    // executed on the render-thread presenter (job kind 3) like flash.
+    // initSokolPresent() runs once on the main thread (context current
+    // there) before the presenter starts; presentSokolFrame() runs on
+    // the presenter with the context current. Defined under
+    // MORPH_SOKOL_PRESENT.
+    void initSokolPresent();
+    void presentSokolFrame(RenderFrame *frame, int w, int h, const float clear[4]);
 #endif
     Compositor *m_compositor = nullptr;
 
