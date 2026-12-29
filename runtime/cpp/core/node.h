@@ -980,6 +980,11 @@ public:
         return evt;
     }
 
+    // <viewport> control hook (app::viewport::setVisible): no-op for
+    // plain nodes; ViewportNode overrides. (Virtual, not dynamic_cast —
+    // builds run -fno-rtti.)
+    virtual void onViewportSetVisible(bool) {}
+
     virtual bool onEvent(MorphEvent& e) {
         JsObject evt = buildEventJs(e);
         if (e.type == EventType::Click && onClick) {

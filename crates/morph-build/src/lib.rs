@@ -226,6 +226,13 @@ impl Compiler {
             srcs.push(runtime_dir.join("gfx/sokol_impl.cpp"));
             srcs.push(runtime_dir.join("gfx/sokol_renderer.cpp"));
         }
+        // <viewport> runtime (node + texture registry): only when the
+        // app uses <viewport>. Same lean-binary rule as the other
+        // feature TUs.
+        if has("MORPH_FEATURE_VIEWPORT") {
+            srcs.push(runtime_dir.join("viewport/viewport_texture.cpp"));
+            srcs.push(runtime_dir.join("viewport/viewport_node.cpp"));
+        }
         // Task scheduler only for timers/async/fetch-driven resumes.
         if has("MORPH_FEATURE_TASKS") {
             srcs.push(runtime_dir.join("reactivity/task.cpp"));

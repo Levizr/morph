@@ -4268,18 +4268,30 @@ impl IRBuilder {
                     }
                     // Bare identifier refs (`onChange={handleChange}`) wire
                     // like arrows; a Ref synthesizes the event call.
-                    let handler_src: Option<(String, Vec<String>)> = match v {
-                        morph_parser::JsxPropValue::Fn(f) => Some(capture_event_handler(f, frame)),
-                        morph_parser::JsxPropValue::Ref(r) => {
-                            let call = if frame.fn_arity.get(r) == Some(&0) {
-                                format!("{r}()")
-                            } else {
-                                format!("{r}(e)")
-                            };
-                            Some((capture_raw(&call, frame), vec!["e".into()]))
-                        }
-                        _ => None,
-                    };
+                    // <viewport> binding props are never handlers:
+                    // `driver={Class}` is a class ref, `texture={handle}`
+                    // a value ref — both handled by the viewport arm below.
+                    let handler_src: Option<(String, Vec<String>)> =
+                        if tag.as_str() == "viewport"
+                            && matches!(k.as_str(), "driver" | "texture")
+                        {
+                            None
+                        } else {
+                            match v {
+                                morph_parser::JsxPropValue::Fn(f) => {
+                                    Some(capture_event_handler(f, frame))
+                                }
+                                morph_parser::JsxPropValue::Ref(r) => {
+                                    let call = if frame.fn_arity.get(r) == Some(&0) {
+                                        format!("{r}()")
+                                    } else {
+                                        format!("{r}(e)")
+                                    };
+                                    Some((capture_raw(&call, frame), vec!["e".into()]))
+                                }
+                                _ => None,
+                            }
+                        };
                     if let Some((src, shadowed)) = handler_src {
                         if let Some(trigger) = event_trigger(k) {
                             if let Some(event) = find_event_subscription(&src, &frame.events) {
@@ -4303,6 +4315,57 @@ impl IRBuilder {
                         }
                     }
                     match (k.as_str(), v) {
+                        // ── <viewport> binding props ──────────────────
+                        // Exactly one of driver/texture (checked after the
+                        // loop). `driver` keeps its raw expression (a
+                        // class name from a C++ import); `texture` keeps its
+                        // raw expression (a handle: getter call or state).
+                        // width/height literals become the layout box below;
+                        // every other prop is a driver param (literal values
+                        // ride `attrs` as `__vp_param_<name>=<literal>`).
+                        _ if tag.as_str() == "viewport"
+                            && !matches!(
+                                k.as_str(),
+                                "id" | "className" | "class" | "key" | "style" | "width" | "height"
+                            )
+                            && !(k.starts_with("on")
+                                && k.len() > 2
+                                && k[2..].chars().next().is_some_and(|c| c.is_ascii_uppercase())) =>
+                        {
+                            match (k.as_str(), v) {
+                                ("driver", morph_parser::JsxPropValue::Ref(s))
+                                | ("driver", morph_parser::JsxPropValue::Expr(s)) => {
+                                    node.attrs.insert("__vp_driver".into(), s.clone());
+                                }
+                                ("texture", morph_parser::JsxPropValue::Expr(s))
+                                | ("texture", morph_parser::JsxPropValue::Ref(s))
+                                | ("texture", morph_parser::JsxPropValue::Fn(s)) => {
+                                    node.reactive_attrs
+                                        .insert("texture".into(), capture_raw(s, frame));
+                                }
+                                ("texture", morph_parser::JsxPropValue::String(s)) => {
+                                    node.attrs.insert("__vp_texture_const".into(), s.clone());
+                                }
+                                (_, morph_parser::JsxPropValue::String(s)) => {
+                                    node.attrs.insert(format!("__vp_param_{k}"), s.clone());
+                                }
+                                (_, morph_parser::JsxPropValue::Bool) => {
+                                    // Boolean shorthand props (`showGrid`)
+                                    // arrive as unit Bool meaning true.
+                                    node.attrs
+                                        .insert(format!("__vp_param_{k}"), "true".to_string());
+                                }
+                                (_, morph_parser::JsxPropValue::Expr(s))
+                                | (_, morph_parser::JsxPropValue::Template(s)) => {
+                                    // Dynamic params unsupported in v1:
+                                    // record the expression as a raw binding
+                                    // the emitter turns into a param write.
+                                    node.reactive_attrs
+                                        .insert(format!("__vp_param_{k}"), capture_raw(s, frame));
+                                }
+                                _ => {}
+                            }
+                        }
                         ("id", morph_parser::JsxPropValue::String(s)) => {
                             node.attrs.insert("id".into(), s.clone());
                         }
@@ -4554,6 +4617,22 @@ impl IRBuilder {
                     apply_svg_default_size(&mut node, &scene);
                     node.svg_scene = Some(Box::new(scene));
                     return Ok(node);
+                }
+                // ── <viewport> validation (after the prop loop) ──────
+                // Exactly one binding: driver (class expr) or texture
+                // (handle expr). width/height literals already became the
+                // node's explicit style size via the generic prop arms.
+                if tag.as_str() == "viewport" {
+                    let has_driver = node.attrs.contains_key("__vp_driver");
+                    let has_texture = node.reactive_attrs.contains_key("texture")
+                        || node.attrs.contains_key("__vp_texture_const");
+                    if has_driver == has_texture {
+                        anyhow::bail!(
+                            "<viewport> ({line}:{col}) needs exactly one of `driver={{…}}` \
+                             or `texture={{…}}` — got {}",
+                            if has_driver { "both" } else { "neither" }
+                        );
+                    }
                 }
                 let mut child_ancestors = ancestors.to_vec();
                 child_ancestors.insert(0, AncestorHint { tag: tag.clone(), classes, id });
@@ -7631,6 +7710,10 @@ fn ua_defaults(tag: &str) -> &'static [(&'static str, &'static str)] {
         // ── Embedded ────────────────────────────────────────────
         "img" => &[("display", "inline-block")],
         "svg" => &[("display", "inline-block")],
+        // <viewport> is a block-level replaced box (like a canvas):
+        // explicit width/height props give it a definite size and
+        // successive viewports stack vertically.
+        "viewport" => &[("display", "block")],
 
         // ── Forms ───────────────────────────────────────────────
         "button" => &[

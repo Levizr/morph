@@ -45,6 +45,12 @@ public:
     SokolRenderer() = default;
     ~SokolRenderer();
 
+    // GLCORE parity presents share the window context with Morph's
+    // GLRenderer (which owns deferred texture records). When set,
+    // imageForDraw() asks it to materialize pending handles before
+    // wrapping. Null on every other backend/path.
+    void setGlTextureSource(Renderer *src) { m_glSource = src; }
+
     // sg_setup + pipeline/shader creation. False when the compiled
     // backend needs external environment objects (Metal/D3D11/WebGPU/
     // Vulkan glue) or has no shader source yet (Vulkan SPIR-V via
@@ -112,6 +118,11 @@ public:
 
     unsigned int loadTexture(const std::string &path, int &outW, int &outH) override;
     unsigned int createTextureRGBA(int w, int h, const unsigned char *rgba) override;
+    // sg_images are immutable: destroy + recreate (new id returned; the
+    // registry stores it). Cached views of the old id are dropped.
+    unsigned int updateTextureRGBA(unsigned int tex, int w, int h,
+                                   const unsigned char *rgba) override;
+
     void releaseDynamicTexture(unsigned int tex) override;
 
 #ifdef MORPH_FEATURE_GRADIENT
@@ -232,6 +243,7 @@ private:
     void bakeVertex(float &x, float &y) const; // apply active model (if any)
 #endif
 
+    Renderer *m_glSource = nullptr;
     bool m_ready = false;
     bool m_ownSetup = false; // this instance called sg_setup
     sg_shader m_solidShader{};
@@ -255,7 +267,8 @@ private:
     std::unordered_map<std::string, OwnedImage> m_imageCache;
     std::unordered_map<unsigned int, sg_image> m_dynamicImages; // by packed id
     std::unordered_map<unsigned int, sg_view> m_views;          // texture views by packed image id
-    std::unordered_map<unsigned int, sg_image> m_glWrapped;     // GLCORE: GL tex id -> wrapper image
+    struct GlWrapper { unsigned int glName = 0; sg_image image{}; };
+    std::unordered_map<unsigned int, GlWrapper> m_glWrapped; // GLCORE: Morph handle -> {GL name, wrapper}
 
     // Current CPU clip rect (intersection of the beginClip stack; empty
     // stack = unclipped). Applied to quads at record time.

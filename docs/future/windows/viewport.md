@@ -1,6 +1,7 @@
 # `<viewport>` + `<canvas>` — Custom Drawing
 
-**Status:** future · **Priority:** high · **Depends on:**
+**Status:** implemented (driver + texture forms, Morph OpenGL and
+sokol GLCORE parity backend) · **Priority:** high · **Depends on:**
 [Graphics APIs](../rendering/graphics-apis.md) (backend-neutral texture path)
 
 > **Note:** This is a future plan, not a commitment. The syntax and API shown
@@ -48,7 +49,7 @@ The binding prop declares the handler:
 
 ```
 <viewport driver={PlotDriver} .../>   →  node OWNS one PlotDriver instance,
-                                          which owns its state + its texture/FBO
+                                          which owns its state + its texture
 
 <viewport texture={camTex} .../>      →  node just DISPLAYS a texture,
                                           YOUR native code owns and feeds it
@@ -164,14 +165,21 @@ advance your simulation there, draw the result in `onDraw`.
 
 `ViewportContext` carries `x/y/w/h`, `deltaTime`, viewport-local
 `mouseX/mouseY`, `hovered`/`captured`/`focused`, a read-only `params`
-view (see below), its `texture` handle — and, **on Morph's own OpenGL
-backend only**, the raw `fbo` the original design described (driver
-renders GL into Morph's FBO; state is saved/restored around the call
-so neither side can corrupt the other). Raw-FBO drivers cannot run on
-sokol backends (there is no GL context): building a `driver` that uses
-`ctx.fbo` with a sokol backend active is a clear error naming the fix
-(write to `ctx.texture`, or add `"opengl"` to the graphics fallback
-chain). Drivers delete their GPU objects in their destructor (runs on
+view (see below), and its `texture` handle. Drivers render *work*
+(their own entities, physics, clamping rules) however they like; the
+viewport is a screen, not a physics boundary: the runtime clips all
+recorded drawing to the viewport rect (`overflow: hidden`), but
+whether entities may leave the rect is the driver's own logic.
+
+**Drawing model (record-at-commit):** `onDraw` runs on the commit
+thread during paint record and *records* ops (`ctx.fillRect`,
+`ctx.fillTexture`) — no GL calls. The presenter rasters them on Morph
+OpenGL or a sokol backend, so the same driver source runs unchanged on
+both. Pixel-producing drivers upload RGBA bytes into `ctx.texture`
+instead; the node composites the texture. (The original raw-FBO escape
+hatch is not offered: with a presenter-owned context it cannot be made
+sound, and the record/upload paths cover scenes and feeds alike.)
+Drivers destroy their textures in their destructor (runs on
 unmount/window close — no leaks by construction).
 
 **One viewport owns its whole scene.** Entities, physics, and input
@@ -360,31 +368,18 @@ Rules:
   contract. Cross-API GPU texture import is not offered.
 - Flash and Forge alike: viewport rects are never retained-layer or
   tile citizens. A texture generation bump (or driver invalidate)
-  damages exactly the viewport rect; driver FBO blits composite above
-  the retained surface.
+  damages exactly the viewport rect; recorded driver ops composite
+  above the retained surface, clipped to the viewport rect.
 
-## Scaffold audit (2026-09-21, updated for the sokol design)
+## Implementation state
 
 | Layer | State |
 |---|---|
-| `MorphViewportDriver` + `ViewportContext` | ✅ Exists (`runtime/cpp/viewport/viewport_driver.h`) — duplicate in `runtime/cpp/ui/` to dedupe |
-| `ViewportNode` | ❌ Broken — calls `driver->onDraw(r)` with a `Renderer&`; the driver takes `ViewportContext&`. Must build the context (rect from layout, delta from pump, mouse/focus from hit-test), wrap the call in state save/restore, and blit via the texture registry |
-| IR / codegen / linter / feature gate | ❌ Nothing (old rows described the Python codebase) |
-| Input routing | ❌ Driver form must intercept hit-test over its rect (hook: hover infra in `window.cpp`); texture form uses normal node events |
-| `app::viewport::*` + texture registry | ❌ Not built (rides the [Graphics APIs](../rendering/graphics-apis.md) phases) |
+| `MorphViewportDriver` + `ViewportContext` | ✅ Shipped (`runtime/cpp/viewport/viewport_driver.h`, canonical; `ui/` copies forward to it). Full hook surface incl. `onUpdate`, `onMouseUp/Enter/Leave`, `onKeyUp`; `ctx.handled` swallows JSX props |
+| `ViewportNode` | ✅ Shipped — builds the context (rect, dt, mouse/focus/capture), records driver ops at commit time clipped to the viewport rect, composites `ctx.texture` for pixel drivers |
+| IR / codegen / linter / feature gate | ✅ Shipped — `viewport` tag, open driver-param props (literal + reactive), exactly-one-of driver/texture validation, `MORPH_FEATURE_VIEWPORT` (+ hover tracking) gates the TUs |
+| Input routing | ✅ Shipped — normal hit-test + existing mouse-capture machinery; driver hooks first, JSX props alongside; viewport takes keyboard focus on click |
+| `app::viewport::*` + texture registry | ✅ Shipped — per-renderer resolve (GL deferred records / sokol images), generation-bumped uploads, `invalidate`/`setVisible` control. Same user source runs on `["opengl"]` and `["glcore",…]` by config change alone (verified) |
 
-## Build steps (when picked up)
-
-1. Fix `ViewportNode` (context construction + save/restore + registry
-   blit), dedupe the driver header to one location.
-2. Tag support in the Rust linter registry + IR node + codegen emitter
-   (`new ViewportNode(new <Driver>())` for the driver form;
-   `texture={expr}` lowers to a handle field for the texture form).
-3. `app::viewport::*` native API + texture registry on both the OpenGL
-   and sokol paths.
-4. Input routing via hit-test interception (driver form).
-5. Smoke tests: rotating-triangle driver fixture; texture-feed fixture
-   (bytes from a separate producer) — the same user source must run on
-   `["opengl"]` and on a sokol backend by config change alone.
-6. `<canvas>` retained-2D track (shapes + text first, images second,
-   hit-regions third).
+Remaining: `<canvas>` retained-2D track (shapes + text first, images
+second, hit-regions third) — separate from this element.

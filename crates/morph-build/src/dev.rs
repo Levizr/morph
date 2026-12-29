@@ -76,6 +76,7 @@ pub const DEV_FEATURES: &[&str] = &[
     "MORPH_FEATURE_OWNERSHIP",
     "MORPH_FEATURE_PAGECACHE",
     "MORPH_FEATURE_HARFBUZZ",
+    "MORPH_FEATURE_VIEWPORT",
     "MORPH_FEATURE_DEV",
     // Must mirror `runtime/cpp/dev/CMakeLists.txt` (the morph_devrt build):
     // the logic library's `MorphNode` layout has to match the runtime's or

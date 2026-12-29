@@ -199,8 +199,13 @@ driver code is identical on Morph's OpenGL and on sokol.
    experimental; native WebGPU deferred.
    *Gate: same probe suite per OS.*
 4. **`<viewport>`** end-to-end (driver + texture forms) on both the
-   OpenGL and sokol paths. *Gate: same user source runs on GL and a
-   sokol backend by changing only the config chain.*
+   OpenGL and sokol paths. ✅ **Done (GLCORE parity backend):** driver
+   form records ops at commit time (`ctx.fillRect`/`fillTexture`) or
+   uploads pixels into `ctx.texture`; texture form displays registry
+   textures with fit modes; input = driver class methods with JSX props
+   alongside, implicit pointer capture, keyboard focus on click. Same
+   user source verified on `["opengl"]` and `["glcore","opengl"]` by
+   config change alone (screenshots match). *Gate met.*
 5. **Forge-on-sokol** (optional, after parity metrics): retained
    tiles/layers over sokol render passes. *Gate: ported forge pixel
    tests.*
@@ -215,7 +220,7 @@ driver code is identical on Morph's OpenGL and on sokol.
 | `graphics` fallback-chain config | ✅ Phase 1 done: parse/resolve/validate + build gating (`morph-config`, feature defines, morph-build TU/lib gating). Runtime selection arrives with the renderer wiring below |
 | sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` in `runtime/cpp/gfx/` (batched solid/textured quads, FreeType text mirroring GLRenderer, gradient strips, layered shadows) — presents windows when a sokol backend heads the chain (GLCORE parity today; Metal/D3D11/Vulkan glue is Phase 3) |
 | Metal / D3D11 / WebGPU / Vulkan backends | ❌ Not started |
-| `<viewport>` texture registry | ❌ Not built (see Viewport doc) |
+| `<viewport>` texture registry | ✅ Shipped (see Viewport doc) — driver + texture forms on Morph OpenGL and sokol GLCORE |
 
 ## Open decisions
 

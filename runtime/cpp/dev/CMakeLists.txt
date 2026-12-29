@@ -64,6 +64,8 @@ set(RUNTIME_SOURCES
     ${RUNTIME_DIR}/core/animation_frame.cpp
     ${RUNTIME_DIR}/core/compositor.cpp
     ${RUNTIME_DIR}/render/gl_renderer.cpp
+    ${RUNTIME_DIR}/viewport/viewport_texture.cpp
+    ${RUNTIME_DIR}/viewport/viewport_node.cpp
     ${RUNTIME_DIR}/reactivity/effect.cpp
     ${RUNTIME_DIR}/reactivity/task.cpp
     ${RUNTIME_DIR}/net/net.cpp
@@ -163,6 +165,7 @@ target_compile_definitions(morph_devrt PRIVATE
     MORPH_FEATURE_OWNERSHIP
     MORPH_FEATURE_PAGECACHE
     MORPH_FEATURE_HARFBUZZ
+    MORPH_FEATURE_VIEWPORT
     MORPH_FEATURE_DEV
     MORPH_FEATURE_DEV_RENDERER_SWITCH
     MORPH_RENDERER_FORGE

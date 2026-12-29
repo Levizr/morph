@@ -12414,7 +12414,7 @@ static SUPPORTED_TAGS: &[&str] = &[
     "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "button", "input", "textarea",
     "select", "option", "img", "br", "hr", "a", "ul", "ol", "li", "table", "thead", "tbody", "tr",
     "td", "th", "form", "label", "section", "header", "footer", "nav", "main", "article", "aside",
-    "body", "view", "text", "fragment",
+    "body", "view", "text", "fragment", "viewport",
 ];
 
 /// SVG elements accepted by the inline `<svg>` frontend. Phase-0 feature
@@ -12475,6 +12475,10 @@ static TAG_PROPS: &[(&str, &[&str])] = &[
     ("label", &["for", "htmlFor"]),
     ("li", &["value"]),
     ("ol", &["start"]),
+    // <viewport>: exactly one of driver/texture (builder-enforced); every
+    // other prop is an open params set read by the driver (see
+    // is_allowed_prop) — listed here only for typo suggestions.
+    ("viewport", &["driver", "texture", "width", "height", "fit"]),
 ];
 
 #[inline]
@@ -12489,6 +12493,13 @@ fn is_component_tag(tag: &str) -> bool {
 
 #[inline]
 fn is_allowed_prop(tag: &str, prop: &str) -> bool {
+    // <viewport> driver params are an open, per-driver prop set (any
+    // extra prop becomes a read-only param for the C++ driver class) —
+    // the closed-set discipline applies to the binding props, which the
+    // IR builder validates (exactly one of driver/texture).
+    if tag == "viewport" {
+        return true;
+    }
     if GLOBAL_PROPS.contains(&prop) {
         return true;
     }

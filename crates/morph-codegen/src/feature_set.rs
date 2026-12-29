@@ -510,6 +510,15 @@ impl FeatureSet {
                 if node.node_type == "img" {
                     self.features.insert("image".into());
                 }
+                if node.node_type == "viewport" {
+                    self.features.insert("viewport".into());
+                    // Registry textures ride the dynamic-texture machinery.
+                    self.features.insert("image".into());
+                    // Driver pointer hooks need the GLFW cursor-position
+                    // callback even when the element has no hover styles,
+                    // cursor style, or JSX mousemove handlers.
+                    self.features.insert("hover".into());
+                }
                 if node.node_type == "svg" || node.svg_scene.is_some() {
                     self.features.insert("svg".into());
                     if let Some(scene) = &node.svg_scene {
@@ -801,6 +810,10 @@ impl FeatureSet {
         if self.features.contains("image") {
             h.push("ui/image.h".into());
         }
+        if self.features.contains("viewport") {
+            h.push("viewport/viewport_node.h".into());
+            h.push("viewport/viewport_texture.h".into());
+        }
         if self.features.contains("svg") {
             h.push("ui/svg.h".into());
         }
@@ -883,6 +896,9 @@ impl FeatureSet {
         }
         if self.features.contains("image") {
             d.push("MORPH_FEATURE_IMAGE".into());
+        }
+        if self.features.contains("viewport") {
+            d.push("MORPH_FEATURE_VIEWPORT".into());
         }
         if self.features.contains("svg") {
             d.push("MORPH_FEATURE_SVG".into());
@@ -1320,6 +1336,27 @@ mod tests {
         let df = first.required_defines();
         assert!(df.contains(&"MORPH_GFX_SOKOL_FIRST".to_string()));
         assert!(df.contains(&"MORPH_GFX_SOKOL_GLCORE".to_string()));
+    }
+
+    #[test]
+    fn viewport_enables_viewport_and_image_features() {
+        let win = text_window("plain", "viewport");
+        let mut fs = FeatureSet::new();
+        fs.scan(std::slice::from_ref(&win));
+        let d = fs.required_defines();
+        assert!(d.contains(&"MORPH_FEATURE_VIEWPORT".to_string()));
+        assert!(d.contains(&"MORPH_FEATURE_IMAGE".to_string()));
+        assert!(
+            d.contains(&"MORPH_FEATURE_HOVER".to_string()),
+            "viewport driver pointer hooks need cursor tracking"
+        );
+        assert!(fs.required_headers().contains(&"viewport/viewport_node.h".to_string()));
+        // No viewport anywhere: neither define appears.
+        let plain = text_window("plain", "div");
+        let mut fs2 = FeatureSet::new();
+        fs2.scan(std::slice::from_ref(&plain));
+        assert!(!fs2.required_defines().contains(&"MORPH_FEATURE_VIEWPORT".to_string()));
+        assert!(!fs2.required_defines().contains(&"MORPH_FEATURE_HOVER".to_string()));
     }
 
     #[test]

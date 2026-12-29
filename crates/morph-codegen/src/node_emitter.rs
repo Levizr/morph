@@ -2054,6 +2054,62 @@ pub fn emit_node_with_state(
                 alt.replace('"', "\\\"")
             ));
         }
+        "viewport" => {
+            // Driver form: `new ViewportNode(new <DriverExpr>())` — the
+            // class comes from a C++ import (included in the TU).
+            // Texture form: default node + setTextureHandle in the
+            // reactive-attrs arm below (handles are expressions).
+            if let Some(driver) = node.attrs.get("__vp_driver") {
+                lines.push(format!(
+                    "ViewportNode* {} = new ViewportNode(new {}());",
+                    node.node_id,
+                    driver.replace('"', "\\\"")
+                ));
+            } else {
+                lines.push(format!("ViewportNode* {} = new ViewportNode();", node.node_id));
+            }
+            // Literal driver params ride attrs as __vp_param_<name>.
+            let mut vp_params: Vec<(&String, &String)> = node
+                .attrs
+                .iter()
+                .filter(|(k, _)| k.starts_with("__vp_param_"))
+                .collect();
+            vp_params.sort_by_key(|(k, _)| k.as_str());
+            for (k, v) in vp_params {
+                let name = &k["__vp_param_".len()..];
+                if name == "fit" {
+                    continue; // node prop, handled below
+                }
+                let lit = if v == "true" || v == "false" {
+                    v.clone()
+                } else if v.parse::<f64>().is_ok() {
+                    v.clone()
+                } else {
+                    format!("\"{}\"", v.replace('"', "\\\""))
+                };
+                lines.push(format!(
+                    "{}{}->setParam(\"{}\", JsValue({}));",
+                    indent, node.node_id, name, lit
+                ));
+            }
+            if let Some(const_tex) = node.attrs.get("__vp_texture_const") {
+                lines.push(format!(
+                    "{}{}->setTextureHandle((::app::viewport::TextureHandle){});",
+                    indent,
+                    node.node_id,
+                    const_tex.trim()
+                ));
+            }
+            if let Some(fit) = node.attrs.get("__vp_param_fit") {
+                // `fit` is a node prop (letterboxing), not a driver param.
+                lines.push(format!(
+                    "{}{}->setFit(\"{}\");",
+                    indent,
+                    node.node_id,
+                    fit.replace('"', "\\\"")
+                ));
+            }
+        }
         "svg" => {
             lines.push(format!("SvgNode* {} = new SvgNode();", node.node_id));
             if let Some(scene) = &node.svg_scene {
@@ -4737,6 +4793,17 @@ fn emit_reactive_effects(
                     node_type_class =
                         if node.node_type == "select" { "SelectNode" } else { "InputNode" }
                 ));
+            } else if attr_key == "texture" && node.node_type == "viewport" {
+                lines.push(format!(
+                    "{indent}    static_cast<ViewportNode*>({id})->setTextureHandle((::app::viewport::TextureHandle)morph::to_number({cpp}));"
+                ));
+                paint_dirty = false; // setTextureHandle marks dirty itself
+            } else if attr_key.starts_with("__vp_param_") && node.node_type == "viewport" {
+                let name = &attr_key["__vp_param_".len()..];
+                lines.push(format!(
+                    "{indent}    static_cast<ViewportNode*>({id})->setParam(\"{name}\", JsValue({cpp}));"
+                ));
+                // setParam doesn't dirty; next PaintDirty below re-records.
             } else {
                 lines.push(format!("{indent}    {id}->{attr_key} = morph::str({cpp});"));
             }

@@ -706,6 +706,20 @@ fn emit_attr_effects(lines: &mut Vec<String>, node: &IRNode, maps: &AmbientMaps,
             lines.push(format!("{indent}    }}"));
             // Same-path state writes must stay a React-style no-op.
             paint_dirty = false;
+        } else if attr_key == "texture" && node.node_type == "viewport" {
+            lines.push(format!("{indent}    auto* vp = static_cast<ViewportNode*>(n);"));
+            lines.push(format!(
+                "{indent}    vp->setTextureHandle((::app::viewport::TextureHandle)morph::to_number({cpp}));"
+            ));
+            paint_dirty = false; // setTextureHandle marks dirty itself
+        } else if attr_key.starts_with("__vp_param_") && node.node_type == "viewport" {
+            let name = &attr_key["__vp_param_".len()..];
+            lines.push(format!("{indent}    auto* vp = static_cast<ViewportNode*>(n);"));
+            lines.push(format!(
+                "{indent}    vp->setParam(\"{name}\", JsValue({cpp}));"
+            ));
+            lines.push(format!("{indent}    n->markDirty(PaintDirty);"));
+            paint_dirty = false;
         } else if attr_key == "reloadKey" && node.node_type == "img" {
             lines.push(format!("{indent}    auto* img = static_cast<ImageNode*>(n);"));
             // Evaluate the expression so the effect subscribes to the state

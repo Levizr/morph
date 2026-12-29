@@ -825,6 +825,85 @@ public:
 #endif
     }
 
+    // Pixel replacement for <viewport> registry textures: same record
+    // swap as reloadTexture's private-slot path (old GL name deferred-
+    // deleted, new pixels upload at flush). Dynamic handles only.
+    unsigned int updateTextureRGBA(unsigned int tex, int w, int h,
+                                   const unsigned char *rgba) override
+    {
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        if (!tex || w <= 0 || h <= 0 || !rgba)
+            return 0;
+        std::lock_guard<std::mutex> lock(m_textureMutex);
+        if (!m_dynamicHandles.count(tex))
+            return 0;
+        auto it = m_recordsByHandle.find(tex);
+        if (it == m_recordsByHandle.end())
+            return 0;
+        auto rec = it->second;
+        if (rec->tex)
+        {
+            m_pendingDeletes.push_back(rec->tex);
+            rec->tex = 0;
+        }
+        rec->pixels.assign(rgba, rgba + (size_t)w * (size_t)h * 4);
+        rec->w = w;
+        rec->h = h;
+        rec->uploaded = false;
+        rec->dead = false;
+        return tex;
+#else
+        (void)tex; (void)w; (void)h; (void)rgba;
+        return 0;
+#endif
+    }
+
+    bool isPendingTexture(unsigned int tex) override
+    {
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        if (tex < kTexHandleBase)
+            return false;
+        std::lock_guard<std::mutex> lock(m_textureMutex);
+        auto it = m_recordsByHandle.find(tex);
+        return it != m_recordsByHandle.end() && it->second && !it->second->uploaded;
+#else
+        (void)tex;
+        return false;
+#endif
+    }
+
+    unsigned int resolvedTextureName(unsigned int tex) override
+    {
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        if (tex < kTexHandleBase)
+            return tex;
+        std::lock_guard<std::mutex> lock(m_textureMutex);
+        auto it = m_recordsByHandle.find(tex);
+        if (it == m_recordsByHandle.end() || !it->second || !it->second->uploaded)
+            return 0;
+        return it->second->tex;
+#else
+        return tex;
+#endif
+    }
+
+    // Upload all pending records now (presenting thread, context
+    // current). Used by the sokol GLCORE present before wrapping.
+    void flushPendingTextures() override
+    {
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        std::vector<std::shared_ptr<TextureRecord>> recs;
+        {
+            std::lock_guard<std::mutex> lock(m_textureMutex);
+            recs.reserve(m_recordsByHandle.size());
+            for (auto &kv : m_recordsByHandle)
+                recs.push_back(kv.second);
+        }
+        for (auto &rec : recs)
+            uploadPendingTexture(rec);
+#endif
+    }
+
     unsigned int loadTexture(const std::string &path, int &outW, int &outH) override
     {
 #ifdef MORPH_FEATURE_IMAGE

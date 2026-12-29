@@ -1885,6 +1885,14 @@ bool MorphWindow::presentFrameSokol()
     sg_pass pass{};
     pass.swapchain = sc;
 
+    // Wrapped GL textures (viewport registry + img nodes, recorded as
+    // deferred GLRenderer handles during commit) must exist as real GL
+    // textures before sokol wraps them. imageForDraw() also flushes
+    // lazily per texture; this sweeps every pending record up front.
+    // Context is current here.
+    m_sokolRenderer.setGlTextureSource(&m_renderer);
+    m_renderer.flushPendingTextures();
+
     float clear[4];
     bodyClearColor(clear);
     m_sokolRenderer.setClearColor(clear[0], clear[1], clear[2], clear[3]);

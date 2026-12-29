@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -293,6 +294,12 @@ bool SokolRenderer::ensurePipelines()
     sd.mag_filter = SG_FILTER_LINEAR;
     sd.wrap_u = SG_WRAP_CLAMP_TO_EDGE;
     sd.wrap_v = SG_WRAP_CLAMP_TO_EDGE;
+    // sokol has no non-mipmap min filter: LINEAR becomes
+    // GL_LINEAR_MIPMAP_*. Morph textures (owned or wrapped) are
+    // single-level, so clamp LOD to ~0 (max_lod==0.0f alone means
+    // "unset" -> FLT_MAX in sokol defaults, hence the epsilon).
+    sd.min_lod = 0.0f;
+    sd.max_lod = 1e-30f;
     m_sampler = sg_make_sampler(&sd);
     return m_solidPipe.id != 0 && m_texPipe.id != 0 && m_sampler.id != 0;
 }
@@ -306,7 +313,7 @@ void SokolRenderer::shutdown()
     for (auto &kv : m_imageCache)
         sg_destroy_image(kv.second.image);
     for (auto &kv : m_glWrapped)
-        sg_destroy_image(kv.second);
+        sg_destroy_image(kv.second.image);
 #ifdef MORPH_FEATURE_TEXT
     for (auto &kv : m_glyphs)
         if (kv.second.image.id)
@@ -642,15 +649,38 @@ sg_image SokolRenderer::imageForDraw(unsigned int tex)
     auto dit = m_dynamicImages.find(tex);
     if (dit != m_dynamicImages.end())
         return dit->second;
-    auto wit = m_glWrapped.find(tex);
-    if (wit != m_glWrapped.end())
-        return wit->second;
+    // Wrap cache keyed by Morph handle -> {resolved GL name, wrapper}:
+    // a re-upload resolves to a new GL name, so the stale wrapper is
+    // destroyed and recreated (the image pool is finite — leaking one
+    // wrapper per upload exhausts it).
 #if defined(SOKOL_GLCORE)
     // Morph GL texture (loaded by GLRenderer during commit): wrap it as a
     // sokol image once. The GL texture stays owned by Morph's GL cache;
     // the wrapper is a borrowed view (destroyed without deleting the GL
     // texture — verify on the parity harness if GL texture lifetimes
     // ever change under it).
+    // Deferred GLRenderer records are handed out as opaque handles
+    // (>= kTexHandleBase) whose real GL name only exists after upload.
+    // Materialize pending records on the owning renderer (context is
+    // current during present), then wrap the *real* name — wrapping the
+    // raw handle would bind a nonexistent texture.
+    GLuint glTex = tex;
+    if (m_glSource)
+    {
+        if (m_glSource->isPendingTexture(tex))
+            m_glSource->flushPendingTextures();
+        glTex = m_glSource->resolvedTextureName(tex);
+        if (glTex == 0)
+            return sg_image{}; // still pending/unknown: draw nothing
+    }
+    // Already wrapped for this handle under the same GL name?
+    {
+        auto cit = m_glWrapped.find(tex);
+        if (cit != m_glWrapped.end() && cit->second.glName == glTex)
+            return cit->second.image;
+    }
+    unsigned int handle = tex;
+    tex = glTex;
     {
         GLint prev = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
@@ -658,7 +688,15 @@ sg_image SokolRenderer::imageForDraw(unsigned int tex)
         GLint gw = 0, gh = 0;
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &gw);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &gh);
+        // sokol min filters are always mipmap-based; a single-level
+        // texture with the default MAX_LEVEL=1000 is *incomplete* under
+        // them (samples black). Single-level here by construction.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+        // Probing a still-pending handle legitimately errors; drain so
+        // sokol's error-state asserts in create paths stay quiet.
+        while (glGetError() != GL_NO_ERROR) {}
+
         if (gw > 0 && gh > 0)
         {
             sg_image_desc desc{};
@@ -667,14 +705,27 @@ sg_image SokolRenderer::imageForDraw(unsigned int tex)
             desc.width = gw;
             desc.height = gh;
             desc.pixel_format = SG_PIXELFORMAT_RGBA8;
+            // Destroy this handle's stale wrapper (previous GL name)
+            // before creating the replacement.
+            auto stale = m_glWrapped.find(handle);
+            if (stale != m_glWrapped.end())
+            {
+                sg_destroy_image(stale->second.image);
+                m_glWrapped.erase(stale);
+            }
             sg_image img = sg_make_image(&desc);
             if (img.id != 0)
             {
-                m_glWrapped[tex] = img;
+                m_glWrapped[handle] = GlWrapper{tex, img};
                 return img;
             }
         }
-        // Not a wrap-able GL texture: fall through to the packed-id path.
+        // Not (yet) a wrap-able GL texture: its GL upload is still
+        // pending (deferred record). Never reinterpret a Morph GL
+        // handle as an sg_image id (slot-index garbage -> sokol abort);
+        // draw nothing this frame — after flushPendingTextures() the
+        // next present wraps it successfully.
+        return sg_image{};
     }
 #endif
     return sg_image{tex};
@@ -768,6 +819,9 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
     // glVertexAttribPointer with ARRAY_BUFFER=0 behind sokol's back).
     // Resetting the cache per present forces full rebinds — the API
     // socket for exactly this shared-context case.
+    // (Probing a pending handle in imageForDraw also generates legitimate
+    // GL_INVALID_VALUE errors on pending handles; sokol's debug asserts
+    // in create/destroy paths check error state too, so drain there.)
     sg_reset_state_cache();
     auto glProbe = [](const char *stage) {
         GLenum e = glGetError();
@@ -926,6 +980,23 @@ unsigned int SokolRenderer::createTextureRGBA(int w, int h, const unsigned char 
         return 0;
     m_dynamicImages[img.id] = img;
     return img.id;
+}
+
+unsigned int SokolRenderer::updateTextureRGBA(unsigned int tex, int w, int h,
+                                              const unsigned char *rgba)
+{
+    auto it = m_dynamicImages.find(tex);
+    if (it == m_dynamicImages.end() || w <= 0 || h <= 0 || !rgba)
+        return 0;
+    sg_destroy_image(it->second);
+    auto vit = m_views.find(tex);
+    if (vit != m_views.end())
+    {
+        sg_destroy_view(vit->second);
+        m_views.erase(vit);
+    }
+    m_dynamicImages.erase(it);
+    return createTextureRGBA(w, h, rgba);
 }
 
 void SokolRenderer::releaseDynamicTexture(unsigned int tex)

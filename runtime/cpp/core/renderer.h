@@ -138,6 +138,38 @@ public:
     // Delete a texture previously returned by `createTextureRGBA`.
     virtual void releaseDynamicTexture(unsigned int tex) { (void)tex; }
 
+    // Replace a dynamic texture's pixels in place (same handle returned
+    // by deferred renderers; re-uploads at the next flush). Used by the
+    // <viewport> texture registry. Returns the texture id to draw.
+    virtual unsigned int updateTextureRGBA(unsigned int tex, int w, int h,
+                                           const unsigned char *rgba)
+    {
+        (void)tex; (void)w; (void)h; (void)rgba;
+        return tex;
+    }
+
+    // Upload every pending deferred texture now. The sokol GLCORE
+    // present wraps Morph GL textures, so they must exist as real GL
+    // textures before wrapping. No-op for immediate renderers.
+    virtual void flushPendingTextures() {}
+
+    // True when `tex` is a deferred handle whose GL texture does not
+    // exist yet (pending record). The sokol GLCORE present uses this to
+    // ask the owning renderer to materialize it before wrapping.
+    virtual bool isPendingTexture(unsigned int tex)
+    {
+        (void)tex;
+        return false;
+    }
+
+    // Real GL texture name behind a deferred handle (after it was
+    // materialized). Identity for immediate renderers. Zero when the
+    // handle is unknown/still pending.
+    virtual unsigned int resolvedTextureName(unsigned int tex)
+    {
+        return tex;
+    }
+
     // Decode `path` again even when a cached texture already exists. The
     // renderer gives the fresh texture its own cache key (returned in
     // `outKey`) so other nodes sharing the path keep their texture. When
