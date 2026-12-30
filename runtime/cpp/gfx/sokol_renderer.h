@@ -20,11 +20,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "../core/renderer.h"
+struct GLFWwindow; // global fwd (native surface format probing only)
 #ifdef MORPH_FEATURE_TEXT
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -50,6 +54,9 @@ public:
     // imageForDraw() asks it to materialize pending handles before
     // wrapping. Null on every other backend/path.
     void setGlTextureSource(Renderer *src) { m_glSource = src; }
+    // First window handle for native-environment format probing.
+    void setProbeWindow(GLFWwindow *win) { m_probeWindow = win; }
+    GLFWwindow *probeWindow() const { return m_probeWindow; }
 
     // sg_setup + pipeline/shader creation. False when the compiled
     // backend needs external environment objects (Metal/D3D11/WebGPU/
@@ -217,6 +224,29 @@ private:
     bool ensurePipelines();
     bool ensureBuffer(sg_buffer &buf, sg_buffer &staging, size_t &capacityVerts,
                       size_t needVerts, size_t vertBytes, const char *label);
+    // Deferred image records (mirrors GLRenderer's TextureRecord):
+    // create/update/release run on the record thread and only touch CPU
+    // state; the sg_image is materialized at present (flushPendingTextures
+    // / first draw). Handles live above kSokolTexHandleBase so they can
+    // never collide with packed sg_image ids or foreign GL names.
+    struct ImageRecord
+    {
+        std::vector<unsigned char> pixels;
+        int w = 0, h = 0;
+        sg_image image{};
+        bool uploaded = false;
+        bool dead = false;
+    };
+    // Native-backend adoption of foreign (GLRenderer) records by value.
+    // `gen` is the source's upload generation: same-size content updates
+    // bump it, and adoption re-copies only then.
+    bool materializeAdopted(unsigned int foreignTex, uint64_t gen,
+                            const std::vector<unsigned char> &pixels, int w, int h);
+    struct AdoptedEntry { std::shared_ptr<ImageRecord> rec; uint64_t gen = 0; };
+    std::unordered_map<unsigned int, AdoptedEntry> m_adopted;
+    static constexpr unsigned int kSokolTexHandleBase = 0x50000000u;
+    bool materialize(unsigned int handle); // present thread only
+    void flushPendingTextures() override;  // present thread only (no-op pre-init)
     void appendQuad(float x, float y, float w, float h, float color[4]);
     // Rounded-rect fill (polygon fan; the SDF shader is a later phase)
     // and ring strip between outer/inner rounded perimeters. Coords are
@@ -244,6 +274,7 @@ private:
 #endif
 
     Renderer *m_glSource = nullptr;
+    GLFWwindow *m_probeWindow = nullptr;
     bool m_ready = false;
     bool m_ownSetup = false; // this instance called sg_setup
     sg_shader m_solidShader{};
@@ -269,6 +300,13 @@ private:
     std::unordered_map<unsigned int, sg_view> m_views;          // texture views by packed image id
     struct GlWrapper { unsigned int glName = 0; sg_image image{}; };
     std::unordered_map<unsigned int, GlWrapper> m_glWrapped; // GLCORE: Morph handle -> {GL name, wrapper}
+
+    // Deferred records (record thread creates/updates; present thread
+    // materializes). Serialized by m_imageMutex.
+    std::mutex m_imageMutex;
+    std::unordered_map<unsigned int, std::shared_ptr<ImageRecord>> m_records;
+    std::unordered_set<unsigned int> m_dynamicHandles;
+    unsigned int m_nextHandle = kSokolTexHandleBase;
 
     // Current CPU clip rect (intersection of the beginClip stack; empty
     // stack = unclipped). Applied to quads at record time.

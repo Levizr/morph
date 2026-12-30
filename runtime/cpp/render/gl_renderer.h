@@ -172,6 +172,7 @@ public:
         bool uploaded = false;
         bool dead = false; // released before/after upload: flush skips it
         int kind = 0;
+        uint64_t gen = 1; // bumped on every pixel replacement
     };
     static constexpr unsigned int kTexHandleBase = 0x40000000u;
 #endif
@@ -851,6 +852,7 @@ public:
         rec->h = h;
         rec->uploaded = false;
         rec->dead = false;
+        rec->gen++;
         return tex;
 #else
         (void)tex; (void)w; (void)h; (void)rgba;
@@ -884,6 +886,26 @@ public:
         return it->second->tex;
 #else
         return tex;
+#endif
+    }
+
+    bool texturePixels(unsigned int tex, std::vector<unsigned char> &outPixels,
+                       int &outW, int &outH, uint64_t &outGen) override
+    {
+#if defined(MORPH_FEATURE_IMAGE) || defined(MORPH_FEATURE_SVG)
+        std::lock_guard<std::mutex> lock(m_textureMutex);
+        auto it = m_recordsByHandle.find(tex);
+        if (it == m_recordsByHandle.end() || !it->second || it->second->dead ||
+            it->second->pixels.empty())
+            return false;
+        outPixels = it->second->pixels;
+        outW = it->second->w;
+        outH = it->second->h;
+        outGen = it->second->gen;
+        return outW > 0 && outH > 0;
+#else
+        (void)tex; (void)outPixels; (void)outW; (void)outH; (void)outGen;
+        return false;
 #endif
     }
 
@@ -975,6 +997,7 @@ public:
                 rec->h = h;
                 rec->uploaded = false;
                 rec->dead = false;
+                rec->gen++;
                 old->second.w = w;
                 old->second.h = h;
                 outW = w;

@@ -1,6 +1,9 @@
 // renderers/flash/flash.cpp
 #include "flash/flash.h"
 #include "../core/window.h"
+#ifdef MORPH_GFX_SOKOL
+#include "gfx/backend.h"
+#endif
 
 void flash::flashCommit(MorphWindow& win)
 {
@@ -13,7 +16,13 @@ void flash::flashCommit(MorphWindow& win)
     // ensureReady is its job (flush calls it), so main must not touch
     // GL here (ensureReady would be a no-op anyway, but reading the
     // ready flag is the only safe cross-thread access — skip it).
-    if (!win.presenterActive())
+    // Native sokol backends have no GL context at all: the GLRenderer
+    // is measure/record-only there and must never initialize.
+    bool skipGlReady = false;
+#if defined(MORPH_SOKOL_PRESENT) && defined(MORPH_GFX_SOKOL)
+    skipGlReady = morph::gfx::backendIsNative();
+#endif
+    if (!skipGlReady && !win.presenterActive())
         win.renderer().ensureReady();
 
     const bool perf = morphPerfEnabled();

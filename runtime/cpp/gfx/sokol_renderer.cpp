@@ -5,6 +5,10 @@
 
 #include "sokol_renderer.h"
 #include "backend.h"
+#include "native_surface.h"
+#if defined(SOKOL_VULKAN)
+#include "sokol_shaders_spv.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +31,11 @@
 #endif
 
 namespace morph::gfx {
+
+namespace {
+NativeDevice *s_nativeDevice = nullptr;
+} // namespace
+
 namespace {
 
 void sokolLog(const char *tag, uint32_t level, uint32_t item, const char *msg,
@@ -120,8 +129,16 @@ constexpr const char *kTexFrag =
     "#include <metal_texture>\n"
     "fragment float4 ps_main(VSOut in [[stage_in]], metal::texture2d<float> tex [[texture(0)]],\n"
     "                        metal::sampler samp [[sampler(0)]]) { return tex.sample(samp, in.uv) * in.color; }\n";
+#elif defined(SOKOL_VULKAN)
+// SPIR-V bytecode (generated; see sokol_shaders_spv.h). Layout matches
+// the GLSL sources: uniform block at set=0,binding=0; texture sampler
+// at set=1,binding=0 (sokol's fixed Vulkan descriptor split).
+constexpr const char *kSolidVert = nullptr;
+constexpr const char *kSolidFrag = nullptr;
+constexpr const char *kTexVert = nullptr;
+constexpr const char *kTexFrag = nullptr;
 #else
-// SOKOL_VULKAN / SOKOL_WGPU: no hand-written source (see note above).
+// SOKOL_WGPU: no hand-written source yet.
 constexpr const char *kSolidVert = nullptr;
 constexpr const char *kSolidFrag = nullptr;
 constexpr const char *kTexVert = nullptr;
@@ -136,15 +153,25 @@ constexpr const char *kVertEntry = "main";
 constexpr const char *kFragEntry = "main";
 #endif
 
-sg_shader makeShader(const char *vert, const char *frag, bool textured)
+sg_shader makeShader(const char *vert, const char *frag, bool textured,
+                     const unsigned char *vertSpv = nullptr, size_t vertSpvSize = 0,
+                     const unsigned char *fragSpv = nullptr, size_t fragSpvSize = 0)
 {
-    if (!vert || !frag)
+    if (!vertSpv && (!vert || !frag))
         return sg_shader{};
     sg_shader_desc desc{};
-    desc.vertex_func.source = vert;
-    desc.vertex_func.entry = kVertEntry;
-    desc.fragment_func.source = frag;
-    desc.fragment_func.entry = kFragEntry;
+    if (vertSpv)
+    {
+        desc.vertex_func.bytecode = {vertSpv, vertSpvSize};
+        desc.fragment_func.bytecode = {fragSpv, fragSpvSize};
+    }
+    else
+    {
+        desc.vertex_func.source = vert;
+        desc.vertex_func.entry = kVertEntry;
+        desc.fragment_func.source = frag;
+        desc.fragment_func.entry = kFragEntry;
+    }
     desc.attrs[0].glsl_name = "pos";
     desc.attrs[0].hlsl_sem_name = "POSITION";
     desc.attrs[1].glsl_name = textured ? "uv" : "color";
@@ -154,6 +181,7 @@ sg_shader makeShader(const char *vert, const char *frag, bool textured)
     desc.uniform_blocks[0].size = 64;
     desc.uniform_blocks[0].hlsl_register_b_n = 0;
     desc.uniform_blocks[0].msl_buffer_n = 1; // vertex buffers occupy slot 0 (Metal)
+    desc.uniform_blocks[0].spirv_set0_binding_n = 0;
     desc.uniform_blocks[0].glsl_uniforms[0] =
         sg_glsl_shader_uniform{SG_UNIFORMTYPE_MAT4, 0, "proj"};
     if (textured)
@@ -166,10 +194,12 @@ sg_shader makeShader(const char *vert, const char *frag, bool textured)
         desc.views[0].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
         desc.views[0].texture.hlsl_register_t_n = 0;
         desc.views[0].texture.msl_texture_n = 0;
+        desc.views[0].texture.spirv_set1_binding_n = 0;
         desc.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
         desc.samplers[0].sampler_type = SG_SAMPLERTYPE_FILTERING;
         desc.samplers[0].hlsl_register_s_n = 0;
         desc.samplers[0].msl_sampler_n = 0;
+        desc.samplers[0].spirv_set1_binding_n = 1; // view=0, sampler=1 (unique)
         desc.texture_sampler_pairs[0].stage = SG_SHADERSTAGE_FRAGMENT;
         desc.texture_sampler_pairs[0].view_slot = 0;
         desc.texture_sampler_pairs[0].sampler_slot = 0;
@@ -206,21 +236,13 @@ sg_buffer makeBuffer(size_t bytes, sg_buffer_usage usage, const char *label)
 
 } // namespace
 
-bool initSokol()
+bool initSokol(GLFWwindow *win)
 {
     static bool s_done = false;
     static bool s_ok = false;
     if (s_done)
         return s_ok;
     s_done = true;
-    if (backendNeedsExternalEnvironment())
-    {
-        std::fprintf(stderr,
-                     "[morph-gfx] sokol backend '%s' needs its platform environment "
-                     "glue (phase 3) — sg_setup skipped; Morph OpenGL drives windows\n",
-                     compiledBackendName());
-        return s_ok;
-    }
     if (sg_isvalid())
     {
         s_ok = true;
@@ -231,18 +253,45 @@ bool initSokol()
     desc.environment.defaults.color_format = SG_PIXELFORMAT_RGBA8;
     desc.environment.defaults.depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
     desc.environment.defaults.sample_count = 1;
+    if (backendNeedsExternalEnvironment())
+    {
+        // Native backends: the platform glue creates the device and
+        // fills desc.environment (instance/physical/device/queue for
+        // Vulkan, MTLDevice for Metal, ID3D11Device(+context) for D3D11).
+        static NativeDevice s_device;
+        if (!createNativeEnvironment(desc, s_device, win))
+        {
+            std::fprintf(stderr,
+                         "[morph-gfx] sokol backend '%s' environment creation failed — "
+                         "falling back to Morph OpenGL\n",
+                         compiledBackendName());
+            return s_ok;
+        }
+        s_nativeDevice = &s_device;
+    }
     sg_setup(&desc);
     s_ok = sg_isvalid();
     if (s_ok)
-        std::fprintf(stderr, "[morph-gfx] sokol backend '%s' initialized (parity path)\n",
+        std::fprintf(stderr, "[morph-gfx] sokol backend '%s' initialized\n",
                      compiledBackendName());
     return s_ok;
+}
+
+// Process-wide native device (native backends only; null otherwise).
+NativeDevice *nativeDevice()
+{
+    return s_nativeDevice;
 }
 
 void shutdownSokol()
 {
     if (sg_isvalid())
         sg_shutdown();
+    if (s_nativeDevice)
+    {
+        destroyNativeEnvironment(*s_nativeDevice);
+        s_nativeDevice = nullptr;
+    }
 }
 
 void logCompiledBackend()
@@ -254,7 +303,12 @@ void logCompiledBackend()
     std::fprintf(stderr,
                  "[morph] graphics: sokol backend compiled in (%s)\n",
                  compiledBackendName());
-    initSokol(); // GLCORE parity setup proof; no-op + log for other backends
+    // GLCORE: sg_setup binds to the current GL context — do it now.
+    // Native backends: setup is deferred to initSokolPresent() (first
+    // window), which probes the surface format with a real window
+    // before pipelines are built.
+    if (!backendNeedsExternalEnvironment())
+        initSokol();
 }
 
 // --- SokolRenderer ----------------------------------------------------
@@ -267,7 +321,7 @@ bool SokolRenderer::init()
         return true;
     if (!sg_isvalid())
     {
-        if (!initSokol())
+        if (!initSokol(m_probeWindow))
             return false;
         m_ownSetup = true;
     }
@@ -283,8 +337,17 @@ bool SokolRenderer::init()
 
 bool SokolRenderer::ensurePipelines()
 {
+#if defined(SOKOL_VULKAN)
+    m_solidShader = makeShader(nullptr, nullptr, false,
+                               kSolidVertSpv, sizeof(kSolidVertSpv),
+                               kSolidFragSpv, sizeof(kSolidFragSpv));
+    m_texShader = makeShader(nullptr, nullptr, true,
+                             kTexVertSpv, sizeof(kTexVertSpv),
+                             kTexFragSpv, sizeof(kTexFragSpv));
+#else
     m_solidShader = makeShader(kSolidVert, kSolidFrag, false);
     m_texShader = makeShader(kTexVert, kTexFrag, true);
+#endif
     if (m_solidShader.id == 0 || m_texShader.id == 0)
         return false;
     m_solidPipe = makePipeline(m_solidShader, false);
@@ -646,9 +709,47 @@ sg_image SokolRenderer::imageForDraw(unsigned int tex)
 {
     if (!tex)
         return sg_image{};
+    // Deferred sokol-owned record: materialize (if needed) and return
+    // its image. Handles in this range never reach the wrap path.
+    if (tex >= kSokolTexHandleBase)
+    {
+        if (materialize(tex))
+        {
+            std::lock_guard<std::mutex> lock(m_imageMutex);
+            auto it = m_records.find(tex);
+            if (it != m_records.end() && it->second->image.id != 0)
+                return it->second->image;
+            auto dit = m_dynamicImages.find(tex);
+            if (dit != m_dynamicImages.end())
+                return dit->second;
+        }
+        return sg_image{};
+    }
     auto dit = m_dynamicImages.find(tex);
     if (dit != m_dynamicImages.end())
         return dit->second;
+#if !defined(SOKOL_GLCORE)
+    // Native backends: foreign GL handles (recorded against GLRenderer
+    // during commit) cannot be wrapped. Adopt by value: copy the CPU
+    // pixels from the owning renderer's deferred record into a local
+    // deferred record and draw that. Never reinterpret a GL handle as
+    // an sg_image id (slot-index garbage -> sokol abort).
+    if (m_glSource)
+    {
+        std::vector<unsigned char> pixels;
+        int tw = 0, th = 0;
+        uint64_t gen = 0;
+        if (m_glSource->texturePixels(tex, pixels, tw, th, gen) &&
+            materializeAdopted(tex, gen, pixels, tw, th))
+        {
+            std::lock_guard<std::mutex> lock(m_imageMutex);
+            auto it = m_adopted.find(tex);
+            if (it != m_adopted.end() && it->second.rec->image.id != 0)
+                return it->second.rec->image;
+        }
+    }
+    return sg_image{};
+#endif
     // Wrap cache keyed by Morph handle -> {resolved GL name, wrapper}:
     // a re-upload resolves to a new GL name, so the stale wrapper is
     // destroyed and recreated (the image pool is finite — leaking one
@@ -968,50 +1069,201 @@ unsigned int SokolRenderer::loadTexture(const std::string &path, int &outW, int 
 
 unsigned int SokolRenderer::createTextureRGBA(int w, int h, const unsigned char *rgba)
 {
-    if (w <= 0 || h <= 0 || !rgba || !m_ready)
+    if (w <= 0 || h <= 0 || !rgba)
         return 0;
-    sg_image_desc desc{};
-    desc.width = w;
-    desc.height = h;
-    desc.pixel_format = SG_PIXELFORMAT_RGBA8;
-    desc.data = {rgba, (size_t)w * (size_t)h * 4};
-    sg_image img = sg_make_image(&desc);
-    if (img.id == 0)
-        return 0;
-    m_dynamicImages[img.id] = img;
-    return img.id;
+    // Deferred (record thread): copy pixels into a record; the sg_image
+    // materializes at the next present (flushPendingTextures). Works
+    // before init() too, mirroring GLRenderer's thread split.
+    auto rec = std::make_shared<ImageRecord>();
+    rec->pixels.assign(rgba, rgba + (size_t)w * (size_t)h * 4);
+    rec->w = w;
+    rec->h = h;
+    unsigned int handle;
+    {
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        handle = m_nextHandle++;
+        m_records[handle] = rec;
+        m_dynamicHandles.insert(handle);
+    }
+    if (m_ready)
+        materialize(handle);
+    return handle;
 }
 
 unsigned int SokolRenderer::updateTextureRGBA(unsigned int tex, int w, int h,
                                               const unsigned char *rgba)
 {
-    auto it = m_dynamicImages.find(tex);
-    if (it == m_dynamicImages.end() || w <= 0 || h <= 0 || !rgba)
+    if (w <= 0 || h <= 0 || !rgba)
         return 0;
-    sg_destroy_image(it->second);
-    auto vit = m_views.find(tex);
-    if (vit != m_views.end())
+    std::shared_ptr<ImageRecord> rec;
     {
-        sg_destroy_view(vit->second);
-        m_views.erase(vit);
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        if (!m_dynamicHandles.count(tex))
+            return 0;
+        auto it = m_records.find(tex);
+        if (it == m_records.end())
+            return 0;
+        rec = it->second;
     }
-    m_dynamicImages.erase(it);
-    return createTextureRGBA(w, h, rgba);
+    {
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        rec->pixels.assign(rgba, rgba + (size_t)w * (size_t)h * 4);
+        rec->w = w;
+        rec->h = h;
+        rec->uploaded = false;
+        rec->dead = false;
+    }
+    if (m_ready)
+        materialize(tex);
+    return tex;
 }
 
 void SokolRenderer::releaseDynamicTexture(unsigned int tex)
 {
-    auto it = m_dynamicImages.find(tex);
-    if (it == m_dynamicImages.end())
+    std::shared_ptr<ImageRecord> rec;
+    {
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        if (!m_dynamicHandles.erase(tex))
+            return;
+        auto it = m_records.find(tex);
+        if (it != m_records.end())
+        {
+            rec = it->second;
+            m_records.erase(it);
+        }
+    }
+    if (!rec)
         return;
-    sg_destroy_image(it->second);
-    m_dynamicImages.erase(it);
+    std::lock_guard<std::mutex> lock(m_imageMutex);
+    rec->dead = true;
+    if (rec->image.id != 0)
+    {
+        sg_image img = rec->image;
+        rec->image = sg_image{};
+        sg_destroy_image(img);
+    }
+    m_dynamicImages.erase(tex);
     auto vit = m_views.find(tex);
     if (vit != m_views.end())
     {
         sg_destroy_view(vit->second);
         m_views.erase(vit);
     }
+    rec->pixels.clear();
+    rec->pixels.shrink_to_fit();
+}
+
+bool SokolRenderer::materialize(unsigned int handle)
+{
+    std::shared_ptr<ImageRecord> rec;
+    {
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        auto it = m_records.find(handle);
+        if (it == m_records.end())
+            return false;
+        rec = it->second;
+    }
+    if (!m_ready || rec->dead)
+        return false;
+    {
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        if (rec->uploaded && rec->image.id != 0)
+            return true;
+        if (rec->w <= 0 || rec->h <= 0 || rec->pixels.empty())
+            return false;
+        // Replace any previous image (immutable sg_images). Views of
+        // the old image must go too — they live in m_views by image id,
+        // and materialize() is the present thread, same as draw.
+        if (rec->image.id != 0)
+        {
+            unsigned int oldId = rec->image.id;
+            auto vit = m_views.find(oldId);
+            if (vit != m_views.end())
+            {
+                sg_destroy_view(vit->second);
+                m_views.erase(vit);
+            }
+            m_dynamicImages.erase(oldId);
+            sg_destroy_image(rec->image);
+            rec->image = sg_image{};
+        }
+        sg_image_desc desc{};
+        desc.width = rec->w;
+        desc.height = rec->h;
+        desc.pixel_format = SG_PIXELFORMAT_RGBA8;
+        desc.data = {rec->pixels.data(), rec->pixels.size()};
+        rec->image = sg_make_image(&desc);
+        if (rec->image.id == 0)
+            return false;
+        rec->uploaded = true;
+        rec->pixels.clear();
+        rec->pixels.shrink_to_fit();
+        m_dynamicImages[handle] = rec->image;
+        return true;
+    }
+}
+
+bool SokolRenderer::materializeAdopted(unsigned int foreignTex, uint64_t gen,
+                                       const std::vector<unsigned char> &pixels,
+                                       int w, int h)
+{
+    if (!m_ready || w <= 0 || h <= 0 || pixels.empty())
+        return false;
+    std::shared_ptr<ImageRecord> rec;
+    {
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        auto it = m_adopted.find(foreignTex);
+        if (it != m_adopted.end() && it->second.gen == gen &&
+            it->second.rec->uploaded && it->second.rec->image.id != 0)
+            return true; // already adopted at this generation
+        rec = std::make_shared<ImageRecord>();
+        m_adopted[foreignTex] = AdoptedEntry{rec, gen};
+    }
+    std::lock_guard<std::mutex> lock(m_imageMutex);
+    rec->pixels = pixels;
+    rec->w = w;
+    rec->h = h;
+    rec->uploaded = false;
+    rec->dead = false;
+    if (rec->image.id != 0)
+    {
+        unsigned int oldId = rec->image.id;
+        auto vit = m_views.find(oldId);
+        if (vit != m_views.end())
+        {
+            sg_destroy_view(vit->second);
+            m_views.erase(vit);
+        }
+        sg_destroy_image(rec->image);
+        rec->image = sg_image{};
+    }
+    sg_image_desc desc{};
+    desc.width = w;
+    desc.height = h;
+    desc.pixel_format = SG_PIXELFORMAT_RGBA8;
+    desc.data = {rec->pixels.data(), rec->pixels.size()};
+    rec->image = sg_make_image(&desc);
+    if (rec->image.id == 0)
+        return false;
+    rec->uploaded = true;
+    rec->pixels.clear();
+    rec->pixels.shrink_to_fit();
+    return true;
+}
+
+void SokolRenderer::flushPendingTextures()
+{
+    if (!m_ready)
+        return;
+    std::vector<unsigned int> handles;
+    {
+        std::lock_guard<std::mutex> lock(m_imageMutex);
+        handles.reserve(m_records.size());
+        for (auto &kv : m_records)
+            handles.push_back(kv.first);
+    }
+    for (unsigned int h : handles)
+        materialize(h);
 }
 
 #ifdef MORPH_FEATURE_TRANSFORM

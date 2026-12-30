@@ -170,6 +170,19 @@ public:
         return tex;
     }
 
+    // Copy a deferred texture's CPU pixels (native-backend bridge:
+    // the sokol present adopts Morph GL records by value). False when
+    // the handle is unknown or its pixels were already uploaded/freed.
+    // outGen bumps on every pixel replacement (adoption re-copies only
+    // when it changes).
+    virtual bool texturePixels(unsigned int tex,
+                               std::vector<unsigned char> &outPixels, int &outW,
+                               int &outH, uint64_t &outGen)
+    {
+        (void)tex; (void)outPixels; (void)outW; (void)outH; (void)outGen;
+        return false;
+    }
+
     // Decode `path` again even when a cached texture already exists. The
     // renderer gives the fresh texture its own cache key (returned in
     // `outKey`) so other nodes sharing the path keep their texture. When

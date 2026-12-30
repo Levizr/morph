@@ -225,6 +225,15 @@ impl Compiler {
         if has("MORPH_GFX_SOKOL") {
             srcs.push(runtime_dir.join("gfx/sokol_impl.cpp"));
             srcs.push(runtime_dir.join("gfx/sokol_renderer.cpp"));
+            // Platform glue: exactly one backend TU (compile-time
+            // selected, whole-file guarded by its SOKOL_* define).
+            if has("MORPH_GFX_SOKOL_VULKAN") {
+                srcs.push(runtime_dir.join("gfx/glue_vulkan.cpp"));
+            } else if has("MORPH_GFX_SOKOL_METAL") {
+                srcs.push(runtime_dir.join("gfx/glue_metal.mm"));
+            } else if has("MORPH_GFX_SOKOL_D3D11") {
+                srcs.push(runtime_dir.join("gfx/glue_d3d11.cpp"));
+            }
         }
         // <viewport> runtime (node + texture registry): only when the
         // app uses <viewport>. Same lean-binary rule as the other

@@ -659,6 +659,16 @@ void MorphWindow::windowSizeCb(GLFWwindow *win, int width, int height)
         return;
     self->m_width = width;
     self->m_height = height;
+#ifdef MORPH_SOKOL_PRESENT
+    // Native swapchains are recreated at the new size. Drain the
+    // presenter first (it may be mid-frame on the old surface), then
+    // recreate on this (main) thread.
+    if (morph::gfx::backendIsNative() && self->m_sokolSurfaceLive)
+    {
+        self->drainPresenter();
+        self->ensureSokolSurface(width, height);
+    }
+#endif
     self->requestRepaint();
 }
 
@@ -741,9 +751,19 @@ void MorphWindow::windowFocusCb(GLFWwindow *win, int focused)
 MorphWindow::MorphWindow(const std::string &title, int width, int height, bool visible)
     : m_title(title), m_width(width), m_height(height), m_visible(visible)
 {
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+#ifdef MORPH_SOKOL_PRESENT
+    // Native sokol backends (Metal/D3D11/Vulkan): GLFW creates a plain
+    // window (no GL context); the platform glue builds the swapchain.
+    // GLCORE keeps the GL hints below (shared context).
+    if (morph::gfx::backendIsNative())
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    else
+#endif
+    {
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    }
     // Created-but-hidden windows (WindowManager::open shows them later):
     // the hint must be set before glfwCreateWindow — hiding after the
     // fact flashes a visible frame.
@@ -764,8 +784,19 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
     GLFWwindow* prevContext = glfwGetCurrentContext();
     if (m_handle)
     {
-        glfwMakeContextCurrent(m_handle);
-        gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress));
+#ifdef MORPH_SOKOL_PRESENT
+        const bool nativeBackend = morph::gfx::backendIsNative();
+#else
+        const bool nativeBackend = false;
+#endif
+        if (!nativeBackend)
+        {
+            glfwMakeContextCurrent(m_handle);
+            gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress));
+        }
+        // (Native backends have no GL context on this thread; the block
+        // below is callback registration only, plus GL calls gated on
+        // !nativeBackend where a context is required.)
         // No vsync blocking on the UI thread: glfwSwapBuffers with
         // interval 1 parks the caller until the next refresh, which
         // stalls input processing behind every present (slider drags
@@ -775,7 +806,8 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
         // the pump paces iterations via glfwWaitEventsTimeout, and
         // the compositor vsyncs the final image — so interval 0
         // cannot spin, and input is never queued behind a swap.
-        glfwSwapInterval(0);
+        if (!nativeBackend)
+            glfwSwapInterval(0);
         glfwSetWindowUserPointer(m_handle, this);
         // Input callbacks register only for features that need them —
         // unregistered handlers GC-drop with the callbacks that reference
@@ -806,11 +838,20 @@ MorphWindow::MorphWindow(const std::string &title, int width, int height, bool v
 #ifdef MORPH_FEATURE_DIALOG
         morph::installDialogBackend();
 #endif
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        if (!nativeBackend)
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 #ifdef MORPH_GFX_SOKOL
-        // Context is current here: the GLCORE parity backend's sg_setup
-        // binds to it. Other backends log + skip (phase 3 glue).
+        // GLCORE: context is current here (sg_setup binds to it).
+        // Native backends: device creation needs no context.
         morph::gfx::logCompiledBackend();
+#endif
+#ifdef MORPH_SOKOL_PRESENT
+        if (nativeBackend)
+        {
+            initSokolPresent();
+            if (m_sokolReady)
+                ensureSokolSurface(width, height);
+        }
 #endif
 #ifdef MORPH_FEATURE_CURSOR
         m_handCursor = glfwCreateStandardCursor(GLFW_HAND_CURSOR);
@@ -1012,15 +1053,27 @@ MorphWindow::~MorphWindow()
     // it may be mid-present using members being destroyed here.
     stopPresenter();
     stopCompositor();
+#ifdef MORPH_SOKOL_PRESENT
+    if (m_sokolSurfaceLive)
+    {
+        if (auto *dev = morph::gfx::nativeDevice())
+            morph::gfx::destroyNativeSurface(*dev, m_sokolSurface);
+        m_sokolSurfaceLive = false;
+    }
+#endif
     if (m_handle)
     {
         // The renderer's GL names live in this window's context only —
         // release them here, while it is current. Deleting them later
         // (member destruction) or on a foreign context would free the
         // surviving windows' same-numbered objects.
-        glfwMakeContextCurrent(m_handle);
 #ifdef MORPH_SOKOL_PRESENT
+        // Native backends have no GL context on this window.
+        if (!morph::gfx::backendIsNative())
+            glfwMakeContextCurrent(m_handle);
         m_sokolRenderer.shutdown();
+#else
+        glfwMakeContextCurrent(m_handle);
 #endif
         m_renderer.shutdown();
 #ifdef MORPH_RENDERER_FORGE
@@ -1852,28 +1905,52 @@ void MorphWindow::renderNode(Renderer &r, const RenderFrame *frame, int nodeIdx,
 }
 
 #ifdef MORPH_SOKOL_PRESENT
-// One-time sokol setup on the main thread (window context current
-// there), before the presenter takes over the context. Tried-once latch:
-// setup failure leaves m_sokolReady false and every present falls
-// through to the Morph GL path (threaded flash) instead.
+// One-time sokol setup on the main thread (window context current there
+// for GLCORE; irrelevant for native backends), before the presenter
+// takes over. Tried-once latch: setup failure leaves m_sokolReady false
+// and every present falls through to the Morph GL path (threaded flash)
+// instead.
 void MorphWindow::initSokolPresent()
 {
     if (m_sokolTried)
         return;
     m_sokolTried = true;
+    // Native backends probe the surface format from this window before
+    // pipelines are built (sg_setup inside init()).
+    m_sokolRenderer.setProbeWindow(m_handle);
     m_sokolReady = m_sokolRenderer.init();
     std::fprintf(stderr,
                  "[morph-gfx] sokol present %s — %s\n",
-                 m_sokolReady ? "active (glcore)" : "unavailable",
-                 m_sokolReady ? "Morph OpenGL loader/context shared"
+                 m_sokolReady ? "active" : "unavailable",
+                 m_sokolReady ? morph::gfx::compiledBackendName()
                               : "falling back to Morph OpenGL path");
 }
 
-// Presenter-thread sokol present (job kind 3): context is current on
-// this thread. Wrapped GL textures (viewport registry + img nodes,
-// recorded as deferred GLRenderer handles during commit) must exist as
-// real GL textures before sokol wraps them; imageForDraw() also flushes
-// lazily per texture, this sweeps every pending record up front.
+// (Re)create the native swapchain surface at (w,h). Main thread only
+// (constructor + resize callback); the presenter must be drained first
+// by callers when a surface is already live.
+void MorphWindow::ensureSokolSurface(int w, int h)
+{
+    if (!morph::gfx::backendIsNative() || !m_sokolReady || !m_handle)
+        return;
+    auto *dev = morph::gfx::nativeDevice();
+    if (!dev)
+        return;
+    if (m_sokolSurfaceLive)
+    {
+        morph::gfx::destroyNativeSurface(*dev, m_sokolSurface);
+        m_sokolSurfaceLive = false;
+    }
+    m_sokolSurfaceLive = morph::gfx::makeNativeSurface(m_handle, *dev, w, h,
+                                                       m_sokolSurface);
+    if (!m_sokolSurfaceLive)
+        std::fprintf(stderr, "[morph-gfx] native surface creation failed\n");
+}
+
+// Presenter-thread sokol present (job kind 3). GLCORE: context current
+// on this thread; wrapped GL textures are flushed before wrapping.
+// Native backends: no context — acquire the swapchain image, render
+// into it, present via the glue.
 void MorphWindow::presentSokolFrame(RenderFrame *frame, int w, int h,
                                     const float clear[4])
 {
@@ -1883,19 +1960,43 @@ void MorphWindow::presentSokolFrame(RenderFrame *frame, int w, int h,
     else if (!frame)
         m_frameChannel.waitForInterpolation();
 
-    sg_swapchain sc{};
-    sc.invalid = false;
-    sc.width = w;
-    sc.height = h;
-    sc.sample_count = 1;
-    sc.color_format = SG_PIXELFORMAT_RGBA8;
-    sc.depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
-    sc.gl.framebuffer = 0;
+    const bool nativeBackend = morph::gfx::backendIsNative();
     sg_pass pass{};
-    pass.swapchain = sc;
-
-    m_sokolRenderer.setGlTextureSource(&m_renderer);
-    m_renderer.flushPendingTextures();
+    if (nativeBackend)
+    {
+        auto *dev = morph::gfx::nativeDevice();
+        if (!dev || !m_sokolSurfaceLive)
+            return;
+        if (m_sokolSurface.width != w || m_sokolSurface.height != h)
+        {
+            // Size changed under us (resize raced the presenter):
+            // skip this frame; the resize callback recreates.
+            return;
+        }
+        if (!morph::gfx::acquireNextImage(*dev, m_sokolSurface))
+            return; // OUT_OF_DATE: recreation happens on resize cb
+        pass.swapchain = m_sokolSurface.swapchain;
+        // Native present adopts GL records by value (no GL context to
+        // flush/wrap through).
+        m_sokolRenderer.setGlTextureSource(&m_renderer);
+    }
+    else
+    {
+        sg_swapchain sc{};
+        sc.invalid = false;
+        sc.width = w;
+        sc.height = h;
+        sc.sample_count = 1;
+        sc.color_format = SG_PIXELFORMAT_RGBA8;
+        sc.depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
+        sc.gl.framebuffer = 0;
+        pass.swapchain = sc;
+        // Wrapped GL textures (viewport registry + img nodes, recorded
+        // as deferred GLRenderer handles during commit) must exist as
+        // real GL textures before sokol wraps them.
+        m_sokolRenderer.setGlTextureSource(&m_renderer);
+        m_renderer.flushPendingTextures();
+    }
 
     m_sokolRenderer.setClearColor(clear[0], clear[1], clear[2], clear[3]);
     m_sokolRenderer.setFBHeight(h);
@@ -1910,8 +2011,19 @@ void MorphWindow::presentSokolFrame(RenderFrame *frame, int w, int h,
         }
     }
     m_sokolRenderer.present(pass, w, h);
-    maybeScreenshot();
-    glfwSwapBuffers(m_handle);
+    if (nativeBackend)
+    {
+        auto *dev = morph::gfx::nativeDevice();
+        // Screenshot hook is GL-readback based; native backends skip it
+        // (no GL context on this thread).
+        if (dev)
+            morph::gfx::presentNativeSurface(*dev, m_sokolSurface);
+    }
+    else
+    {
+        maybeScreenshot();
+        glfwSwapBuffers(m_handle);
+    }
 }
 #endif
 
@@ -2048,7 +2160,10 @@ void MorphWindow::acquireMainGlContext()
         m_presentSuspended = true;
     }
     drainPresenter();
-    glfwMakeContextCurrent(m_handle);
+#ifdef MORPH_SOKOL_PRESENT
+    if (!morph::gfx::backendIsNative())
+#endif
+        glfwMakeContextCurrent(m_handle);
 }
 
 void MorphWindow::releaseMainGlContext()
@@ -2142,7 +2257,15 @@ void MorphWindow::presenterLoop()
                     m_presentingFrame = frame;
                 }
             }
-            glfwMakeContextCurrent(m_handle);
+#ifdef MORPH_SOKOL_PRESENT
+            // Native backends have no GL context to make current.
+            const bool sokolNative =
+                kind == 3 && morph::gfx::backendIsNative();
+#else
+            const bool sokolNative = false;
+#endif
+            if (!sokolNative)
+                glfwMakeContextCurrent(m_handle);
             if (kind == 1)
                 presentBlankFlash(w, h);
             else if (kind == 2)
@@ -2161,7 +2284,8 @@ void MorphWindow::presenterLoop()
 #endif
             else
                 presentFlashFrame(frame, {}, w, h, clear);
-            glfwMakeContextCurrent(nullptr);
+            if (!sokolNative)
+                glfwMakeContextCurrent(nullptr);
         }
 
         {
@@ -2478,6 +2602,22 @@ void MorphWindow::render(std::function<void(GLRenderer &, DirtyStats &)> overlay
 {
     if (!m_handle)
         return;
+#ifdef MORPH_SOKOL_PRESENT
+    // Native sokol backends have no GL context: the legacy GL path
+    // (incl. dev overlays drawn through GLRenderer) cannot run here.
+    // Redirect to the threaded sokol present; overlays are a later
+    // phase for native backends.
+    if (morph::gfx::backendIsNative())
+    {
+        initSokolPresent();
+        if (m_sokolReady)
+        {
+            ensurePresenterStarted();
+            postPresentJob(3);
+            return;
+        }
+    }
+#endif
     // Legacy single-threaded path: suspend+drain the presenter and
     // bind the context here (released at the tail via
     // releaseMainGlContext below).

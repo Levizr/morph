@@ -197,10 +197,25 @@ driver code is identical on Morph's OpenGL and on sokol.
    The sokol present now runs on the presenter thread (kind 3) like
    flash — main-thread commit coordination (suspension gate, frame-
    buffer backpressure) is shared, not bypassed.
-3. **Native backends:** Metal glue, then D3D11 glue (define swap only —
-   renderer code unchanged). Vulkan entry allowed but warned
-   experimental; native WebGPU deferred.
-   *Gate: same probe suite per OS.*
+3. **Native backends:** ✅ **Glue landed for all three** (`runtime/cpp/gfx/
+   glue_vulkan.cpp`, `glue_metal.mm`, `glue_d3d11.cpp` behind
+   `native_surface.h`): process device + per-window swapchain surfaces,
+   `GLFW_NO_API` windows, acquire/present wired through the presenter
+   (job kind 3 shared with GLCORE). Renderer code unchanged except
+   deferred texture records (thread-safe create at record, materialize
+   at present) and generated SPIR-V shaders for Vulkan.
+   **Vulkan verified end-to-end on this machine** (Lavapipe software
+   device): correct pixels, validation-clean except a benign
+   bufferDeviceAddress note. Key requirements discovered: descriptor
+   buffers + synchronization2 + dynamic rendering features must be
+   *queried and enabled* (clean OpenGL fallback when absent); the
+   swapchain format must match the environment default (probed from
+   the first surface); acquire signals `present_complete`, sokol's
+   submit waits it and signals `render_finished`, present waits that.
+   Metal/D3D11 glue is written to the same contract but **not yet
+   runtime-verified** (no macOS/Windows host available here) — first
+   run on those OSes should be treated as bring-up.
+   Native WebGPU remains deferred.
 4. **`<viewport>`** end-to-end (driver + texture forms) on both the
    OpenGL and sokol paths. ✅ **Done (GLCORE parity backend):** driver
    form records ops at commit time (`ctx.fillRect`/`fillTexture`) or
@@ -222,7 +237,7 @@ driver code is identical on Morph's OpenGL and on sokol.
 | Morph's own OpenGL renderer (`flash`/`forge`) | ✅ Shipped |
 | `graphics` fallback-chain config | ✅ Phase 1 done: parse/resolve/validate + build gating (`morph-config`, feature defines, morph-build TU/lib gating). Runtime selection arrives with the renderer wiring below |
 | sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` in `runtime/cpp/gfx/` (batched solid/textured quads, FreeType text mirroring GLRenderer, gradient strips, layered shadows) — presents windows when a sokol backend heads the chain (GLCORE parity today; Metal/D3D11/Vulkan glue is Phase 3) |
-| Metal / D3D11 / WebGPU / Vulkan backends | ❌ Not started |
+| Metal / D3D11 / WebGPU / Vulkan backends | ⚠️ Glue shipped for Metal/D3D11/Vulkan; **Vulkan verified** (Lavapipe), Metal/D3D11 await first run on their OSes; WebGPU deferred |
 | `<viewport>` texture registry | ✅ Shipped (see Viewport doc) — driver + texture forms on Morph OpenGL and sokol GLCORE |
 
 ## Open decisions

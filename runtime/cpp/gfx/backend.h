@@ -50,14 +50,20 @@ inline constexpr const char *compiledBackendName()
     return "unknown";
 }
 
-// True when the compiled sokol backend can be set up with default
-// environment values (GLCORE/DUMMY share the current GL context). Metal,
-// D3D11, WebGPU, and Vulkan need externally created device/instance
-// objects from the per-OS surface glue (graphics phase 3) — initSokol()
-// logs that and returns false there instead of calling sg_setup blind.
+// True when the compiled sokol backend shares the current GL context
+// (GLCORE). Native backends (Metal/D3D11/Vulkan) need their own
+// device + per-window swapchain surfaces from the platform glue
+// (native_surface.h) and GLFW_NO_API windows.
 inline constexpr bool backendNeedsExternalEnvironment()
 {
     return compiledBackend() != BackendKind::SokolGLCore;
+}
+
+inline constexpr bool backendIsNative()
+{
+    return compiledBackend() == BackendKind::SokolMetal ||
+           compiledBackend() == BackendKind::SokolDirectX11 ||
+           compiledBackend() == BackendKind::SokolVulkan;
 }
 
 // One-time startup diagnostic (called under #ifdef MORPH_GFX_SOKOL from
@@ -65,14 +71,20 @@ inline constexpr bool backendNeedsExternalEnvironment()
 // Defined in sokol_renderer.cpp — never linked into OpenGL-only builds.
 void logCompiledBackend();
 
-// sg_setup()/sg_shutdown() lifecycle for the GLCORE parity backend.
-// Returns false (with a log line) for backends that still need their
-// platform glue. Phase 1: validates the vendored sokol build + backend
-// selection end-to-end (compile + link + setup) without touching window
-// creation — Morph windows are still Morph-OpenGL driven until
-// SokolRenderer wiring (graphics phase 2).
-bool initSokol();
+// sg_setup()/sg_shutdown() lifecycle. GLCORE uses the current GL
+// context; native backends go through native_surface.h glue.
+// `win` (native probe window, may be null) lets the glue match the
+// surface color format before pipelines are built against it.
+// (::GLFWwindow — the global GLFW type, declared in native_surface.h
+// users include it there; a bare declaration here would name a nested
+// morph::gfx::GLFWwindow instead.)
+bool initSokol(::GLFWwindow *win = nullptr);
 void shutdownSokol();
+
+// Process-wide native device for native backends (null on GLCORE).
+// Defined in sokol_renderer.cpp; storage owned there.
+struct NativeDevice;
+NativeDevice *nativeDevice();
 
 } // namespace morph::gfx
 

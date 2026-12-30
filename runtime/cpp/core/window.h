@@ -14,12 +14,15 @@
 #include "compositor.h"
 #include "../renderers/renderer.h"
 #include "render_frame.h"
-#if defined(MORPH_GFX_SOKOL_GLCORE) && defined(MORPH_GFX_SOKOL_FIRST)
-// Sokol-present builds only (chain head is sokol's OpenGL backend): the
-// window presents through SokolRenderer on the shared GLFW GL context.
-// Every other build — including sokol compiled-but-not-first — keeps the
-// Morph GLRenderer path exactly as before.
+#if defined(MORPH_GFX_SOKOL) && defined(MORPH_GFX_SOKOL_FIRST)
+// Sokol-present builds only (chain head is a sokol backend): the window
+// presents through SokolRenderer — on the shared GLFW GL context for
+// GLCORE, or through a native swapchain surface (GLFW_NO_API windows)
+// for Metal/D3D11/Vulkan. Every other build — including sokol
+// compiled-but-not-first — keeps the Morph GLRenderer path exactly as
+// before.
 #include "gfx/sokol_renderer.h"
+#include "gfx/native_surface.h"
 #define MORPH_SOKOL_PRESENT 1
 #endif
 
@@ -58,14 +61,17 @@ class MorphWindow
     morph::gfx::SokolRenderer m_sokolRenderer;
     bool m_sokolTried = false;
     bool m_sokolReady = false;
-    // Sokol present (flash-style full redraw) on the shared GL context,
-    // executed on the render-thread presenter (job kind 3) like flash.
-    // initSokolPresent() runs once on the main thread (context current
-    // there) before the presenter starts; presentSokolFrame() runs on
-    // the presenter with the context current. Defined under
-    // MORPH_SOKOL_PRESENT.
+    // Sokol present (flash-style full redraw), executed on the
+    // render-thread presenter (job kind 3) like flash. initSokolPresent()
+    // runs once on the main thread before the presenter starts;
+    // presentSokolFrame() runs on the presenter. GLCORE shares the GL
+    // context; native backends present through m_sokolSurface.
+    // Defined under MORPH_SOKOL_PRESENT.
     void initSokolPresent();
     void presentSokolFrame(RenderFrame *frame, int w, int h, const float clear[4]);
+    morph::gfx::NativeSurface m_sokolSurface;
+    bool m_sokolSurfaceLive = false;
+    void ensureSokolSurface(int w, int h); // main thread (ctor/resize)
 #endif
     Compositor *m_compositor = nullptr;
 
