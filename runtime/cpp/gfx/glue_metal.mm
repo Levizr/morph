@@ -13,7 +13,7 @@
 
 namespace morph::gfx {
 
-bool createNativeEnvironment(sg_desc &desc, NativeDevice &out)
+bool createNativeEnvironment(sg_desc &desc, NativeDevice &out, GLFWwindow *)
 {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device)

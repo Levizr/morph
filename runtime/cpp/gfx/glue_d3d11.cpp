@@ -31,7 +31,7 @@ void releaseVoid(void *&p)
 
 } // namespace
 
-bool createNativeEnvironment(sg_desc &desc, NativeDevice &out)
+bool createNativeEnvironment(sg_desc &desc, NativeDevice &out, GLFWwindow *)
 {
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
     D3D_FEATURE_LEVEL got{};
@@ -76,18 +76,14 @@ bool makeNativeSurface(GLFWwindow *win, const NativeDevice &dev, int w, int h,
     if (!win || w <= 0 || h <= 0)
         return false;
     ID3D11Device *device = (ID3D11Device *)dev.d3dDevice;
-    IDXGIDevice *dxgiDevice = nullptr;
-    if (!SUCCEEDED_HR(device->QueryInterface(__uuidof(IDXGIDevice),
-                                             (void **)&dxgiDevice)))
-        return false;
-    IDXGIAdapter *adapter = nullptr;
-    dxgiDevice->GetAdapter(&adapter);
-    IDXGIFactory *factory = nullptr;
-    if (adapter)
-        adapter->GetParent(__uuidof(IDXGIFactory), (void **)&factory);
-    if (dxgiDevice) dxgiDevice->Release();
-    if (adapter) adapter->Release();
-    if (!factory)
+    // Canonical factory creation (as in MS samples): CreateDXGIFactory1
+    // returns a factory guaranteed compatible with the device's DXGI
+    // implementation. Walking device->adapter->parent instead can hand
+    // back a factory from a different DXGI implementation than the
+    // device's (observed under Wine/DXVK: CreateSwapChain UNSUPPORTED).
+    IDXGIFactory1 *factory = nullptr;
+    if (!SUCCEEDED_HR(CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+                                         (void **)&factory)) || !factory)
         return false;
 
     DXGI_SWAP_CHAIN_DESC sd{};

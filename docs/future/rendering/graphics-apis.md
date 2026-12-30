@@ -212,9 +212,21 @@ driver code is identical on Morph's OpenGL and on sokol.
    swapchain format must match the environment default (probed from
    the first surface); acquire signals `present_complete`, sokol's
    submit waits it and signals `render_finished`, present waits that.
-   Metal/D3D11 glue is written to the same contract but **not yet
-   runtime-verified** (no macOS/Windows host available here) — first
-   run on those OSes should be treated as bring-up.
+   **D3D11 verified under Wine 10 + DXVK** (this machine's Intel HD 2000
+   caps OpenGL at 3.3, so WineD3D cannot offer FL 11.0; DXVK→Lavapipe
+   was used instead): glue device/swapchain/clear/present and a full
+   sokol triangle with Morph's exact HLSL solid pipeline both produced
+   exact pixels; the BGRA8 backbuffer declared as RGBA8 is harmless in
+   practice (sokol renders into the provided RTV, DXGI presents by
+   texture format). The spike caught two real glue bugs, both fixed:
+   `createNativeEnvironment` was defined with 2 params in the D3D11 and
+   Metal TUs (an overload the 3-arg caller never links), and swapchain
+   factory acquisition now uses canonical `CreateDXGIFactory1` instead
+   of walking device→adapter→parent. Metal glue shares the signature
+   fix but remains **uncompiled/unverified** (no macOS host) — first
+   run there is bring-up. Spike harness lives in
+   `temp/mingw-spike/spike/` (gitignored; LLVM-MinGW cross build +
+   DXVK DLLs in the Wine prefix, overrides `d3d11=n;dxgi=n`).
    Native WebGPU remains deferred.
 4. **`<viewport>`** end-to-end (driver + texture forms) on both the
    OpenGL and sokol paths. ✅ **Done (GLCORE parity backend):** driver
@@ -237,7 +249,7 @@ driver code is identical on Morph's OpenGL and on sokol.
 | Morph's own OpenGL renderer (`flash`/`forge`) | ✅ Shipped |
 | `graphics` fallback-chain config | ✅ Phase 1 done: parse/resolve/validate + build gating (`morph-config`, feature defines, morph-build TU/lib gating). Runtime selection arrives with the renderer wiring below |
 | sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` in `runtime/cpp/gfx/` (batched solid/textured quads, FreeType text mirroring GLRenderer, gradient strips, layered shadows) — presents windows when a sokol backend heads the chain (GLCORE parity today; Metal/D3D11/Vulkan glue is Phase 3) |
-| Metal / D3D11 / WebGPU / Vulkan backends | ⚠️ Glue shipped for Metal/D3D11/Vulkan; **Vulkan verified** (Lavapipe), Metal/D3D11 await first run on their OSes; WebGPU deferred |
+| Metal / D3D11 / WebGPU / Vulkan backends | ⚠️ Glue shipped for Metal/D3D11/Vulkan; **Vulkan verified** (Lavapipe), **D3D11 verified under Wine+DXVK** (2 glue bugs found+fixed), Metal uncompiled/unverified pending a macOS run; WebGPU deferred |
 | `<viewport>` texture registry | ✅ Shipped (see Viewport doc) — driver + texture forms on Morph OpenGL and sokol GLCORE |
 
 ## Open decisions
