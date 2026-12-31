@@ -34,6 +34,9 @@ namespace morph::gfx {
 
 namespace {
 NativeDevice *s_nativeDevice = nullptr;
+// Environment default color format captured at sg_setup time (glue may
+// probe a non-RGBA8 swapchain format, e.g. BGRA8 on Vulkan).
+sg_pixel_format s_defaultColorFormat = SG_PIXELFORMAT_RGBA8;
 } // namespace
 
 namespace {
@@ -269,6 +272,10 @@ bool initSokol(GLFWwindow *win)
         }
         s_nativeDevice = &s_device;
     }
+    // Pipelines are built against the environment default color format
+    // (probed from the swapchain surface on Vulkan — BGRA8 there);
+    // remember it so offscreen images (forge surface) match.
+    s_defaultColorFormat = desc.environment.defaults.color_format;
     sg_setup(&desc);
     s_ok = sg_isvalid();
     if (s_ok)
@@ -282,6 +289,17 @@ NativeDevice *nativeDevice()
 {
     return s_nativeDevice;
 }
+
+#if defined(SOKOL_GLCORE) || defined(SOKOL_WGPU)
+// No platform glue TU is compiled for the GLCORE parity backend (or
+// deferred WebGPU): morph-build links glue only for Vulkan/Metal/D3D11.
+// The native-surface lifecycle is a no-op here — callers only reach
+// these when a native device exists, which never happens on this
+// backend (stubs keep the symbols defined for the unconditional
+// teardown calls in shutdownSokol()/MorphWindow).
+void destroyNativeSurface(const NativeDevice &, NativeSurface &) {}
+void destroyNativeEnvironment(NativeDevice &) {}
+#endif
 
 void shutdownSokol()
 {
@@ -398,6 +416,21 @@ void SokolRenderer::shutdown()
     m_imageCache.clear();
     m_glWrapped.clear();
     m_views.clear();
+    if (m_surfColorView.id) sg_destroy_view(m_surfColorView);
+    if (m_surfDepthView.id) sg_destroy_view(m_surfDepthView);
+    if (m_surfImage.id) sg_destroy_image(m_surfImage);
+    if (m_surfDepth.id) sg_destroy_image(m_surfDepth);
+    if (m_blitBuf.id) sg_destroy_buffer(m_blitBuf);
+    if (m_blitStage.id) sg_destroy_buffer(m_blitStage);
+    if (m_blitSampler.id) sg_destroy_sampler(m_blitSampler);
+    m_surfImage = {};
+    m_surfDepth = {};
+    m_surfColorView = {};
+    m_surfDepthView = {};
+    m_blitBuf = {};
+    m_blitStage = {};
+    m_blitSampler = {};
+    m_surfW = m_surfH = 0;
     if (m_solidBuf.id) sg_destroy_buffer(m_solidBuf);
     if (m_texBuf.id) sg_destroy_buffer(m_texBuf);
     if (m_solidStage.id) sg_destroy_buffer(m_solidStage);
@@ -881,13 +914,8 @@ bool SokolRenderer::ensureBuffer(sg_buffer &buf, sg_buffer &staging,
     return buf.id != 0 && staging.id != 0;
 }
 
-void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
+void SokolRenderer::prepareFrame(int fbW, int fbH)
 {
-    if (!m_ready || fbW <= 0 || fbH <= 0)
-    {
-        discardFrame();
-        return;
-    }
 #if defined(SOKOL_GLCORE)
     // The Morph GL path shares this context (commit-phase texture loads,
     // atlas uploads) and never drains glGetError; sokol's debug asserts
@@ -924,13 +952,6 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
     // GL_INVALID_VALUE errors on pending handles; sokol's debug asserts
     // in create/destroy paths check error state too, so drain there.)
     sg_reset_state_cache();
-    auto glProbe = [](const char *stage) {
-        GLenum e = glGetError();
-        if (e != GL_NO_ERROR)
-            std::fprintf(stderr, "[morph-gfx] GL error 0x%x after %s\n", e, stage);
-    };
-#else
-    auto glProbe = [](const char *) {};
 #endif
     // Ortho projection, top-left origin (same convention as MorphWindow::ortho).
     const float l = 0.0f, r = (float)fbW, b = (float)fbH, t = 0.0f;
@@ -941,6 +962,31 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
         -(r + l) / (r - l), -(t + b) / (t - b), 0, 1.0f,
     };
     memcpy(m_proj, proj, sizeof(m_proj));
+#if defined(SOKOL_D3D11)
+    // sokol's D3D11 backend uploads std140 mat4 uniforms transposed
+    // relative to the GLSL-authored m_proj: without this, ortho quads
+    // shear into the bottom-right quadrant (identity-proj spikes hide
+    // it; verified under Wine+DXVK with a textured quad).
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+            m_projUpload[j * 4 + i] = m_proj[i * 4 + j];
+    m_projUploadPtr = m_projUpload;
+#else
+    m_projUploadPtr = m_proj;
+#endif
+}
+
+bool SokolRenderer::uploadBatches()
+{
+#if defined(SOKOL_GLCORE)
+    auto glProbe = [](const char *stage) {
+        GLenum e = glGetError();
+        if (e != GL_NO_ERROR)
+            std::fprintf(stderr, "[morph-gfx] GL error 0x%x after %s\n", e, stage);
+    };
+#else
+    auto glProbe = [](const char *) {};
+#endif
 
     // Uploads (staging write-transient + copy — the pinned sokol's pattern;
     // writes must precede the copies that consume each staging buffer).
@@ -951,8 +997,7 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
         if (!ensureBuffer(m_solidBuf, m_solidStage, m_solidCap, m_quads.size(),
                           sizeof(QuadVert), "morph-solid-vb"))
         {
-            discardFrame();
-            return;
+            return false;
         }
         sg_write_buffer_desc wd{};
         wd.src.data = {m_quads.data(), m_quads.size() * sizeof(QuadVert)};
@@ -964,8 +1009,7 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
         if (!ensureBuffer(m_texBuf, m_texStage, m_texCap, m_texQuads.size(),
                           sizeof(TexVert), "morph-tex-vb"))
         {
-            discardFrame();
-            return;
+            return false;
         }
         sg_write_buffer_desc wd{};
         wd.src.data = {m_texQuads.data(), m_texQuads.size() * sizeof(TexVert)};
@@ -998,28 +1042,29 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
         if (cmd.textured)
             viewFor(cmd.image);
     }
-#if defined(SOKOL_D3D11)
-    // sokol's D3D11 backend uploads std140 mat4 uniforms transposed
-    // relative to the GLSL-authored m_proj: without this, ortho quads
-    // shear into the bottom-right quadrant (identity-proj spikes hide
-    // it; verified under Wine+DXVK with a textured quad).
-    float projUpload[16];
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++)
-            projUpload[j * 4 + i] = m_proj[i * 4 + j];
-    const float *projPtr = projUpload;
+    return true;
+}
+
+void SokolRenderer::drawBatches(const sg_pass &pass, const int *scissor)
+{
+#if defined(SOKOL_GLCORE)
+    auto glProbe = [](const char *stage) {
+        GLenum e = glGetError();
+        if (e != GL_NO_ERROR)
+            std::fprintf(stderr, "[morph-gfx] GL error 0x%x after %s\n", e, stage);
+    };
 #else
-    const float *projPtr = m_proj;
+    auto glProbe = [](const char *) {};
 #endif
     sg_pass p = pass;
-    p.action.colors[0].load_action = SG_LOADACTION_CLEAR;
-    p.action.colors[0].clear_value = sg_color{m_clear[0], m_clear[1], m_clear[2], m_clear[3]};
     sg_begin_pass(&p);
+    if (scissor)
+        sg_apply_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3], true);
     glProbe("begin_pass");
     for (const Cmd &cmd : m_cmds)
     {
         // Uniforms must follow sg_apply_pipeline (sokol validation).
-        sg_range projRange{projPtr, sizeof(m_proj)};
+        sg_range projRange{m_projUploadPtr, sizeof(m_proj)};
         sg_bindings bind{};
         if (!cmd.textured)
         {
@@ -1047,8 +1092,179 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
         }
     }
     sg_end_pass();
+    // No commit/discard here: multi-pass callers (forge) commit once for
+    // the whole frame via commitBatches() and discard when done.
+}
+
+void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
+{
+    if (!m_ready || fbW <= 0 || fbH <= 0)
+    {
+        discardFrame();
+        return;
+    }
+    prepareFrame(fbW, fbH);
+    if (!uploadBatches())
+    {
+        discardFrame();
+        return;
+    }
+    sg_pass p = pass;
+    p.action.colors[0].load_action = SG_LOADACTION_CLEAR;
+    p.action.colors[0].clear_value = sg_color{m_clear[0], m_clear[1], m_clear[2], m_clear[3]};
+    drawBatches(p, nullptr);
     sg_commit();
     discardFrame();
+}
+
+bool SokolRenderer::ensureSurfaceImage(int w, int h, bool *recreated)
+{
+    if (recreated)
+        *recreated = false;
+    if (!m_ready || w <= 0 || h <= 0)
+        return false;
+    if (m_surfImage.id && m_surfW == w && m_surfH == h)
+        return true;
+    if (m_surfColorView.id)
+    {
+        sg_destroy_view(m_surfColorView);
+        m_surfColorView = {};
+    }
+    if (m_surfDepthView.id)
+    {
+        sg_destroy_view(m_surfDepthView);
+        m_surfDepthView = {};
+    }
+    if (m_surfImage.id)
+    {
+        m_views.erase(m_surfImage.id);
+        sg_destroy_image(m_surfImage);
+        m_surfImage = {};
+    }
+    if (m_surfDepth.id)
+    {
+        m_views.erase(m_surfDepth.id);
+        sg_destroy_image(m_surfDepth);
+        m_surfDepth = {};
+    }
+    sg_image_desc cd{};
+    cd.width = w;
+    cd.height = h;
+    cd.pixel_format = s_defaultColorFormat;
+    cd.usage.color_attachment = true;
+    cd.label = "morph-forge-surface";
+    m_surfImage = sg_make_image(&cd);
+    sg_image_desc dd{};
+    dd.width = w;
+    dd.height = h;
+    dd.pixel_format = SG_PIXELFORMAT_DEPTH_STENCIL;
+    dd.usage.depth_stencil_attachment = true;
+    dd.label = "morph-forge-surface-depth";
+    m_surfDepth = sg_make_image(&dd);
+    m_surfW = w;
+    m_surfH = h;
+    // Typed attachment views (distinct from texture views in this sokol).
+    sg_view_desc cvd{};
+    cvd.color_attachment.image = m_surfImage;
+    m_surfColorView = sg_make_view(&cvd);
+    sg_view_desc dvd{};
+    dvd.depth_stencil_attachment.image = m_surfDepth;
+    m_surfDepthView = sg_make_view(&dvd);
+    if (recreated)
+        *recreated = true;
+    return sg_query_image_state(m_surfImage) == SG_RESOURCESTATE_VALID &&
+           sg_query_image_state(m_surfDepth) == SG_RESOURCESTATE_VALID &&
+           sg_query_view_state(m_surfColorView) == SG_RESOURCESTATE_VALID &&
+           sg_query_view_state(m_surfDepthView) == SG_RESOURCESTATE_VALID;
+}
+
+sg_pass SokolRenderer::surfacePass(sg_load_action load, const float clearColor[4])
+{
+    sg_pass p{};
+    p.attachments.colors[0] = m_surfColorView;
+    p.attachments.depth_stencil = m_surfDepthView;
+    p.action.colors[0].load_action = load;
+    p.action.colors[0].store_action = SG_STOREACTION_STORE;
+    if (load == SG_LOADACTION_CLEAR && clearColor)
+        p.action.colors[0].clear_value = sg_color{clearColor[0], clearColor[1],
+                                                  clearColor[2], clearColor[3]};
+    p.action.depth.load_action = load == SG_LOADACTION_CLEAR
+                                     ? SG_LOADACTION_CLEAR
+                                     : SG_LOADACTION_DONTCARE;
+    p.action.depth.clear_value = 1.0f;
+    return p;
+}
+
+void SokolRenderer::presentSurfaceBlit(const sg_pass &pass, int w, int h)
+{
+    if (!m_surfImage.id || !m_ready || w <= 0 || h <= 0)
+        return;
+    if (!m_blitBuf.id)
+    {
+        sg_buffer_desc bd{};
+        bd.size = 6 * sizeof(TexVert);
+        bd.usage.vertex_buffer = true;
+        bd.usage.copy_dst = true;
+        bd.label = "morph-blit-vb";
+        m_blitBuf = sg_make_buffer(&bd);
+        sg_buffer_desc sd{};
+        sd.size = 6 * sizeof(TexVert);
+        sd.usage.staging_buffer = true;
+        sd.usage.write_transient = true;
+        sd.usage.copy_src = true;
+        sd.label = "morph-blit-stage";
+        m_blitStage = sg_make_buffer(&sd);
+        if (!m_blitBuf.id || !m_blitStage.id)
+            return;
+    }
+    if (!m_blitSampler.id)
+    {
+        sg_sampler_desc sd{};
+        sd.min_filter = SG_FILTER_NEAREST;
+        sd.mag_filter = SG_FILTER_NEAREST;
+        sd.wrap_u = SG_WRAP_CLAMP_TO_EDGE;
+        sd.wrap_v = SG_WRAP_CLAMP_TO_EDGE;
+        m_blitSampler = sg_make_sampler(&sd);
+        if (!m_blitSampler.id)
+            return;
+    }
+    const float fw = (float)w, fh = (float)h;
+    // GL framebuffer textures are bottom-up (v=0 is the last rasterized
+    // row); Vulkan/D3D11/Metal images are top-first. Flip V on GL so the
+    // retained surface blits right-side up (verified vs GL forge).
+    const float vTop = 
+#if defined(SOKOL_GLCORE) || defined(SOKOL_GLES3)
+        1.0f;
+#else
+        0.0f;
+#endif
+    const float vBot = 1.0f - vTop;
+    const TexVert verts[6] = {
+        {0, 0, 0, vTop, 1, 1, 1, 1},  {0, fh, 0, vBot, 1, 1, 1, 1}, {fw, 0, 1, vTop, 1, 1, 1, 1},
+        {fw, 0, 1, vTop, 1, 1, 1, 1}, {0, fh, 0, vBot, 1, 1, 1, 1}, {fw, fh, 1, vBot, 1, 1, 1, 1},
+    };
+    sg_write_buffer_desc wd{};
+    wd.src.data = {verts, sizeof(verts)};
+    wd.dst.buffer = m_blitStage;
+    sg_write_buffer_transient(&wd);
+    sg_copy_buffer_to_buffer_desc cd{};
+    cd.src.buffer = m_blitStage;
+    cd.dst.buffer = m_blitBuf;
+    cd.size = sizeof(verts);
+    sg_copy_buffer_to_buffer(&cd);
+
+    sg_pass p = pass;
+    sg_begin_pass(&p);
+    sg_range projRange{m_projUploadPtr, sizeof(m_proj)};
+    sg_bindings bind{};
+    sg_apply_pipeline(m_texPipe);
+    sg_apply_uniforms(0, &projRange);
+    bind.vertex_buffers[0] = m_blitBuf;
+    bind.views[0] = viewFor(m_surfImage);
+    bind.samplers[0] = m_blitSampler;
+    sg_apply_bindings(&bind);
+    sg_draw(0, 6, 1);
+    sg_end_pass();
 }
 
 unsigned int SokolRenderer::loadTexture(const std::string &path, int &outW, int &outH)

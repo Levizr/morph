@@ -1171,17 +1171,31 @@ void MorphWindow::commitFrame()
         return;
     }
 #ifdef MORPH_SOKOL_PRESENT
-    // Forge-on-sokol is a later phase: retained tiles/layers are GL
-    // objects. Until then every sokol-present frame commits flash-style
-    // (full redraw) — explicit, logged once, never silent.
+    if (forgeModeActive())
+    {
+#ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
+        // Mirror the non-sokol dev-switch flip handling below: entering
+        // forge invalidates retained surfaces on every window.
+        static RenderMode s_lastSokolMode = RenderMode::Flash;
+        RenderMode curMode = activeRenderMode();
+        if (curMode == RenderMode::Forge && s_lastSokolMode != RenderMode::Forge)
+        {
+            forge::forceFullscreen();
+        }
+        s_lastSokolMode = curMode;
+#endif
+        // Forge-on-sokol: commit is GL-free planning (damage/layers are
+        // snapshotted into the frame plan; present executes on sokol).
+        forge::forgeCommit(*this);
+        return;
+    }
     {
         static bool s_sokolLogged = false;
         if (!s_sokolLogged)
         {
             s_sokolLogged = true;
             std::fprintf(stderr,
-                         "[morph-gfx] sokol present active: flash-style full redraw "
-                         "(forge-on-sokol is a later phase)\n");
+                         "[morph-gfx] sokol present active: flash-style full redraw\n");
         }
         flash::flashCommit(*this);
         return;
@@ -2066,7 +2080,9 @@ bool MorphWindow::forgeThreadingEligible()
     return true;
 #endif
 #else
-    return false;
+    // Forge-on-sokol: threaded forge commits are GL-free planning, so
+    // the presenter (job kind 2) owns them exactly like flash kind 3.
+    return forgeModeActive();
 #endif
 }
 
@@ -2259,8 +2275,10 @@ void MorphWindow::presenterLoop()
             }
 #ifdef MORPH_SOKOL_PRESENT
             // Native backends have no GL context to make current.
+            // (Kind 2 reaches here only as forge-on-sokol when ready.)
             const bool sokolNative =
-                kind == 3 && morph::gfx::backendIsNative();
+                (kind == 3 || kind == 2) && m_sokolReady &&
+                morph::gfx::backendIsNative();
 #else
             const bool sokolNative = false;
 #endif
@@ -2393,9 +2411,19 @@ void MorphWindow::renderFrame(std::function<void(GLRenderer &, DirtyStats &)> ov
         if (m_sokolReady)
         {
             ensurePresenterStarted();
-            postPresentJob(3);
+            // Forge frames ride job kind 2 (presenter branches to the
+            // sokol forge present); everything else is flash kind 3.
+            postPresentJob(forgeModeActive() ? 2 : 3);
             return;
         }
+    }
+    // Synchronous forge on a ready sokol window (dev overlay path):
+    // forgePresent branches to the sokol impl; never acquire a GL
+    // context for it (native backends have none to acquire).
+    if (m_sokolReady && forgeModeActive())
+    {
+        forge::forgePresent(*this, overlayFn);
+        return;
     }
 #endif
 
@@ -2559,6 +2587,20 @@ void MorphWindow::drawFrameNodesExcluding(int skipIdx, const DamageSet *damageCl
     }
 }
 
+#ifdef MORPH_SOKOL_PRESENT
+void MorphWindow::drawFrameNodesSokol(const DamageSet *damageClip, int skipIdx)
+{
+    auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
+    if (!frame)
+        return;
+    for (size_t i = 0; i < frame->nodes.size(); i++)
+    {
+        if (frame->nodes[i].parentId == -1)
+            renderNode(m_sokolRenderer, frame, (int)i, damageClip, 0.0f, skipIdx);
+    }
+}
+#endif
+
 bool MorphWindow::captureNodeLayer(int nodeIdx, unsigned int fbo, int w, int h)
 {
     auto *frame = m_frameChannel.frontFrame.load(std::memory_order_acquire);
@@ -2622,7 +2664,11 @@ void MorphWindow::render(std::function<void(GLRenderer &, DirtyStats &)> overlay
     // bind the context here (released at the tail via
     // releaseMainGlContext below).
     acquireMainGlContext();
+#ifdef MORPH_SOKOL_PRESENT
+    if (!presenterActive() && !morph::gfx::backendIsNative())
+#else
     if (!presenterActive())
+#endif
         glfwMakeContextCurrent(m_handle);
     glViewport(0, 0, m_width, m_height);
     m_renderer.setFBHeight(m_height);

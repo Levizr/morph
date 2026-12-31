@@ -166,6 +166,30 @@ public:
     // from it (top-left origin, y-down, matching Morph's GL path).
     void present(const sg_pass &pass, int fbW, int fbH);
 
+    // Phased flush for multi-pass presents (forge retained surface):
+    // prepareFrame (GL drain + ortho proj) → record nodes → uploadBatches
+    // → drawBatches(pass, scissor) any number of times → commitBatches()
+    // → discardFrame(). present() above is exactly this sequence with a
+    // clear action and a single pass.
+    void prepareFrame(int fbW, int fbH);
+    bool uploadBatches();
+    // scissor = {x, y, w, h} in pixels, top-left origin, or null.
+    void drawBatches(const sg_pass &pass, const int *scissor);
+    void commitBatches() { sg_commit(); }
+
+    // Retained offscreen surface (forge): recreated on size change.
+    // `recreated` reports a fresh allocation (callers force fullscreen).
+    bool ensureSurfaceImage(int w, int h, bool *recreated);
+    sg_image surfaceImage() const { return m_surfImage; }
+    // Pass targeting the retained surface; depth is cleared only with a
+    // CLEAR load (damage passes load color, ignore depth — pipelines
+    // here have depth testing off).
+    sg_pass surfacePass(sg_load_action load, const float clearColor[4]);
+    // Retained-surface blit into a caller pass (own staging buffers:
+    // write-transient after a copy from the raster staging buffer in
+    // the same frame is rejected by sokol validation).
+    void presentSurfaceBlit(const sg_pass &pass, int w, int h);
+
     // Drop recorded draws without presenting (frame discarded). Also
     // resets clip/transform stacks so a discarded frame can't leak
     // state into the next one.
@@ -290,6 +314,18 @@ private:
     sg_buffer m_texStage{};
     size_t m_solidCap = 0, m_texCap = 0; // in vertices
     float m_proj[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    // Uploaded projection (transposed copy on D3D11 — see prepareFrame).
+    float m_projUpload[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const float *m_projUploadPtr = m_proj;
+    // Retained forge surface (color + depth), sized by ensureSurfaceImage.
+    sg_image m_surfImage{};
+    sg_image m_surfDepth{};
+    sg_view m_surfColorView{};
+    sg_view m_surfDepthView{};
+    sg_buffer m_blitBuf{};
+    sg_buffer m_blitStage{};
+    sg_sampler m_blitSampler{}; // NEAREST: exact texel copy like glBlitFramebuffer
+    int m_surfW = 0, m_surfH = 0;
     float m_clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 
     std::vector<QuadVert> m_quads;

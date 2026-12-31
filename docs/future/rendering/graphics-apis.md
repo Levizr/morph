@@ -124,11 +124,16 @@ unset, the compile/link line is identical to today.
 - **v1 sokol = flash-style full redraw** through a `SokolRenderer`
   implementing the existing `Renderer` interface. Flash and Forge on the
   OpenGL backend are byte-for-byte the current code paths.
-- **Forge-on-sokol is a later phase:** damage sets (CPU logic) carry
-  over; tile/layer pools re-implement over sokol images + render passes
-  (scissor-rect damage instead of the GL stencil mask). Until then,
-  `forge` + a sokol backend logs an explicit fallback to flash-on-sokol
-  — never a silent break.
+- **Forge-on-sokol shipped (F1):** forge commits plan damage exactly as
+  on GL (the commit path is GL-free planning); present rasterizes into a
+  retained sokol surface image (fullscreen clear or per-damage-rect
+  scissor passes replacing the GL stencil mask) and blits it to the
+  window pass. Verified on GLCORE (pixel-compared vs GL forge), Vulkan
+  (Lavapipe) and D3D11 (Wine+DXVK, cross-built app). F1 limits: no
+  mover-layer capture and no scroll-shift blits yet (shifts fall back
+  to full-container damage, mirroring the GL missing-scratch path);
+  the layer pool stays GL-only and untouched on this path. TilePool
+  was already backend-neutral bookkeeping.
 - **WebGPU does not by itself ship web apps.** sokol_gfx removes the
   *graphics* blocker; a web target still needs an Emscripten platform
   layer replacing GLFW (windowing/input/filesystem/timers). That is a
@@ -254,9 +259,10 @@ driver code is identical on Morph's OpenGL and on sokol.
    alongside, implicit pointer capture, keyboard focus on click. Same
    user source verified on `["opengl"]` and `["glcore","opengl"]` by
    config change alone (screenshots match). *Gate met.*
-5. **Forge-on-sokol** (optional, after parity metrics): retained
-   tiles/layers over sokol render passes. *Gate: ported forge pixel
-   tests.*
+5. **Forge-on-sokol** ✅ **F1 done:** retained surface over sokol
+   passes (damage scissor instead of stencil; mover capture + scroll
+   shifts are the remaining F2/F3 fast paths, falling back to damage
+   repaints). *Gate met on GLCORE/Vulkan/D3D11 screenshots.*
 6. **Web** (separate project): Emscripten platform layer. *Gate: a
    Morph app running in a browser via WebGL2.*
 
@@ -266,7 +272,7 @@ driver code is identical on Morph's OpenGL and on sokol.
 |---|---|
 | Morph's own OpenGL renderer (`flash`/`forge`) | ✅ Shipped |
 | `graphics` fallback-chain config | ✅ Phase 1 done: parse/resolve/validate + build gating (`morph-config`, feature defines, morph-build TU/lib gating). Runtime selection arrives with the renderer wiring below |
-| sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` in `runtime/cpp/gfx/` (batched solid/textured quads, FreeType text mirroring GLRenderer, gradient strips, layered shadows) — presents windows when a sokol backend heads the chain (GLCORE parity today; Metal/D3D11/Vulkan glue is Phase 3) |
+| sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` in `runtime/cpp/gfx/` (batched solid/textured quads, FreeType text mirroring GLRenderer, gradient strips, layered shadows) — presents windows when a sokol backend heads the chain; flash full-redraw + forge retained-surface presents both work on GLCORE/Vulkan/D3D11 |
 | Metal / D3D11 / WebGPU / Vulkan backends | ⚠️ Glue shipped for Metal/D3D11/Vulkan; **Vulkan verified** (Lavapipe), **D3D11 verified under Wine+DXVK incl. a full cross-built Morph app** (`MORPH_BUILD_TARGET=windows`), Metal uncompiled/unverified pending a macOS run; WebGPU deferred |
 | `<viewport>` texture registry | ✅ Shipped (see Viewport doc) — driver + texture forms on Morph OpenGL and sokol GLCORE |
 

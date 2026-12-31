@@ -8,6 +8,9 @@
 #include "../core/render_frame.h"
 #include "../core/window.h"
 #include "../render/gl_renderer.h"
+#ifdef MORPH_SOKOL_PRESENT
+#include "../gfx/backend.h" // backendIsNative() / nativeDevice()
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -521,8 +524,12 @@ void forgeCommit(MorphWindow& win)
 
     // Same rule as flash: once the presenter thread owns the context
     // between jobs, GL object creation is its job (flush ensures).
+    // Sokol-present builds never need GL programs for commit planning
+    // (and native backends have no GL context at all to create them in).
+#ifndef MORPH_SOKOL_PRESENT
     if (!win.presenterActive())
         win.renderer().ensureReady();
+#endif
 
     auto& stats = win.dirtyStats();
     stats.reset();
@@ -1215,6 +1222,209 @@ static void forgePresentImpl(MorphWindow& win, RenderFrame* frame,
     glfwSwapBuffers(win.handle());
 }
 
+#ifdef MORPH_SOKOL_PRESENT
+// Forge present through SokolRenderer (retained sokol surface).
+// Mirrors forgePresentImpl's planning (mover damage extension, tile
+// bookkeeping) but rasterizes into a sokol offscreen image and blits
+// it to the window pass. F1 scope: no mover-layer capture and no
+// scroll-shift blits (shifts fall back to full-container damage,
+// exactly like the GL impl's missing-scratch path); layer pool is
+// untouched (it owns GL objects).
+static void forgePresentSokolImpl(MorphWindow& win, RenderFrame* frame)
+{
+    ForgeWindowState& state = forgeStateFor(win);
+    auto& channel = win.frameChannel();
+    int planIdx = static_cast<int>(frame - channel.backFrames);
+    PresentPlan& plan = state.m_plans[planIdx];
+    const int w = win.width();
+    const int h = win.height();
+    auto& sr = win.sokolRenderer();
+    const bool nativeBackend = morph::gfx::backendIsNative();
+
+    bool fresh = false;
+    if (!sr.ensureSurfaceImage(w, h, &fresh))
+        return;
+
+    auto& stats = win.dirtyStats();
+    bool fullscreen = plan.damage.fullScreen || fresh;
+    if (fresh)
+        state.m_surfaceFresh.store(true, std::memory_order_release);
+
+    // Mover damage extension (CPU-only, identical to the GL impl).
+    if (!fullscreen)
+    {
+        for (const auto& node : frame->nodes)
+        {
+            float dx = node.animOffsetX;
+            float dy = node.animOffsetY;
+            if (dx == 0.0f && dy == 0.0f)
+                continue;
+            float screenY = node.y;
+            bool transformed = false;
+#ifdef MORPH_FEATURE_TRANSFORM
+            transformed = node.transformSet;
+#endif
+            for (int p = node.parentId; p >= 0 && !transformed;)
+            {
+                if (p >= static_cast<int>(frame->nodes.size()))
+                    break;
+                const auto& parent = frame->nodes[static_cast<size_t>(p)];
+                if (parent.scrollYEnabled && parent.contentH > parent.h)
+                    screenY -= parent.scrollY;
+#ifdef MORPH_FEATURE_TRANSFORM
+                transformed = parent.transformSet;
+#endif
+                p = parent.parentId;
+            }
+            if (transformed)
+            {
+                fullscreen = true;
+                break;
+            }
+            DamageRect base{static_cast<int>(node.x), static_cast<int>(screenY),
+                            static_cast<int>(node.w), static_cast<int>(node.h)};
+            plan.damage.add(moverBox(base, dx, dy));
+        }
+        if (fullscreen)
+        {
+            state.m_tiles.clear();
+            plan.shifts.clear();
+            plan.precise.clear();
+        }
+    }
+
+    if (fullscreen)
+    {
+        state.m_tiles.clear();
+        plan.shifts.clear();
+        plan.precise.clear();
+    }
+    else
+    {
+        for (const auto& exact : plan.precise)
+            state.m_tiles.invalidateOverlapping(exact.x, exact.y, exact.w, exact.h);
+        for (const auto& dmg : plan.damage.rects)
+            state.m_tiles.acquire({0, dmg.x, dmg.y, dmg.w, dmg.h});
+        // No scroll-shift blit on sokol yet: repaint the full container
+        // (the GL impl's missing-scratch fallback).
+        for (const auto& shift : plan.shifts)
+        {
+            int fullW = shift.m_fullW > 0 ? shift.m_fullW : shift.m_w;
+            plan.damage.add({shift.m_x, shift.m_y, fullW, shift.m_h});
+        }
+        plan.shifts.clear();
+    }
+    stats.tileCount = static_cast<int>(state.m_tiles.tileCount());
+    stats.tileBytes = static_cast<int>(state.m_tiles.bytesUsed());
+    stats.layerCount = 0;
+    stats.layerBytes = 0;
+
+    const bool noDamage = !fullscreen && plan.damage.empty();
+
+    morph::gfx::NativeDevice* dev = nullptr;
+    morph::gfx::NativeSurface* surf = nullptr;
+    if (nativeBackend)
+    {
+        dev = morph::gfx::nativeDevice();
+        surf = &win.sokolSurface();
+        if (!dev || !win.sokolSurfaceLive())
+            return;
+        if (surf->width != w || surf->height != h)
+            return; // resize recreates the surface on its callback
+        if (!morph::gfx::acquireNextImage(*dev, *surf))
+            return;
+    }
+    // On failure paths past acquire, present the (unrendered) image so
+    // the acquire is released instead of stranding the swapchain.
+    auto releaseAcquired = [&]() {
+        if (nativeBackend)
+            morph::gfx::presentNativeSurface(*dev, *surf);
+    };
+
+    sr.setGlTextureSource(&win.renderer());
+    if (!nativeBackend)
+        win.renderer().flushPendingTextures();
+    sr.setClearColor(plan.clear[0], plan.clear[1], plan.clear[2], plan.clear[3]);
+    sr.setFBHeight(h);
+    sr.prepareFrame(w, h);
+
+    if (!noDamage)
+    {
+        if (fullscreen)
+        {
+            win.drawFrameNodesSokol(nullptr);
+        }
+        else
+        {
+            // Clear quad first (clipped to each damage rect by the
+            // per-rect scissor passes below), then damage-culled raster.
+            float cc[4] = {plan.clear[0], plan.clear[1], plan.clear[2], plan.clear[3]};
+            sr.drawRect(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), cc);
+            win.drawFrameNodesSokol(&plan.damage);
+        }
+        if (!sr.uploadBatches())
+        {
+            sr.discardFrame();
+            releaseAcquired();
+            return;
+        }
+        if (fullscreen)
+        {
+            sr.drawBatches(sr.surfacePass(SG_LOADACTION_CLEAR, plan.clear), nullptr);
+            stats.damageArea = w * h;
+        }
+        else
+        {
+            for (const auto& dmg : plan.damage.rects)
+            {
+                const int sc[4] = {dmg.x, dmg.y, dmg.w, dmg.h};
+                sr.drawBatches(sr.surfacePass(SG_LOADACTION_LOAD, plan.clear), sc);
+            }
+            stats.damageArea = plan.damage.totalArea();
+        }
+        sr.discardFrame();
+    }
+
+    // Blit the retained surface to the window pass (dedicated buffers:
+    // a second transient write on the raster staging buffer in the same
+    // frame would be rejected by sokol validation).
+    sg_pass blit{};
+    if (nativeBackend)
+    {
+        blit.swapchain = surf->swapchain;
+    }
+    else
+    {
+        sg_swapchain sc{};
+        sc.invalid = false;
+        sc.width = w;
+        sc.height = h;
+        sc.sample_count = 1;
+        sc.color_format = SG_PIXELFORMAT_RGBA8;
+        sc.depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
+        sc.gl.framebuffer = 0;
+        blit.swapchain = sc;
+    }
+    blit.action.colors[0].load_action = SG_LOADACTION_CLEAR;
+    blit.action.colors[0].clear_value = sg_color{plan.clear[0], plan.clear[1],
+                                                 plan.clear[2], plan.clear[3]};
+    sr.presentSurfaceBlit(blit, w, h);
+    sr.commitBatches();
+    sr.discardFrame();
+    stats.presentBytes = w * h * 4;
+
+    if (nativeBackend)
+    {
+        morph::gfx::presentNativeSurface(*dev, *surf);
+    }
+    else
+    {
+        win.maybeScreenshot();
+        glfwSwapBuffers(win.handle());
+    }
+}
+#endif // MORPH_SOKOL_PRESENT
+
 void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)> overlayFn)
 {
     if (!win.handle())
@@ -1234,6 +1444,14 @@ void forgePresent(MorphWindow& win, std::function<void(GLRenderer&, DirtyStats&)
         return;
     }
 
+#ifdef MORPH_SOKOL_PRESENT
+    if (win.sokolPresentReady())
+    {
+        // Dev overlay has no GL draw target on this path (dev-only).
+        forgePresentSokolImpl(win, frame);
+        return;
+    }
+#endif
     forgePresentImpl(win, frame, overlayFn);
 }
 
@@ -1243,6 +1461,13 @@ void forgePresentFrame(MorphWindow& win, RenderFrame* frame)
     {
         return;
     }
+#ifdef MORPH_SOKOL_PRESENT
+    if (win.sokolPresentReady())
+    {
+        forgePresentSokolImpl(win, frame);
+        return;
+    }
+#endif
     forgePresentImpl(win, frame, {});
 }
 

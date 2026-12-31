@@ -112,6 +112,18 @@ class MorphWindow
     void presenterLoop();
     bool flashThreadingEligible();
     bool forgeThreadingEligible();
+    // True when this window should run the forge renderer right now:
+    // dev-switch mode, or compile-time forge builds.
+    bool forgeModeActive() const
+    {
+#ifdef MORPH_FEATURE_DEV_RENDERER_SWITCH
+        return activeRenderMode() == RenderMode::Forge;
+#elif defined(MORPH_RENDERER_FORGE)
+        return true;
+#else
+        return false;
+#endif
+    }
     void presentFlashFrame(RenderFrame *frame,
                            const std::function<void(GLRenderer &, DirtyStats &)> &overlayFn,
                            int w, int h, const float clear[4]);
@@ -289,6 +301,13 @@ public:
     // non-capturable nodes (text, children). Caller binds the main
     // target afterwards.
     bool captureNodeLayer(int nodeIdx, unsigned int fbo, int w, int h);
+#ifdef MORPH_SOKOL_PRESENT
+    // Forge-on-sokol raster: walk the current frame into the window's
+    // SokolRenderer (presenter thread). damageClip culls nodes whose
+    // drawn rect does not touch the damage (same contract as
+    // drawFrameNodes); skipIdx excludes one subtree (-1 = none).
+    void drawFrameNodesSokol(const DamageSet *damageClip = nullptr, int skipIdx = -1);
+#endif
 
     // Start/stop compositor thread
     void startCompositor(bool vsync = true);
@@ -320,6 +339,12 @@ public:
     // Dirty rendering accessors (for devtools)
     DirtyStats &dirtyStats() { return m_dirtyStats; }
     GLRenderer &renderer() { return m_renderer; }
+#ifdef MORPH_SOKOL_PRESENT
+    morph::gfx::SokolRenderer &sokolRenderer() { return m_sokolRenderer; }
+    bool sokolPresentReady() const { return m_sokolReady; }
+    morph::gfx::NativeSurface &sokolSurface() { return m_sokolSurface; }
+    bool sokolSurfaceLive() const { return m_sokolSurfaceLive; }
+#endif
     // Per-window compositor frame channel (double-buffered frames plus
     // the pending/interpolated handshake). One channel per window is
     // what lets two windows render without sharing a frame.
