@@ -718,6 +718,25 @@ inline JsNumber::JsNumber(const JsValue& v) : value(int64_t(0)) {
 
 // ── JsArray methods that depend on JsValue ──
 
+// From-vector construction (declared in js_array.h): defined here, after
+// JsValue is complete, so vector<JsValue>::push_back instantiates soundly
+// on every STL (libc++ rejects incomplete-element instantiation eagerly).
+template <typename T>
+inline JsArray::JsArray(const std::vector<T>& vec) : JsArray()
+{
+    for (const auto& v : vec)
+    {
+        elements->push_back(JsValue(v));
+    }
+}
+
+// Range-for iterators (declared in js_array.h; defined here so
+// vector<JsValue>::begin/end instantiate with a complete element type).
+inline auto JsArray::begin() const { return elements->begin(); }
+inline auto JsArray::end() const { return elements->end(); }
+inline auto JsArray::begin() { return elements->begin(); }
+inline auto JsArray::end() { return elements->end(); }
+
 inline void JsArray::push(const JsValue& item) {
     // Reading a hole yields undefined, so ordinary push/literal paths must
     // not smuggle the hole marker into a different array.

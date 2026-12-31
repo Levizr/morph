@@ -990,6 +990,27 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
     }
 
     glProbe("uploads");
+    // Warm lazy texture views before the pass: creating a view inside
+    // the pass (first use per image in the draw loop below) is not
+    // valid on every backend.
+    for (const Cmd &cmd : m_cmds)
+    {
+        if (cmd.textured)
+            viewFor(cmd.image);
+    }
+#if defined(SOKOL_D3D11)
+    // sokol's D3D11 backend uploads std140 mat4 uniforms transposed
+    // relative to the GLSL-authored m_proj: without this, ortho quads
+    // shear into the bottom-right quadrant (identity-proj spikes hide
+    // it; verified under Wine+DXVK with a textured quad).
+    float projUpload[16];
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+            projUpload[j * 4 + i] = m_proj[i * 4 + j];
+    const float *projPtr = projUpload;
+#else
+    const float *projPtr = m_proj;
+#endif
     sg_pass p = pass;
     p.action.colors[0].load_action = SG_LOADACTION_CLEAR;
     p.action.colors[0].clear_value = sg_color{m_clear[0], m_clear[1], m_clear[2], m_clear[3]};
@@ -998,7 +1019,7 @@ void SokolRenderer::present(const sg_pass &pass, int fbW, int fbH)
     for (const Cmd &cmd : m_cmds)
     {
         // Uniforms must follow sg_apply_pipeline (sokol validation).
-        sg_range projRange{m_proj, sizeof(m_proj)};
+        sg_range projRange{projPtr, sizeof(m_proj)};
         sg_bindings bind{};
         if (!cmd.textured)
         {

@@ -596,7 +596,11 @@ private:
         }
         const int64_t seconds = floor_div(static_cast<int64_t>(m_ms), 1000);
         const std::time_t time = static_cast<std::time_t>(seconds);
+#if defined(_WIN32)
+        return localtime_s(&out, &time) == 0;
+#else
         return localtime_r(&time, &out) != nullptr;
+#endif
     }
 
     bool utc_parts(UtcParts& out) const

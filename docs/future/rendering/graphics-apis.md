@@ -227,7 +227,25 @@ driver code is identical on Morph's OpenGL and on sokol.
    run there is bring-up. Spike harness lives in
    `temp/mingw-spike/spike/` (gitignored; LLVM-MinGW cross build +
    DXVK DLLs in the Wine prefix, overrides `d3d11=n;dxgi=n`).
-   Native WebGPU remains deferred.
+   **Full Morph app cross-builds for Windows** (`MORPH_BUILD_TARGET=windows`
+   + `MORPH_GPP=<mingw-clang++>` or `MORPH_TOOLCHAIN_BIN=...`, with
+   `--static`): morph-build/morph-config resolve chains and link lines
+   for the *target*, static_deps cross-builds GLFW/FreeType(/HarfBuzz)
+   via generated CMake toolchain (incl. windres) / Meson cross files,
+   and the link static-links libc++ + unwind (the trailing
+   `-Wl,-Bdynamic` around archives otherwise flips both to DLLs).
+   Verified end-to-end: a real Morph app cross-built here runs under
+   Wine+DXVK on the directx11 chain with correct pixels (text
+   pixel-identical to the native build). Bugs this surfaced, all fixed:
+   sokol's D3D11 std140 upload transposes mat4 uniforms (upload the
+   transpose on D3D11 only — identity-proj spikes hide it); GLRenderer
+   FreeType now lazy-inits (native backends never run its GL init);
+   `str(long long)` overload collapses with `str(int64_t)` under LLP64;
+   `vector<JsValue>` used before complete in `js_array.h`; `localtime_r`
+   → `localtime_s` on Windows; D3D11/Metal glue needed
+   `GLFW_EXPOSE_NATIVE_*` + `glfw3.h` before `glfw3native.h`. Cross
+   exes are console-subsystem (Morph `main()`), imports limited to
+   Windows system DLLs. Native WebGPU remains deferred.
 4. **`<viewport>`** end-to-end (driver + texture forms) on both the
    OpenGL and sokol paths. ✅ **Done (GLCORE parity backend):** driver
    form records ops at commit time (`ctx.fillRect`/`fillTexture`) or
@@ -249,7 +267,7 @@ driver code is identical on Morph's OpenGL and on sokol.
 | Morph's own OpenGL renderer (`flash`/`forge`) | ✅ Shipped |
 | `graphics` fallback-chain config | ✅ Phase 1 done: parse/resolve/validate + build gating (`morph-config`, feature defines, morph-build TU/lib gating). Runtime selection arrives with the renderer wiring below |
 | sokol vendoring + `SokolRenderer` | ✅ Vendored pinned pristine (`5dbd803`); `SokolRenderer` in `runtime/cpp/gfx/` (batched solid/textured quads, FreeType text mirroring GLRenderer, gradient strips, layered shadows) — presents windows when a sokol backend heads the chain (GLCORE parity today; Metal/D3D11/Vulkan glue is Phase 3) |
-| Metal / D3D11 / WebGPU / Vulkan backends | ⚠️ Glue shipped for Metal/D3D11/Vulkan; **Vulkan verified** (Lavapipe), **D3D11 verified under Wine+DXVK** (2 glue bugs found+fixed), Metal uncompiled/unverified pending a macOS run; WebGPU deferred |
+| Metal / D3D11 / WebGPU / Vulkan backends | ⚠️ Glue shipped for Metal/D3D11/Vulkan; **Vulkan verified** (Lavapipe), **D3D11 verified under Wine+DXVK incl. a full cross-built Morph app** (`MORPH_BUILD_TARGET=windows`), Metal uncompiled/unverified pending a macOS run; WebGPU deferred |
 | `<viewport>` texture registry | ✅ Shipped (see Viewport doc) — driver + texture forms on Morph OpenGL and sokol GLCORE |
 
 ## Open decisions

@@ -7,6 +7,10 @@
 
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+// glfw3native.h only declares glfwGetCocoaWindow under this macro,
+// and needs glfw3.h included first.
+#define GLFW_EXPOSE_NATIVE_COCOA
+#include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
 #include <cstdio>

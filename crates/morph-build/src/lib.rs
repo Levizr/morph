@@ -12,7 +12,8 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 pub use platform::{
-    current, exe_suffix, is_linux, is_macos, is_windows, pick_cpp, shared_lib_ext, shared_lib_flag,
+    build_target, current, exe_suffix, is_cross, is_linux, is_macos, is_windows, pick_cpp,
+    shared_lib_ext, shared_lib_flag, target_exe_suffix, target_is_macos, target_is_windows,
 };
 
 pub fn detect_compiler() -> String {
@@ -107,7 +108,7 @@ fn sokol_link_libs(defines: &[String]) -> Vec<String> {
     if !has("MORPH_GFX_SOKOL") {
         return Vec::new();
     }
-    if is_macos() && has("MORPH_GFX_SOKOL_METAL") {
+    if target_is_macos() && has("MORPH_GFX_SOKOL_METAL") {
         return vec![
             "-framework".into(),
             "Metal".into(),
@@ -115,7 +116,7 @@ fn sokol_link_libs(defines: &[String]) -> Vec<String> {
             "QuartzCore".into(),
         ];
     }
-    if is_windows() && has("MORPH_GFX_SOKOL_D3D11") {
+    if target_is_windows() && has("MORPH_GFX_SOKOL_D3D11") {
         return vec!["-ld3d11".into(), "-ldxgi".into()];
     }
     if has("MORPH_GFX_SOKOL_VULKAN") {
@@ -130,21 +131,60 @@ fn backend_defines(opts: &BuildOptions) -> Vec<String> {
     // Wayland on a Wayland session and pulls libdecor + GTK into the process
     // even though the project (and build banner) says X11 only. Generated
     // mains force GLFW_PLATFORM_X11 under this define.
-    if opts.wayland {
+    // Windows targets (native or cross) never take the X11 define.
+    if target_is_windows() {
+        Vec::new()
+    } else if opts.wayland {
         Vec::new()
     } else {
         vec!["-DMORPH_GLFW_X11_ONLY".into()]
     }
 }
 
+/// Locate a MinGW cross compiler for Windows targets: `$MORPH_TOOLCHAIN_BIN`
+/// first (e.g. a user-local LLVM-MinGW install), then PATH.
+fn cross_windows_compiler() -> Option<String> {
+    if let Ok(dir) = std::env::var("MORPH_TOOLCHAIN_BIN") {
+        if !dir.is_empty() {
+            for name in ["x86_64-w64-mingw32-clang++", "x86_64-w64-mingw32-g++"] {
+                let cand = Path::new(&dir).join(name);
+                if cand.exists() {
+                    return Some(cand.display().to_string());
+                }
+            }
+        }
+    }
+    for name in ["x86_64-w64-mingw32-clang++", "x86_64-w64-mingw32-g++"] {
+        if which(name) {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
 impl Compiler {
     pub fn new(cxx: Option<String>) -> Self {
-        let default = pick_cpp();
+        // Cross-building for Windows from a non-Windows host defaults to
+        // the MinGW cross compiler; MORPH_GPP overrides everything except
+        // an explicit configured cxx.
+        let default = if is_cross() && target_is_windows() {
+            cross_windows_compiler().unwrap_or_else(pick_cpp)
+        } else {
+            pick_cpp()
+        };
+        let env_gpp = std::env::var("MORPH_GPP").ok().filter(|v| !v.is_empty());
         let gpp = if let Some(c) = cxx {
             if which(&c) {
                 c
             } else {
                 eprintln!("  ⚠ configured compiler '{c}' not found — falling back to '{default}'");
+                default
+            }
+        } else if let Some(c) = env_gpp {
+            if which(&c) {
+                c
+            } else {
+                eprintln!("  ⚠ MORPH_GPP compiler '{c}' not found — falling back to '{default}'");
                 default
             }
         } else {
@@ -314,7 +354,34 @@ impl Compiler {
         extra_sources: &[PathBuf],
         opts: &BuildOptions,
     ) -> Result<()> {
+        // Cross builds (MORPH_BUILD_TARGET): only Windows-from-Linux today.
+        // They always link the self-built static archives and a static
+        // runtime, so the .exe runs on a stock Windows machine with no
+        // setup. Host pkg-config results never apply to a foreign target.
+        let cross_windows = is_cross() && target_is_windows();
+        if is_cross() && !cross_windows {
+            anyhow::bail!(
+                "cross-building for '{}' is not supported yet (only windows from a linux host, via LLVM-MinGW)",
+                build_target()
+            );
+        }
+        let mut owned_opts = opts.clone();
+        if cross_windows {
+            owned_opts.static_mode = true;
+            owned_opts.wayland = false;
+        }
+        let opts = &owned_opts;
+
         let mut cmd = vec![self.gpp.clone()];
+        if cross_windows {
+            // Static stdlib without global -static: the -Wl,-Bdynamic
+            // around the static archives would otherwise flip the
+            // driver's implicit -lc++ back to the shared build (the .exe
+            // then needs libc++.dll at runtime). -static-libstdc++ wins
+            // against -Bdynamic; static unwind is appended at the end of
+            // the link line below.
+            cmd.push("-static-libstdc++".into());
+        }
         cmd.extend(backend_defines(opts));
         // C++23: generated code uses std::println (<print>), which does not
         // exist in C++20 mode. pick_cpp already prefers g++-14 for this.
@@ -391,7 +458,7 @@ impl Compiler {
         // GC dead code eliminated by the renderer backend dispatch.
         // (Linker ICF would fold identical template instantiations,
         // but the bundled ld predates it — LTO + GC carry the weight.)
-        cmd.push(if is_macos() {
+        cmd.push(if target_is_macos() {
             "-Wl,-dead_strip".to_string()
         } else {
             "-Wl,--gc-sections".to_string()
@@ -400,7 +467,7 @@ impl Compiler {
         // for per-object attribution (see docs/future/tooling/lean-binaries.md).
         // Never on by default — the map itself costs link time.
         if let Ok(map_path) = std::env::var("MORPH_LINK_MAP") {
-            if !map_path.is_empty() && !is_macos() {
+            if !map_path.is_empty() && !target_is_macos() && !cross_windows {
                 cmd.push(format!("-Wl,-Map,{map_path}"));
             }
         }
@@ -432,7 +499,7 @@ impl Compiler {
             if let Some(hb) = hb {
                 static_libs.push(hb.archive.display().to_string());
             }
-            let dynamic: Vec<String> = if is_macos() {
+            let dynamic: Vec<String> = if target_is_macos() {
                 vec![
                     "-framework",
                     "Cocoa",
@@ -444,7 +511,7 @@ impl Compiler {
                     "CoreVideo",
                     "-lpthread",
                 ]
-            } else if is_windows() {
+            } else if target_is_windows() {
                 vec![
                     "-lopengl32",
                     "-lgdi32",
@@ -492,7 +559,7 @@ impl Compiler {
             // sokol backend libs ride the dynamic side (system libs, like GL).
             let dynamic: Vec<String> =
                 dynamic.into_iter().chain(sokol_link_libs(defines)).collect();
-            if is_macos() {
+            if target_is_macos() {
                 // ld64 has no -Bstatic; pass the archives directly.
                 cmd.extend(static_libs);
                 cmd.extend(dynamic);
@@ -502,7 +569,7 @@ impl Compiler {
                 cmd.push("-Wl,-Bdynamic".into());
                 cmd.extend(dynamic);
             }
-        } else if is_macos() {
+        } else if target_is_macos() {
             cmd.extend([
                 "-framework".into(),
                 "Cocoa".into(),
@@ -515,7 +582,7 @@ impl Compiler {
                 "-lpthread".into(),
             ]);
             cmd.extend(sokol_link_libs(defines));
-        } else if is_windows() {
+        } else if target_is_windows() {
             cmd.extend([
                 "-lopengl32".into(),
                 "-lgdi32".into(),
@@ -559,6 +626,13 @@ impl Compiler {
         // include dir (the archive itself is already on the link line);
         // otherwise pkg-config as usual, with the same fallbacks as Python
         // (`-lfreetype` / `-lharfbuzz` + system include roots).
+        // Self-built GLFW contributes its prefix include root (cross builds
+        // have no system GLFW headers to fall back on).
+        if archives.get("glfw").is_some_and(|d| d.self_built) {
+            if let Some(dir) = archives.get("glfw").and_then(|d| d.include_dir.clone()) {
+                cmd.push(format!("-I{}", dir.display()));
+            }
+        }
         let ft_self = archives.get("freetype").is_some_and(|d| d.self_built);
         let hb_self = archives.get("harfbuzz").is_some_and(|d| d.self_built);
         if ft_self {
@@ -566,7 +640,8 @@ impl Compiler {
                 cmd.push(format!("-I{}", dir.display()));
             }
         } else {
-            let have_cflags = append_pkg_config(&mut cmd, "freetype2", "--cflags");
+            let have_cflags =
+                !cross_windows && append_pkg_config(&mut cmd, "freetype2", "--cflags");
             if !opts.static_mode {
                 if !append_pkg_config(&mut cmd, "freetype2", "--libs") {
                     cmd.push("-lfreetype".into());
@@ -583,7 +658,8 @@ impl Compiler {
                 cmd.push(format!("-I{}", dir.display()));
             }
         } else {
-            let have_cflags = append_pkg_config(&mut cmd, "harfbuzz", "--cflags");
+            let have_cflags =
+                !cross_windows && append_pkg_config(&mut cmd, "harfbuzz", "--cflags");
             // HarfBuzz links only when the app shapes complex content
             // (MORPH_FEATURE_HARFBUZZ) — otherwise neither the lib nor
             // its headers ride along, so the dep need not be installed.
@@ -624,6 +700,15 @@ impl Compiler {
         cmd.extend(opts.native.cflags.iter().cloned());
         cmd.extend(opts.native.ldflags.iter().cloned());
 
+        if cross_windows {
+            // Trailing static unwind: libc++abi's implicit -lunwind lands
+            // after our -Bdynamic segment and would import libunwind.dll;
+            // an explicit static archive here satisfies it first.
+            cmd.push("-Wl,-Bstatic".into());
+            cmd.push("-lunwind".into());
+            cmd.push("-Wl,-Bdynamic".into());
+        }
+
         if !self.silent {
             println!("  $ {}", cmd.join(" "));
         }
@@ -643,11 +728,36 @@ impl Compiler {
         if std::env::var("MORPH_NO_STRIP").is_ok() {
             return Ok(());
         }
-        let strip_status = std::process::Command::new("strip")
-            .args(if is_macos() { vec!["-u", "-r"] } else { vec!["--strip-unneeded"] })
+        // Cross builds strip with the toolchain's llvm-strip (host `strip`
+        // cannot read PE); when none sits next to the cross compiler the
+        // binary keeps its symbols rather than failing the build.
+        let strip_bin: Option<String> = if cross_windows {
+            let gpp_path = Path::new(&self.gpp);
+            match gpp_path.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => {
+                    let cand = dir.join("llvm-strip");
+                    if cand.exists() {
+                        Some(cand.display().to_string())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            Some("strip".to_string())
+        };
+        let Some(strip_bin) = strip_bin else {
+            if !self.silent {
+                eprintln!("  ⚠ cross build: no llvm-strip next to {}; keeping symbols", self.gpp);
+            }
+            return Ok(());
+        };
+        let strip_status = std::process::Command::new(&strip_bin)
+            .args(if target_is_macos() { vec!["-u", "-r"] } else { vec!["--strip-unneeded"] })
             .arg(binary_path)
             .status()
-            .with_context(|| "failed to execute strip (binutils)".to_string())?;
+            .with_context(|| format!("failed to execute strip ({strip_bin})"))?;
         if !strip_status.success() {
             anyhow::bail!("strip failed with status: {strip_status}");
         }
@@ -737,15 +847,18 @@ fn resolve_static_archives(
         deps = deps.silent();
     }
     let mut info = std::collections::HashMap::new();
-    resolve_one(&mut info, &mut deps, "glfw", false)?;
+    // Cross builds never reuse host archives (wrong object format): the
+    // source builds below run under the cross compiler instead.
+    let cross = is_cross();
+    resolve_one(&mut info, &mut deps, "glfw", cross)?;
     // Default: build the trimmed freetype ourselves (smallest result).
     // system_freetype prefers the system archive instead.
-    resolve_one(&mut info, &mut deps, "freetype", !opts.system_freetype)?;
+    resolve_one(&mut info, &mut deps, "freetype", cross || !opts.system_freetype)?;
     // HarfBuzz only when the app shapes complex content (emoji, complex
     // scripts, dynamic text, inputs) — otherwise the whole meson build
     // (35MB source) is skipped. Text shaping falls back to FreeType.
     if defines.iter().any(|d| d == "MORPH_FEATURE_HARFBUZZ") {
-        resolve_one(&mut info, &mut deps, "harfbuzz", false)?;
+        resolve_one(&mut info, &mut deps, "harfbuzz", cross)?;
     } else if !silent {
         eprintln!("  skipping harfbuzz static build (no shaping content detected)");
     }

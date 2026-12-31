@@ -224,6 +224,13 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateAtlas(int fontSize, CSS::FontWeigh
     // draw (presenting thread) both reach here, and FT_New_Face must
     // not race glyph rasterization on other faces sharing m_ft.
     std::lock_guard<std::mutex> lock(m_atlasMutex);
+    // Native (non-GL) backends never run GLRenderer::init(), so m_ft may
+    // not exist when text is first measured on the record thread.
+    // Initialize lazily under the atlas lock (mirrors SokolRenderer).
+    if (!m_ft && FT_Init_FreeType(&m_ft))
+    {
+        // leave null: FT_New_Face below reports the failure per-atlas
+    }
     AtlasKey key{fontSize, fontWeight};
     auto it = m_atlases.find(key);
     if (it != m_atlases.end())
@@ -266,6 +273,10 @@ GLRenderer::FontAtlas &GLRenderer::getOrCreateAtlas(int fontSize, CSS::FontWeigh
 GLRenderer::FontAtlas &GLRenderer::getOrCreateEmojiAtlas(int fontSize)
 {
     std::lock_guard<std::mutex> lock(m_atlasMutex);
+    if (!m_ft && FT_Init_FreeType(&m_ft))
+    {
+        // leave null (see getOrCreateAtlas)
+    }
     auto it = m_emojiAtlases.find(fontSize);
     if (it != m_emojiAtlases.end())
         return *it->second;

@@ -321,7 +321,11 @@ inline std::string fmt_double(double v) {
 inline std::string str(int64_t v) { return std::to_string(v); }
 inline std::string str(int v) { return std::to_string(v); }
 inline std::string str(unsigned v) { return std::to_string(v); }
+// On Windows (LLP64) int64_t IS long long — the overload above already
+// covers it, and a second definition would not compile.
+#ifndef _WIN32
 inline std::string str(long long v) { return std::to_string(v); }
+#endif
 inline std::string str(unsigned long long v) { return std::to_string(v); }
 inline std::string str(float v) { return fmt_double((double)v); }
 inline std::string str(double v) { return fmt_double(v); }

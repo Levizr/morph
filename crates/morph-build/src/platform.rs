@@ -10,6 +10,53 @@ pub const fn current() -> &'static str {
     }
 }
 
+/// Build target OS: `MORPH_BUILD_TARGET` overrides the host (cross builds).
+/// Accepts target-triple-ish values ("windows", "x86_64-w64-mingw32",
+/// "x86_64-pc-windows-gnu", ...); unrecognized values fall back to the host.
+/// Only `windows` cross-building is supported today (from a Linux host,
+/// via LLVM-MinGW); anything else cross is rejected by the compiler driver.
+pub fn build_target() -> &'static str {
+    use std::sync::OnceLock;
+    static TARGET: OnceLock<String> = OnceLock::new();
+    let value = TARGET.get_or_init(|| {
+        let raw = std::env::var("MORPH_BUILD_TARGET").unwrap_or_default();
+        let raw = raw.trim().to_ascii_lowercase();
+        if raw.contains("windows") {
+            "windows".to_string()
+        } else if raw.contains("macos") || raw.contains("darwin") {
+            "macos".to_string()
+        } else if raw.contains("linux") {
+            "linux".to_string()
+        } else {
+            current().to_string()
+        }
+    });
+    value.as_str()
+}
+
+pub fn target_is_windows() -> bool {
+    build_target() == "windows"
+}
+
+pub fn target_is_macos() -> bool {
+    build_target() == "macos"
+}
+
+/// True when building for a different OS than the host (cross compile).
+pub fn is_cross() -> bool {
+    build_target() != current()
+}
+
+/// Executable suffix for the *target* (".exe" when cross-building for
+/// Windows from a non-Windows host; host suffix otherwise).
+pub fn target_exe_suffix() -> &'static str {
+    if target_is_windows() {
+        ".exe"
+    } else {
+        exe_suffix()
+    }
+}
+
 pub fn is_macos() -> bool {
     current() == "macos"
 }

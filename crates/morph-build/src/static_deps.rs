@@ -90,6 +90,9 @@ pub struct StaticDeps {
     gpp: String,
     wayland: bool,
     platform: String,
+    /// Cache-dir suffix distinguishing cross builds ("" native, "-windows"
+    /// when cross-building) so host and target archives never collide.
+    suffix: String,
     cc: String,
     cxx: String,
     lto_tools: HashMap<String, String>,
@@ -117,18 +120,19 @@ impl StaticDeps {
         let src_dir =
             std::env::var("MORPH_SRC_DIR").map_or_else(|_| cache.join("src"), PathBuf::from);
         let manifest = load_manifest(&cache);
-        let platform = if cfg!(target_os = "macos") {
-            "macos"
-        } else if cfg!(target_os = "windows") {
-            "windows"
+        // Cache/build identity follows the *target* (MORPH_BUILD_TARGET),
+        // so a cross build neither reuses nor clobbers host archives.
+        let platform = crate::platform::build_target().to_string();
+        let suffix = if crate::platform::is_cross() {
+            format!("-{platform}")
         } else {
-            "linux"
-        }
-        .to_string();
+            String::new()
+        };
         Self {
             gpp: gpp.to_string(),
             wayland,
             platform,
+            suffix,
             cc,
             cxx,
             lto_tools,
@@ -154,7 +158,7 @@ impl StaticDeps {
     /// Build (or reuse the cached) static archive for `dep`.
     pub fn build(&mut self, dep: &str) -> Result<DepInfo> {
         let s = spec(dep);
-        let prefix = self.cache.join("prefix").join(dep);
+        let prefix = self.cache.join("prefix").join(format!("{}{}", dep, self.suffix));
         let cur_hash = self.build_hash(dep);
         if let Some(cached) = find_archive(&prefix, s.lib) {
             if let Some((hash, _)) = self.manifest.get(dep) {
@@ -181,6 +185,14 @@ impl StaticDeps {
 
     fn info(&self, dep: &str, prefix: &Path, archive: PathBuf) -> DepInfo {
         let mut info = DepInfo { archive, self_built: true, include_dir: None };
+        // GLFW headers live at prefix/include (the <GLFW/glfw3.h> root) —
+        // required for cross builds, where no system GLFW headers exist.
+        if dep == "glfw" {
+            let inc = prefix.join("include");
+            if inc.is_dir() {
+                info.include_dir = Some(inc);
+            }
+        }
         let want = match dep {
             "freetype" => Some("freetype2"),
             "harfbuzz" => Some("harfbuzz"),
@@ -318,6 +330,101 @@ impl StaticDeps {
         }
     }
 
+    /// True when building Windows archives from a non-Windows host.
+    fn is_cross_windows(&self) -> bool {
+        crate::platform::is_cross() && self.platform == "windows"
+    }
+
+    /// A tool sitting next to the (absolute) cross compiler, e.g. llvm-ar.
+    fn sibling_tool(&self, name: &str) -> Option<PathBuf> {
+        let dir = Path::new(&self.cxx).parent().filter(|d| !d.as_os_str().is_empty())?;
+        let cand = dir.join(name);
+        cand.exists().then_some(cand)
+    }
+
+    /// CMake cross-compile args for Windows targets: a generated toolchain
+    /// file pinning system/compiler/find-root to the MinGW sysroot that
+    /// sits next to the cross compiler. Empty for native builds.
+    fn cmake_cross_args(&self, build_dir: &Path) -> Result<Vec<String>> {
+        if !self.is_cross_windows() {
+            return Ok(Vec::new());
+        }
+        let mut content = String::from(
+            "set(CMAKE_SYSTEM_NAME Windows)\nset(CMAKE_SYSTEM_PROCESSOR x86_64)\n",
+        );
+        content.push_str(&format!("set(CMAKE_C_COMPILER \"{}\")\n", self.cc));
+        content.push_str(&format!("set(CMAKE_CXX_COMPILER \"{}\")\n", self.cxx));
+        if let Some(bin) = Path::new(&self.cxx).parent().filter(|d| !d.as_os_str().is_empty()) {
+            if let Some(root) = bin.parent() {
+                let sysroot = root.join("x86_64-w64-mingw32");
+                if sysroot.is_dir() {
+                    content.push_str(&format!(
+                        "set(CMAKE_FIND_ROOT_PATH \"{}\")\n",
+                        sysroot.display()
+                    ));
+                }
+            }
+            for (tool, var) in [
+                ("llvm-ar", "CMAKE_AR"),
+                ("llvm-ranlib", "CMAKE_RANLIB"),
+                ("llvm-nm", "CMAKE_NM"),
+            ] {
+                if let Some(p) = self.sibling_tool(tool) {
+                    content.push_str(&format!("set({var} \"{}\")\n", p.display()));
+                }
+            }
+            // Windows resource files (e.g. FreeType's ftver.rc) need a
+            // windres — without it CMake's try-compile fails with 127.
+            if let Some(rc) = self
+                .sibling_tool("x86_64-w64-mingw32-windres")
+                .or_else(|| self.sibling_tool("llvm-windres"))
+            {
+                content.push_str(&format!("set(CMAKE_RC_COMPILER \"{}\")\n", rc.display()));
+            }
+        }
+        content.push_str(
+            "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
+             set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n\
+             set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\n\
+             set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)\n",
+        );
+        let file = build_dir.join("morph-toolchain.cmake");
+        std::fs::write(&file, content)
+            .with_context(|| format!("writing {}", file.display()))?;
+        Ok(vec![format!("-DCMAKE_TOOLCHAIN_FILE={}", file.display())])
+    }
+
+    /// Meson cross file pinning binaries + host machine to the Windows
+    /// target (HarfBuzz builds with Meson, everything else with CMake).
+    fn write_meson_cross_file(&self, build_dir: &Path) -> Result<PathBuf> {
+        let host_os = match std::env::consts::OS {
+            "macos" => "darwin",
+            other => other,
+        };
+        let host_arch = match std::env::consts::ARCH {
+            "aarch64" => "aarch64",
+            _ => "x86_64",
+        };
+        let mut content = String::from("[binaries]\n");
+        content.push_str(&format!("c = '{}'\n", self.cc));
+        content.push_str(&format!("cpp = '{}'\n", self.cxx));
+        if let Some(ar) = self.sibling_tool("llvm-ar") {
+            content.push_str(&format!("ar = '{}'\n", ar.display()));
+        }
+        if let Some(strip) = self.sibling_tool("llvm-strip") {
+            content.push_str(&format!("strip = '{}'\n", strip.display()));
+        }
+        content.push_str(&format!(
+            "\n[properties]\nneeds_exe_wrapper = false\n\
+             \n[host_machine]\nsystem = 'windows'\ncpu_family = 'x86_64'\ncpu = 'x86_64'\nendian = 'little'\n\
+             \n[build_machine]\nsystem = '{host_os}'\ncpu_family = '{host_arch}'\ncpu = '{host_arch}'\nendian = 'little'\n"
+        ));
+        let file = build_dir.join("morph-cross.txt");
+        std::fs::write(&file, content)
+            .with_context(|| format!("writing {}", file.display()))?;
+        Ok(file)
+    }
+
     fn build_dep(&mut self, dep: &str, prefix: &Path) -> Result<()> {
         match dep {
             "glfw" => self.build_glfw(prefix),
@@ -347,7 +454,7 @@ impl StaticDeps {
     fn build_glfw(&self, prefix: &Path) -> Result<()> {
         let tarball = self.source_tarball("glfw")?;
         let src = self.extract("glfw", &tarball)?;
-        let build = self.cache.join("build").join("glfw-build");
+        let build = self.cache.join("build").join(format!("glfw-build{}", self.suffix));
         reset_dir(&build)?;
         Self::trim_glfw_gamepad(&src)?;
         let mut args = vec![
@@ -369,6 +476,7 @@ impl StaticDeps {
         ];
         args.extend(self.glfw_platform_flags());
         args.push(format!("-DCMAKE_C_FLAGS={}", self.cflags_extra()));
+        args.extend(self.cmake_cross_args(&build)?);
         self.cmake_lto_tools(&mut args);
         self.run(&args, "Configuring glfw", &[])?;
         self.run(
@@ -453,7 +561,7 @@ impl StaticDeps {
     fn build_freetype(&mut self, prefix: &Path) -> Result<()> {
         let tarball = self.source_tarball("freetype")?;
         let src = self.extract("freetype", &tarball)?;
-        let build = self.cache.join("build").join("freetype-build");
+        let build = self.cache.join("build").join(format!("freetype-build{}", self.suffix));
         reset_dir(&build)?;
         self.write_trimmed_ftmodule(&src)?;
         let mut args = vec![
@@ -475,6 +583,7 @@ impl StaticDeps {
             "-DFT_DISABLE_BROTLI=ON".to_string(),
             format!("-DCMAKE_C_FLAGS={}", self.cflags_extra()),
         ];
+        args.extend(self.cmake_cross_args(&build)?);
         self.cmake_lto_tools(&mut args);
         self.run(&args, "Configuring freetype", &[])?;
         self.run(
@@ -583,7 +692,7 @@ impl StaticDeps {
         let meson = self.meson()?;
         let tarball = self.source_tarball("harfbuzz")?;
         let src = self.extract("harfbuzz", &tarball)?;
-        let build = self.cache.join("build").join("harfbuzz-build");
+        let build = self.cache.join("build").join(format!("harfbuzz-build{}", self.suffix));
         reset_dir(&build)?;
         let mut opts = self.meson_opts(&src);
         let extra = Self::hb_extra_flags();
@@ -605,6 +714,10 @@ impl StaticDeps {
             format!("--prefix={}", prefix.display()),
         ];
         args.extend(opts);
+        if self.is_cross_windows() {
+            let cross = self.write_meson_cross_file(&build)?;
+            args.push(format!("--cross-file={}", cross.display()));
+        }
         let pkg_path = pkgconfig_dirs(prefix);
         let existing = std::env::var("PKG_CONFIG_PATH").unwrap_or_default();
         let mut env_extra: Vec<(String, String)> =
@@ -649,17 +762,30 @@ pub fn path_has(bin: &str) -> bool {
 }
 
 fn compiler_pair(gpp: &str) -> (String, String) {
-    let base = Path::new(gpp).file_name().and_then(|n| n.to_str()).unwrap_or(gpp);
+    let path = Path::new(gpp);
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(gpp)
+        .to_string();
+    // Preserve the directory: an absolute cross-compiler path must pair
+    // with the C compiler sitting next to it, not the host's bare name.
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    let join = |name: String| -> String {
+        match dir {
+            Some(d) => d.join(&name).display().to_string(),
+            None => name,
+        }
+    };
     if base.contains("clang") {
-        let cc = if path_has("clang") { "clang".to_string() } else { "clang".to_string() };
-        return (cc, base.to_string());
+        return (join(base.replace("clang++", "clang")), join(base));
     }
     // Handles g++, g++-14, and MinGW x86_64-w64-mingw32-g++.
     if let Some(prefix) = base.strip_suffix("g++") {
         let ccname = format!("{prefix}gcc");
-        return (ccname, base.to_string());
+        return (join(ccname), join(base));
     }
-    (String::from("gcc"), base.to_string())
+    (join(String::from("gcc")), join(base))
 }
 
 fn dumpver(exe: &str) -> Option<String> {

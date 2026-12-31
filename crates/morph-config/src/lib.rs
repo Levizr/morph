@@ -205,6 +205,28 @@ impl PageCache {
     }
 }
 
+/// Build-target OS for backend support checks: `MORPH_BUILD_TARGET`
+/// (cross builds — e.g. "windows" or "x86_64-w64-mingw32" from a Linux
+/// host) when set, else the compile-time host OS. Mirrors the
+/// normalization in morph-build's `platform::build_target`.
+pub fn build_target_os() -> &'static str {
+    let raw = std::env::var("MORPH_BUILD_TARGET").unwrap_or_default();
+    let raw = raw.trim().to_ascii_lowercase();
+    if raw.contains("windows") {
+        "windows"
+    } else if raw.contains("macos") || raw.contains("darwin") {
+        "macos"
+    } else if raw.contains("linux") {
+        "linux"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
 /// One graphics backend name from `graphics.fallback`.
 ///
 /// `OpenGL` is Morph's own implementation (`GLRenderer`) — it is not sokol.
@@ -261,16 +283,13 @@ impl GfxBackend {
     /// supported everywhere but is not a sokol backend. `GLCore` rides a
     /// GLFW GL context, which exists on every desktop OS.
     pub fn sokol_supported_on_host(self) -> bool {
+        let target = build_target_os();
         match self {
             Self::OpenGL | Self::WebGPU => false,
-            Self::Metal => cfg!(target_os = "macos"),
-            Self::DirectX11 => cfg!(target_os = "windows"),
-            Self::Vulkan => cfg!(any(target_os = "linux", target_os = "windows")),
-            Self::GLCore => cfg!(any(
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "windows"
-            )),
+            Self::Metal => target == "macos",
+            Self::DirectX11 => target == "windows",
+            Self::Vulkan => matches!(target, "linux" | "windows"),
+            Self::GLCore => matches!(target, "linux" | "macos" | "windows"),
         }
     }
 
@@ -310,10 +329,10 @@ impl GraphicsConfig {
         for entry in &self.fallback {
             let name = entry.trim().to_ascii_lowercase();
             if name == "auto" {
-                if cfg!(target_os = "macos") {
+                if build_target_os() == "macos" {
                     push(GfxBackend::Metal, &mut out);
                     push(GfxBackend::OpenGL, &mut out);
-                } else if cfg!(target_os = "windows") {
+                } else if build_target_os() == "windows" {
                     push(GfxBackend::DirectX11, &mut out);
                     push(GfxBackend::OpenGL, &mut out);
                 } else {

@@ -23,16 +23,12 @@ struct JsArray {
     JsArray(std::initializer_list<JsValue> init);
 
     // Construct from a native vector (spread sources, vector-typed locals).
-    // Each element converts through JsValue's implicit constructors. The body
-    // instantiates at the use site, where JsValue is complete.
+    // Each element converts through JsValue's implicit constructors. The
+    // definition lives in js_value.h after JsValue is complete: push_back
+    // on vector<JsValue> must not instantiate while JsValue is incomplete
+    // (libc++ rejects it even from a template body instantiated early).
     template <typename T>
-    JsArray(const std::vector<T>& vec) : JsArray()
-    {
-        for (const auto& v : vec)
-        {
-            elements->push_back(JsValue(v));
-        }
-    }
+    JsArray(const std::vector<T>& vec);
 
     // Copy constructor / assignment — shared_ptr copies the pointer, not the data
     JsArray(const JsArray&) = default;
@@ -94,8 +90,10 @@ struct JsArray {
     JsValue& operator[](const std::string& key);
 
     // ── Range-for support (for...of) ──
-    auto begin() const { return elements->begin(); }
-    auto end() const { return elements->end(); }
-    auto begin() { return elements->begin(); }
-    auto end() { return elements->end(); }
+    // Defined in js_value.h after JsValue is complete (vector<JsValue>
+    // iteration instantiates layout members libc++ rejects when incomplete).
+    auto begin() const;
+    auto end() const;
+    auto begin();
+    auto end();
 };

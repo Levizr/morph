@@ -568,7 +568,8 @@ pub(crate) fn run(
     let compiler_name = cxx_override.unwrap_or_else(morph_build::detect_compiler);
     std::fs::create_dir_all(&bin_dir)
         .map_err(|e| anyhow::anyhow!("creating {}: {e}", bin_dir.display()))?;
-    let binary_path = bin_dir.join(format!("{}{}", clean_name, morph_build::exe_suffix()));
+    let binary_path =
+        bin_dir.join(format!("{}{}", clean_name, morph_build::target_exe_suffix()));
 
     // A build is "fresh" (cargo-style) only when every input fingerprint is
     // unchanged AND the binary already exists. On any change we rebuild.
@@ -580,6 +581,13 @@ pub(crate) fn run(
     let mut owned_inputs: Vec<(String, String)> = vec![
         ("codegen".to_string(), codegen_fp.clone()),
         ("cxx".to_string(), compiler_name.clone()),
+        // Cross builds (MORPH_BUILD_TARGET / MORPH_GPP) produce a different
+        // binary from the same sources; keep their freshness independent.
+        ("build_target".to_string(), morph_build::build_target().to_string()),
+        (
+            "morph_gpp".to_string(),
+            std::env::var("MORPH_GPP").unwrap_or_default(),
+        ),
     ];
     for f in &emitted_files {
         let p = gen_dir.join(f);

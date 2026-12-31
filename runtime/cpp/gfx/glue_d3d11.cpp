@@ -8,6 +8,11 @@
 
 #include <d3d11.h>
 #include <dxgi.h>
+// glfw3native.h only declares glfwGetWin32Window under this macro
+// (mirrors glue_vulkan.cpp's X11/Wayland defines), and needs glfw3.h
+// included first.
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
 #include <cstdio>
