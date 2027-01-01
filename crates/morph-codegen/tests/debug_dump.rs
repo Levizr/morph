@@ -1,5 +1,16 @@
 #[test]
 fn dump_total_lines() {
+    // See component_project.rs: libtest's small default thread stack
+    // overflows in the parser/IR/codegen recursion over this fixture.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_dump_total_lines)
+        .expect("spawn debug_dump thread")
+        .join()
+        .expect("debug_dump thread panicked");
+}
+
+fn run_dump_total_lines() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/runtime/app/component-test");
     let entry = root.join("src/App.mx");

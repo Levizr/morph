@@ -19,6 +19,19 @@ fn state_getters(windows: &[morph_ir::IRWindow]) -> Vec<String> {
 
 #[test]
 fn component_project_resolves_lints_builds_and_emits() {
+    // libtest threads get a small default stack (2 MiB); the parser/IR/codegen
+    // recursion over this fixture needs more (the real CLI runs on the roomy
+    // main-thread stack). Run the body on a generously stacked thread and
+    // propagate any panic.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_component_project)
+        .expect("spawn component_project thread")
+        .join()
+        .expect("component_project thread panicked");
+}
+
+fn run_component_project() {
     let root = project_root();
     let entry = root.join("src/App.mx");
     assert!(entry.is_file(), "missing {}", entry.display());

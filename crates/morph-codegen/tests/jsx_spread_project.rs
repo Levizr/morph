@@ -16,6 +16,17 @@ fn project_root() -> PathBuf {
 
 #[test]
 fn jsx_spread_project_builds_ir_and_emits_member_reads() {
+    // See component_project.rs: libtest's small default thread stack
+    // overflows in the parser/IR/codegen recursion over this fixture.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_jsx_spread_project)
+        .expect("spawn jsx_spread_project thread")
+        .join()
+        .expect("jsx_spread_project thread panicked");
+}
+
+fn run_jsx_spread_project() {
     let root = project_root();
     let entry = root.join("src/App.mx");
     assert!(entry.is_file(), "missing {}", entry.display());
