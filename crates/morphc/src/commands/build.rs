@@ -15,6 +15,7 @@ pub(crate) fn run(
     type_mode: Option<String>,
     upx_version: Option<String>,
     self_test: bool,
+    release: bool,
 ) -> Result<PathBuf> {
     let cwd = std::env::current_dir()?;
     let config_path = cwd.join("morph.config.json");
@@ -30,7 +31,16 @@ pub(crate) fn run(
     layout.ensure_skeleton().map_err(|e| {
         anyhow::anyhow!("creating project layout in {}: {e}", layout.morph_dir().display())
     })?;
-    let bin_dir = crate::layout::resolve_bin_dir(&cwd, output.as_deref(), &config.output);
+    // Build profile is the agent-bridge gate: debug (default) compiles the
+    // agent TU in; `--release` never does. `--static` composes with either
+    // (`morph build --release --static` = the static shipping binary).
+    let profile = if release {
+        crate::layout::PROFILE_RELEASE
+    } else {
+        crate::layout::PROFILE_DEBUG
+    };
+    let bin_dir =
+        crate::layout::resolve_bin_dir(&cwd, output.as_deref(), &config.output, profile);
     let type_mode = type_mode.unwrap_or_else(|| config.type_mode.clone());
     let type_mode: morpher::TypeMode = type_mode.parse().map_err(|e: String| anyhow::anyhow!(e))?;
     // Clean app name for binary (spaces/special → _)
@@ -50,6 +60,15 @@ pub(crate) fn run(
 
     crate::logger::log_step("Configuration");
     crate::logger::log_key("Entry", &entry);
+    crate::logger::log_key("Profile", profile);
+    crate::logger::log_key(
+        "Agent bridge",
+        if release {
+            "not included (release)"
+        } else {
+            "included (debug — dev only, never shipped in release)"
+        },
+    );
     crate::logger::log_key("Output", &bin_dir.display().to_string());
     crate::logger::log_key("Types", &type_mode.to_string());
     crate::logger::log_key("Binary", &clean_name);
@@ -218,6 +237,29 @@ pub(crate) fn run(
             backend.as_str(),
             if gfx_first { " — chain head, sokol presents" } else { "" }
         ));
+    }
+    // Accessibility engine (accessibility.engine): config-selected like the
+    // graphics chain, but an end-user feature — applies in any profile.
+    // Unset/"none" compiles nothing; unknown names warn + drop; the
+    // reserved "morph" own-engine name warns until it lands.
+    if let Some(unknown) = config.accessibility.unknown_engine() {
+        crate::logger::log_warn(&format!(
+            "unknown accessibility engine \"{unknown}\" — ignored \
+             (expected accesskit/morph/none)"
+        ));
+    }
+    match config.accessibility.engine_enum() {
+        morph_config::AccessibilityEngine::AccessKit => {
+            crate::logger::log_key("Accessibility", "accesskit");
+        }
+        morph_config::AccessibilityEngine::Morph => {
+            crate::logger::log_warn(
+                "accessibility engine \"morph\" is reserved for Morph's own \
+                 accessibility engine and is not available yet — building with \
+                 no accessibility engine (use \"accesskit\" today)",
+            );
+        }
+        morph_config::AccessibilityEngine::None => {}
     }
     // Entry window: the entry component wrapped in its layout chain,
     // with CSS layered outermost layout → … → entry subtree. Layout
@@ -584,6 +626,14 @@ pub(crate) fn run(
         // Cross builds (MORPH_BUILD_TARGET / MORPH_GPP) produce a different
         // binary from the same sources; keep their freshness independent.
         ("build_target".to_string(), morph_build::build_target().to_string()),
+        // Debug vs release profiles differ by the agent bridge (and output
+        // dir); the accessibility engine changes the define set. Both must
+        // invalidate freshness independently.
+        ("build_profile".to_string(), profile.to_string()),
+        (
+            "accessibility_engine".to_string(),
+            config.accessibility.engine_enum().as_str().to_string(),
+        ),
         (
             "morph_gpp".to_string(),
             std::env::var("MORPH_GPP").unwrap_or_default(),
@@ -645,6 +695,15 @@ pub(crate) fn run(
     let gfx_first = gfx_sokol.is_some()
         && gfx_chain.iter().find(|b| b.supported_on_host()) == gfx_sokol.as_ref();
     fs.note_graphics(gfx_sokol.map(|b| b.as_str()), gfx_first);
+    // Agent bridge: debug profile only (`morph build`), never `--release`.
+    // devrt gets MORPH_FEATURE_AGENT from morph_build::dev (always on).
+    fs.note_agent(!release);
+    // Accessibility engine: config-selected, any profile. Only engines
+    // implemented today note a define; the reserved "morph" own engine
+    // already warned above and compiles nothing yet.
+    if config.accessibility.accesskit_enabled() {
+        fs.note_accessibility(Some("accesskit"));
+    }
     let defines = fs.required_defines();
     // Exceptions are opt-in per app: fetch rejects, regex guards, and
     // lowered user try/catch need landing pads (~16KB static). Plain

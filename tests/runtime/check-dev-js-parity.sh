@@ -115,7 +115,7 @@ cd "$WORK"
 # clipboard init differs from a production build, which makes the CLIP-*
 # markers incomparable. X11 behaves identically in both modes.
 export MORPH_GLFW_X11=1
-"$MORPH" build --no-upx >build.log 2>&1 || {
+"$MORPH" build --release --no-upx >build.log 2>&1 || {
     tail -n 25 build.log
     echo "✗ dev-js-parity: build failed"
     exit 1

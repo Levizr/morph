@@ -1,11 +1,11 @@
 # How Do I Deploy and Distribute My Morph App?
 
-`morph build --static` produces a fully self-contained binary with zero external dependencies.
+`morph build --release --static` produces a fully self-contained binary with zero external dependencies.
 
 ## Quick Answer
 
 ```bash
-morph build --static
+morph build --release --static
 # Output: .morph/bin/release/my-app
 ./my-app   # runs anywhere on the same OS/arch
 ```

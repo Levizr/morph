@@ -729,6 +729,31 @@ impl FeatureSet {
         }
     }
 
+    /// Agent inspection bridge: compiled in only for debug-profile builds
+    /// (`morph build` without `--release`) and `morph dev`'s devrt —
+    /// never user-set, never in `morph.config.json`. Release builds carry
+    /// no agent translation unit, socket, or strings (the trace-free rule,
+    /// same as the graphics gating above). The build command owns the
+    /// call (it owns the profile); devrt adds the define directly.
+    pub fn note_agent(&mut self, on: bool) {
+        if on {
+            self.features.insert("agent".into());
+        }
+    }
+
+    /// Accessibility engine from `accessibility.engine`
+    /// (`morph_config::AccessibilityConfig`): the canonical selected
+    /// engine name (`accesskit`, or the reserved `morph`), or `None` for
+    /// no engine. Like graphics, unset compiles nothing. Unlike the agent
+    /// bridge, this is an end-user feature: it applies in any profile
+    /// when the app configures it.
+    pub fn note_accessibility(&mut self, engine: Option<&str>) {
+        if let Some(e) = engine {
+            self.features.insert("accessibility".into());
+            self.features.insert(format!("accessibility_{e}"));
+        }
+    }
+
     /// True when text needs HarfBuzz shaping: emoji/symbol codepoints,
     /// complex scripts (Arabic, Hebrew, Indic, Thai/Lao/Tibetan/Myanmar,
     /// Khmer, Hangul Jamo), or joiners that only occur in emoji sequences.
@@ -988,6 +1013,23 @@ impl FeatureSet {
             ("gfx_sokol_webgpu", "MORPH_GFX_SOKOL_WGPU"),
             ("gfx_sokol_vulkan", "MORPH_GFX_SOKOL_VULKAN"),
             ("gfx_sokol_glcore", "MORPH_GFX_SOKOL_GLCORE"),
+        ] {
+            if self.features.contains(feature) {
+                d.push(define.into());
+            }
+        }
+        // Agent inspection bridge (debug-profile builds + devrt only).
+        if self.features.contains("agent") {
+            d.push("MORPH_FEATURE_AGENT".into());
+        }
+        // Accessibility engines (config-selected, any profile): umbrella
+        // plus the picked engine. Absent entirely when unset/"none".
+        if self.features.contains("accessibility") {
+            d.push("MORPH_FEATURE_ACCESSIBILITY".into());
+        }
+        for (feature, define) in [
+            ("accessibility_accesskit", "MORPH_FEATURE_ACCESSKIT"),
+            ("accessibility_morph", "MORPH_FEATURE_ACCESSIBILITY_MORPH"),
         ] {
             if self.features.contains(feature) {
                 d.push(define.into());
@@ -1336,6 +1378,41 @@ mod tests {
         let df = first.required_defines();
         assert!(df.contains(&"MORPH_GFX_SOKOL_FIRST".to_string()));
         assert!(df.contains(&"MORPH_GFX_SOKOL_GLCORE".to_string()));
+    }
+
+    #[test]
+    fn agent_and_accessibility_defines_only_when_noted() {
+        // Default/new apps: no agent or accessibility define anywhere.
+        let mut fs = FeatureSet::new();
+        let d0 = fs.required_defines();
+        assert!(!d0.contains(&"MORPH_FEATURE_AGENT".to_string()));
+        assert!(!d0.iter().any(|d| d.starts_with("MORPH_FEATURE_ACCESS")));
+        // Agent: only when the build profile notes it (debug/dev builds).
+        fs.note_agent(false);
+        assert!(!fs.required_defines().contains(&"MORPH_FEATURE_AGENT".to_string()));
+        fs.note_agent(true);
+        assert!(fs.required_defines().contains(&"MORPH_FEATURE_AGENT".to_string()));
+        // Accessibility: umbrella + picked engine, config-driven.
+        let mut ak = FeatureSet::new();
+        ak.note_accessibility(Some("accesskit"));
+        let da = ak.required_defines();
+        assert!(da.contains(&"MORPH_FEATURE_ACCESSIBILITY".to_string()));
+        assert!(da.contains(&"MORPH_FEATURE_ACCESSKIT".to_string()));
+        assert!(!da.contains(&"MORPH_FEATURE_ACCESSIBILITY_MORPH".to_string()));
+        // Reserved own engine: umbrella + its (future) define, no AccessKit.
+        let mut mo = FeatureSet::new();
+        mo.note_accessibility(Some("morph"));
+        let dm = mo.required_defines();
+        assert!(dm.contains(&"MORPH_FEATURE_ACCESSIBILITY".to_string()));
+        assert!(dm.contains(&"MORPH_FEATURE_ACCESSIBILITY_MORPH".to_string()));
+        assert!(!dm.contains(&"MORPH_FEATURE_ACCESSKIT".to_string()));
+        // No engine noted: nothing.
+        let mut none = FeatureSet::new();
+        none.note_accessibility(None);
+        assert!(!none
+            .required_defines()
+            .iter()
+            .any(|d| d.starts_with("MORPH_FEATURE_ACCESS")));
     }
 
     #[test]

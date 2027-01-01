@@ -82,34 +82,37 @@ Rules for the first implementation:
 
 ### Build config
 
-New top-level block in `morph.config.json`:
+Top-level block in `morph.config.json` (**Phase 0 config shape — landed**,
+matching the [Agent Inspection](../tooling/agent-inspection.md#accessibility-engines-config-selected)
+design; this page previously sketched `enabled`/`backend`/`link`, which the
+implemented `engine` selector replaced):
 
 ```json
 {
   "accessibility": {
-    "enabled": true,
-    "backend": "accesskit",
-    "link": "static"
+    "engine": "accesskit"
   }
 }
 ```
 
-| Field | Type | Default | Meaning |
-|---|---|---|---|
-| `enabled` | boolean | `false` | Master compile-time switch |
-| `backend` | `"accesskit"` / `"morph"` | `"accesskit"` | Backend used when enabled |
-| `link` | `"static"` / `"shared"` | `"static"` | AccessKit link mode; ignored/rejected for `"morph"` |
+| `engine` | Meaning |
+|---|---|
+| unset / `"none"` (default) | No accessibility engine compiled in — zero cost |
+| `"accesskit"` | AccessKit bridge (defines `MORPH_FEATURE_ACCESSIBILITY` + `MORPH_FEATURE_ACCESSKIT`) |
+| `"morph"` | **Reserved:** Morph's own engine (`morph-accessibility`). Accepted today; resolves to no engine with a build warning until it lands |
 
-Validation:
+Validation today:
 
-- `enabled: false` → no compile definition, no includes, no backend source, no
+- unset/`"none"` → no compile definitions, no includes, no backend source, no
   linker flags. The accessibility feature is absent from the binary.
-- `backend: "morph"` before that backend is complete → hard config error, not a
-  silent no-op.
-- `link: "shared"` with `morph build --static` → hard error unless shared-library
-  bundling is added later.
+- `"morph"` before that backend is complete → build warning + no engine (the
+  name is reserved so apps can adopt it by changing one string later).
+- unknown names → build warning + ignored.
 - Missing AccessKit headers or libraries → clear `morph doctor`-style error
-  before compilation.
+  before compilation (lands with the Phase 2 backend).
+- A future `link: "static" | "shared"` knob remains possible once the backend
+  exists; `link: "shared"` with `morph build --release --static` would then be
+  a hard error unless shared-library bundling is added.
 
 ## Architecture
 
@@ -255,10 +258,10 @@ own the keyboard model.
 
 | Config | Result |
 |---|---|
-| `enabled: false` | No `-DMORPH_FEATURE_ACCESSIBILITY`, no backend files, no link flags |
-| `enabled: true`, `backend: accesskit`, `link: static` | `libaccesskit.a` / `accesskit.lib` linked into the binary |
-| `enabled: true`, `backend: accesskit`, `link: shared` | `libaccesskit.so` / `.dylib` / `.dll` linked externally |
-| `enabled: true`, `backend: morph` | No AccessKit headers or libraries at all |
+| `engine` unset / `"none"` | No `-DMORPH_FEATURE_ACCESSIBILITY`, no backend files, no link flags |
+| `engine: "accesskit"` (static, once Phase 2 lands) | `libaccesskit.a` / `accesskit.lib` linked into the binary |
+| `engine: "accesskit"` (shared, future `link` knob) | `libaccesskit.so` / `.dylib` / `.dll` linked externally |
+| `engine: "morph"` | No AccessKit headers or libraries at all (reserved; compiles nothing today) |
 
 Static is the default because Morph's deployment story favors self-contained
 binaries. Shared is for developers who want a smaller executable and are willing
@@ -267,6 +270,14 @@ to ship the library beside it.
 ## Implementation phases
 
 ### Phase 0 — Config and compile-time boundary
+
+**Status: landed** (with the Agent Inspection P0 foundations) —
+`AccessibilityConfig` + `AccessibilityEngine` in `crates/morph-config`
+(`accessibility.engine`: unset/`none`, `accesskit`, reserved `morph`),
+build wiring in `morph build` (warnings for unknown/reserved names), and
+compile-time definitions in `FeatureSet` (`MORPH_FEATURE_ACCESSIBILITY`,
+`MORPH_FEATURE_ACCESSKIT`, `MORPH_FEATURE_ACCESSIBILITY_MORPH`). The
+backend TU itself is Phase 2.
 
 Add `AccessibilityConfig` to `crates/morph-config`, validation, and compile-time
 definitions in `morph-build`.
@@ -335,7 +346,7 @@ Verified against NVDA/Narrator, VoiceOver, and Orca.
 
 ## Testing strategy
 
-- **Config tests** — defaults, invalid backend, invalid link, `shared + --static`
+- **Config tests** — defaults, engine aliases/unknown names (landed in Phase 0); invalid link and `shared + --static` once the `link` knob exists
 - **Codegen fixtures** — enabled emits generic a11y hooks; disabled emits none
 - **Symbol checks** — `nm` on disabled binaries shows zero AccessKit symbols
 - **Build fixtures** — static and shared link modes both compile and self-test

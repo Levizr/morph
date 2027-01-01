@@ -85,7 +85,7 @@ flags appended, no "helpful" overrides. Your binary, your rules.
 
 ## Output
 
-The build outputs to the `output` directory (default: `.morph/bin/release`). Generated C++ is kept separately under `.morph/gen/`:
+The build outputs to the `output` directory. With an unspecified config `output`, the directory follows the build profile: `.morph/bin/debug` for `morph build`, `.morph/bin/release` for `morph build --release` (the shippable profile — no dev-only agent bridge). Generated C++ is kept separately under `.morph/gen/`:
 
 ```
 .morph/
@@ -93,8 +93,8 @@ The build outputs to the `output` directory (default: `.morph/bin/release`). Gen
 │   ├── entry.cpp          ← generated event-loop skeleton
 │   ├── src/app.cpp        ← generated application logic
 │   └── include/morph/     ← generated headers (api.h, routes.h, state.h)
-└── bin/release/
-    └── app                ← compiled binary
+└── bin/<profile>/
+    └── app                ← compiled binary (debug/ or release/)
 ```
 
 Build output includes timing and size breakdown:
@@ -113,7 +113,7 @@ Build output includes timing and size breakdown:
  Compiling binary
 ──────────────────────────────
  Build complete
-   Binary    .morph/bin/release/app  (128.5 KB)
+   Binary    .morph/bin/debug/app  (128.5 KB)
    Code      98.2 KB
    Data      12.1 KB
    Compile   2.3s
@@ -145,8 +145,8 @@ If the fingerprints match `.morph/cache/codegen.fingerprint` + `.morph/cache/bui
 The compiled binary is a standalone executable:
 
 ```bash
-./.morph/bin/release/app      # run directly
-morph run               # build + run
+./.morph/bin/debug/app        # run directly (release: .morph/bin/release/app)
+morph run               # build (debug profile) + run
 morph run ./my-bin      # run a specific binary
 ```
 

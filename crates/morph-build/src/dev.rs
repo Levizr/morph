@@ -78,6 +78,9 @@ pub const DEV_FEATURES: &[&str] = &[
     "MORPH_FEATURE_HARFBUZZ",
     "MORPH_FEATURE_VIEWPORT",
     "MORPH_FEATURE_DEV",
+    // Agent inspection bridge: devrt always carries it (dev-only feature;
+    // release app builds define it only in the debug profile).
+    "MORPH_FEATURE_AGENT",
     // Must mirror `runtime/cpp/dev/CMakeLists.txt` (the morph_devrt build):
     // the logic library's `MorphNode` layout has to match the runtime's or
     // hot-reload writes land on the wrong offsets (ODR/layout mismatch →

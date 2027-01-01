@@ -20,7 +20,7 @@ directly into `App.mx` (`src/ready.cpp`).
 From this directory:
 
 ```bash
-../../target/debug/morph build --no-upx
+../../target/debug/morph build --release --no-upx
 BENCH_OUT=/tmp/bench-ready.txt ./.morph/bin/release/bench
 ```
 
@@ -36,7 +36,7 @@ with its process start time to measure time to first frame.
 ## Self-contained build and footprint
 
 ```bash
-../../target/debug/morph build --static --no-upx
+../../target/debug/morph build --release --static --no-upx
 stat -c%s .morph/bin/release/bench
 cp .morph/bin/release/bench /tmp/bench-upx && upx --lzma /tmp/bench-upx
 ```

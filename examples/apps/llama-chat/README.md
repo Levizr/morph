@@ -53,7 +53,7 @@ The production binary also carries an rpath to `native/lib`, so `LD_LIBRARY_PATH
 ```sh
 /path/to/morph check
 /path/to/morph build --no-upx --self-test
-./.morph/bin/release/llama-chat --morph-self-test
+./.morph/bin/debug/llama-chat --morph-self-test
 ```
 
 A GUI smoke test under an X server: launch, type a prompt, press Enter, and confirm tokens appear progressively.

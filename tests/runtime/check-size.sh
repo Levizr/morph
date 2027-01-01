@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MORPH="$ROOT/target/debug/morph"
 BUDGET=153600
 (cd "$ROOT" && cargo build -q -p morphc)
-(cd "$ROOT/tests/runtime/size/hello-size" && rm -f .morph/bin/release/hello-size* && "$MORPH" build --no-upx > /dev/null)
+(cd "$ROOT/tests/runtime/size/hello-size" && rm -f .morph/bin/release/hello-size* && "$MORPH" build --release --no-upx > /dev/null)
 BIN="$ROOT/tests/runtime/size/hello-size/.morph/bin/release/hello-size"
 SIZE=$(stat -c%s "$BIN")
 echo "hello-size: $SIZE bytes (budget $BUDGET)"

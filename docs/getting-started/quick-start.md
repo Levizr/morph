@@ -59,8 +59,9 @@ launches the binary. Press `Ctrl+C` to stop.
 You can also build without running:
 
 ```bash
-morph build          # compile only
-morph build --static # single self-contained binary (bundles GLFW/FreeType)
+morph build                  # compile only (debug profile → .morph/bin/debug/)
+morph build --release        # shippable binary (→ .morph/bin/release/)
+morph build --release --static # single self-contained binary (bundles GLFW/FreeType)
 ```
 
 ## What Just Happened?

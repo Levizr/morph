@@ -4,10 +4,10 @@ This guide covers distributing Morph apps as standalone executables and platform
 
 ## Standalone Binary
 
-`morph build --static` produces a fully self-contained binary with zero external dependencies:
+`morph build --release --static` produces a fully self-contained binary with zero external dependencies:
 
 ```bash
-morph build --static
+morph build --release --static
 # Output: .morph/bin/release/my-app
 ```
 
@@ -255,7 +255,7 @@ morphEffect(() => {
 
 | Technique | Savings | Command |
 |---|---|---|
-| Static link | ~2-5 MB | `morph build --static` |
+| Static link | ~2-5 MB | `morph build --release --static` |
 | UPX compression | 50-70% | `morph build` (default) |
 | Strip symbols | ~20-30% | `strip .morph/bin/release/my-app` |
 | LTO | ~10-15% | Add `-flto` to `build.cflags` |
@@ -285,7 +285,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt update && sudo apt install -y g++-14 cmake libglfw3-dev libfreetype-dev libharfbuzz-dev upx
       - name: Build
-        run: morph build --static
+        run: morph build --release --static
       - name: Package
         if: runner.os == 'Linux'
         run: |

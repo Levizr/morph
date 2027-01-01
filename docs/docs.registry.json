@@ -3963,6 +3963,33 @@
         "changefreq": "monthly"
       },
       {
+        "title": "Morph Agent Inspection & Accessibility Engines — AI Agents See and Drive the Real UI (Planned)",
+        "sidebarTitle": "Agent Inspection",
+        "slug": "future/tooling/agent-inspection",
+        "file": "future/tooling/agent-inspection",
+        "status": "future",
+        "author": "PIYUSH",
+        "description": "First-class AI-agent support for Morph apps: a dev-only inspection bridge (morph build debug apps and morph dev — never in release binaries) exposing a semantic UI tree with generational element handles, element-targeted synthetic input, cropped backend-neutral screenshots, and layout diagnostics over a token-gated loopback protocol; MCP and CLI are thin external adapters. Release-app support for end-user agents is planned only after security verification (consent, scopes, redaction, audit). Accessibility is config-selected separately: accessibility.engine accesskit today, Morph's own morph engine reserved for the future.",
+        "keywords": [
+          "morph ai agent",
+          "morph agent inspection",
+          "morph semantic ui tree",
+          "morph mcp",
+          "morph agent bridge",
+          "morph synthetic input",
+          "morph screenshot element",
+          "morph headless test",
+          "morph diagnose layout",
+          "morph accessibility engine",
+          "morph accesskit",
+          "morph screen reader"
+        ],
+        "lastUpdated": "2027-01-01",
+        "publishedAt": "2026-12-31",
+        "priority": 0.5,
+        "changefreq": "monthly"
+      },
+      {
         "title": "How to Suggest a Morph Feature",
         "sidebarTitle": "Suggestions",
         "slug": "future/tooling/suggestions",

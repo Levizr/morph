@@ -67,7 +67,7 @@ Dev does not have a reduced "dev-only" JavaScript runtime. The logic library is 
 ```bash
 # From any fixture project: delete the stale binary first so fingerprinting
 # doesn't skip the rebuild, then build without UPX for speed.
-rm -f .morph/bin/release/<name>*
+rm -f .morph/bin/debug/<name>*
 <repo>/target/debug/morph build --no-upx
 <binary> --morph-self-test     # must report 0 failures
 ./tests/runtime/run-selftests.sh   # the full fixture sweep, from the repo root

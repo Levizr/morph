@@ -79,12 +79,18 @@ enum Commands {
         #[arg(long)]
         entry: Option<String>,
     },
-    /// Build optimized production binary from .ts/.tsx/.mx source
+    /// Build app binary from .ts/.tsx/.mx source. Default is the debug
+    /// profile (`.morph/bin/debug/`, includes the dev-only agent bridge);
+    /// `--release` builds the shippable binary with no agent code.
     Build {
         #[arg(long)]
         entry: Option<String>,
         #[arg(long)]
         output: Option<String>,
+        /// Release profile: optimized shippable binary, no agent bridge.
+        /// (`--release --static` = static release binary.)
+        #[arg(long)]
+        release: bool,
         #[arg(long)]
         static_: bool,
         #[arg(long)]
@@ -102,13 +108,16 @@ enum Commands {
         #[arg(long = "self-test")]
         self_test: bool,
     },
-    /// Build and run production binary
+    /// Build (debug profile by default) and run app binary
     Run {
         binary: Option<String>,
         #[arg(long)]
         entry: Option<String>,
         #[arg(long)]
         output: Option<String>,
+        /// Release profile (see `morph build --release`).
+        #[arg(long)]
+        release: bool,
         #[arg(long)]
         static_: bool,
         #[arg(long)]
@@ -235,6 +244,7 @@ fn main() {
         Some(Commands::Build {
             entry,
             output,
+            release,
             static_,
             upx,
             no_upx,
@@ -251,20 +261,22 @@ fn main() {
             type_mode,
             upx_version,
             self_test,
+            release,
         )
         .map(|_| ()),
         Some(Commands::Run {
             binary,
             entry,
             output,
+            release,
             static_,
             upx,
             no_upx,
             upx_version,
             type_mode,
-        }) => {
-            commands::run::run(binary, entry, output, static_, type_mode, upx, no_upx, upx_version)
-        }
+        }) => commands::run::run(
+            binary, entry, output, static_, type_mode, upx, no_upx, upx_version, release,
+        ),
         Some(Commands::Check { path, entry, migrate }) => {
             commands::check::run(path.as_ref(), entry, migrate)
         }

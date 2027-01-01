@@ -15,6 +15,10 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) const PROFILE_RELEASE: &str = "release";
+/// Debug profile: `morph build` without `--release` lands here. Debug
+/// binaries carry the agent inspection bridge (dev-only); release
+/// binaries (`--release`) never do — the profile IS the gate.
+pub(crate) const PROFILE_DEBUG: &str = "debug";
 pub(crate) const LEGACY_OUTPUT: &str = ".morph/output";
 
 pub(crate) struct ProjectLayout {
@@ -81,15 +85,19 @@ impl ProjectLayout {
     }
 }
 
-/// Resolve the final binary directory.
+/// Resolve the final binary directory for a build profile (`"debug"` or
+/// `"release"` — see [`PROFILE_DEBUG`]/[`PROFILE_RELEASE`]).
 ///
 /// `--output` and an explicitly custom `output` config still win; the old
-/// default (`.morph/output`) migrates to `.morph/bin/release` so existing
-/// projects get the new layout without editing their config.
+/// defaults (`.morph/output`, and the historical default config value
+/// `.morph/bin/release`) mean "unspecified" and migrate to the selected
+/// profile's `bin/<profile>` dir so existing projects get the new layout
+/// without editing their config.
 pub(crate) fn resolve_bin_dir(
     root: &Path,
     cli_output: Option<&str>,
     config_output: &str,
+    profile: &str,
 ) -> PathBuf {
     let raw = match cli_output.map(str::trim).filter(|s| !s.is_empty()) {
         Some(output) => Some(output),
@@ -98,6 +106,7 @@ pub(crate) fn resolve_bin_dir(
             if configured.is_empty()
                 || configured == LEGACY_OUTPUT
                 || configured == ".morph/bin/release"
+                || configured == ".morph/bin/debug"
             {
                 None
             } else {
@@ -107,7 +116,7 @@ pub(crate) fn resolve_bin_dir(
     };
     match raw {
         Some(output) => normalize_output_dir(root.join(output)),
-        None => ProjectLayout::new(root).bin_dir(PROFILE_RELEASE),
+        None => ProjectLayout::new(root).bin_dir(profile),
     }
 }
 
@@ -131,19 +140,43 @@ mod tests {
     }
 
     #[test]
-    fn default_and_legacy_outputs_use_release_bin() {
+    fn default_and_legacy_outputs_use_selected_profile_bin() {
         let root = scratch("default");
-        let expected = root.join(".morph/bin/release");
-        assert_eq!(resolve_bin_dir(&root, None, ".morph/bin/release"), expected);
-        assert_eq!(resolve_bin_dir(&root, None, ".morph/output"), expected);
+        let release = root.join(".morph/bin/release");
+        let debug = root.join(".morph/bin/debug");
+        // Historical default/legacy config values mean "unspecified":
+        // the selected profile decides the directory.
+        assert_eq!(
+            resolve_bin_dir(&root, None, ".morph/bin/release", PROFILE_RELEASE),
+            release
+        );
+        assert_eq!(
+            resolve_bin_dir(&root, None, ".morph/output", PROFILE_RELEASE),
+            release
+        );
+        assert_eq!(
+            resolve_bin_dir(&root, None, ".morph/bin/release", PROFILE_DEBUG),
+            debug
+        );
+        assert_eq!(
+            resolve_bin_dir(&root, None, ".morph/bin/debug", PROFILE_DEBUG),
+            debug
+        );
+        assert_eq!(resolve_bin_dir(&root, None, "", PROFILE_DEBUG), debug);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn custom_output_wins() {
         let root = scratch("custom");
-        assert_eq!(resolve_bin_dir(&root, Some("dist"), ".morph/output"), root.join("dist"));
-        assert_eq!(resolve_bin_dir(&root, None, "dist"), root.join("dist"));
+        assert_eq!(
+            resolve_bin_dir(&root, Some("dist"), ".morph/output", PROFILE_DEBUG),
+            root.join("dist")
+        );
+        assert_eq!(
+            resolve_bin_dir(&root, None, "dist", PROFILE_RELEASE),
+            root.join("dist")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

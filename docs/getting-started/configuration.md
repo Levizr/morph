@@ -19,6 +19,7 @@ All project settings live in `morph.config.json` at the project root.
   },
   "renderer": "flash",
   "graphics": { "fallback": ["opengl"] },
+  "accessibility": { "engine": "accesskit" },
   "types": "infer",
   "env": {},
   "runtime": {
@@ -61,10 +62,11 @@ All project settings live in `morph.config.json` at the project root.
 |---|---|---|---|
 | `name` | string | `"my-app"` | Project name. Used in window title and build output. |
 | `entry` | string | `"src/App.mx"` | Root `.mx` / `.tsx` / `.ts` file to compile. |
-| `output` | string | `".morph/bin/release"` | Directory for the compiled binary. The legacy default `".morph/output"` maps to `.morph/bin/release`. |
+| `output` | string | `".morph/bin/release"` | Directory for the compiled binary. `".morph/bin/release"`, `".morph/bin/debug"`, and the legacy `".morph/output"` all mean "unspecified" and follow the build profile: `.morph/bin/debug` for `morph build`, `.morph/bin/release` for `morph build --release`. Any other value is used as-is. |
 | `window` | object | (see below) | Native window settings. |
 | `renderer` | string | `"flash"` | Renderer backend: `"flash"` (default, lightweight) or `"forge"` (production-grade retained compositor, selectable per app). |
 | `graphics` | object | `{ "fallback": ["opengl"] }` | Graphics-backend fallback chain: ordered names (`"opengl"` = Morph's own OpenGL; `"metal"` / `"directx11"` / `"webgpu"` / `"vulkan"` via sokol; `"d3d11"` aliases `"directx11"`; `"auto"` per platform). First backend that initializes wins at startup; when unset, builds use Morph's OpenGL exactly as before — no sokol code is compiled or linked into OpenGL-only binaries (verified with `strings`/`nm`/`ldd`). Config resolution + build gating are implemented; sokol-driven window rendering lands in phases (see [Graphics APIs](../future/rendering/graphics-apis.md)). |
+| `accessibility` | object | `{ "engine": "" }` | Screen-reader engine: `"accesskit"` compiles the AccessKit bridge (Windows UIA / macOS AX / Linux AT-SPI) in any profile; `"morph"` is reserved for Morph's own engine (accepted today, builds with a warning and no engine until it lands); unset/`"none"` compiles no accessibility code. Unknown names warn and are ignored. See [Agent Inspection](../future/tooling/agent-inspection.md#accessibility-engines-config-selected). |
 | `types` | string | `"infer"` | Type mode for translated logic, same as `morph --types`: `"infer"` (default, analyze code) or `"strict"` (respect annotations). CLI `--types` overrides it. |
 | `env` | object | `{}` | Build-time constants exposed as `import.meta.env.KEY`. Values must be strings; unknown keys evaluate to `undefined`. |
 | `runtime` | object | (see below) | Runtime type and version to download/use. |
@@ -329,7 +331,9 @@ Example:
 These `morph.config.json` fields can be overridden via CLI flags on `morph build` and `morph run`:
 
 ```bash
-morph build --static           # statically link GLFW/FreeType/HarfBuzz
+morph build --release          # release profile (.morph/bin/release, no dev-only agent bridge)
+morph build --release --static # static shipping binary
+morph build --static           # statically link GLFW/FreeType/HarfBuzz (debug profile)
 morph build --no-upx           # skip UPX compression
 morph build --upx-version 4.2  # pin UPX version
 morph build --output bin/      # custom output directory

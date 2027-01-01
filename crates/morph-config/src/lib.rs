@@ -371,6 +371,102 @@ impl GraphicsConfig {
     }
 }
 
+/// One accessibility engine from `accessibility.engine`.
+///
+/// `None` (the default) compiles no accessibility code at all — the same
+/// selection discipline as the graphics chain. `AccessKit` is the shipped
+/// engine (Windows UIA / macOS AX / Linux AT-SPI via the AccessKit
+/// bindings). `Morph` is reserved for Morph's own accessibility engine
+/// (`morph-accessibility`): the config name exists today so apps can adopt
+/// it by changing one string when the in-house engine lands, but until
+/// then it resolves to no engine (the build warns).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AccessibilityEngine {
+    #[default]
+    None,
+    AccessKit,
+    Morph,
+}
+
+impl AccessibilityEngine {
+    /// Canonical config name (also the build-log spelling).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AccessKit => "accesskit",
+            Self::Morph => "morph",
+        }
+    }
+
+    /// Parse one engine name (case-insensitive; `-`/`_`/spaces ignored, so
+    /// `"access-kit"` and `"AccessKit"` both work). Empty/`"none"` parse to
+    /// [`Self::None`]; unknown names parse to `None` of the `Option` kind —
+    /// use [`AccessibilityConfig::unknown_engine`] to surface them.
+    pub fn parse(s: &str) -> Option<Self> {
+        let squashed: String = s
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| !matches!(c, '-' | '_' | ' '))
+            .collect();
+        match squashed.as_str() {
+            "" | "none" => Some(Self::None),
+            "accesskit" => Some(Self::AccessKit),
+            "morph" => Some(Self::Morph),
+            _ => None,
+        }
+    }
+
+    /// Whether this engine's runtime exists today. `Morph` is reserved:
+    /// selecting it compiles nothing until the in-house engine lands.
+    pub const fn implemented(self) -> bool {
+        matches!(self, Self::None | Self::AccessKit)
+    }
+}
+
+/// `accessibility` config: the screen-reader engine an app ships with.
+///
+/// Unset (or `"none"`) means no accessibility engine — zero code compiled.
+/// `"accesskit"` defines the AccessKit bridge in any build profile (it is
+/// an end-user feature the app opts into, unlike the dev-only agent
+/// bridge). `"morph"` is the reserved name for Morph's own engine.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AccessibilityConfig {
+    #[serde(default)]
+    pub engine: String,
+}
+
+impl AccessibilityConfig {
+    /// The selected engine. Unknown names resolve to [`AccessibilityEngine::None`]
+    /// (the build warns via [`Self::unknown_engine`]).
+    pub fn engine_enum(&self) -> AccessibilityEngine {
+        AccessibilityEngine::parse(&self.engine).unwrap_or(AccessibilityEngine::None)
+    }
+
+    /// The engine actually compiled into the binary today: `AccessKit`
+    /// when selected, `None` otherwise (including the reserved `Morph`).
+    pub fn active_engine(&self) -> AccessibilityEngine {
+        let e = self.engine_enum();
+        if e.implemented() { e } else { AccessibilityEngine::None }
+    }
+
+    /// True when the AccessKit engine is selected.
+    pub fn accesskit_enabled(&self) -> bool {
+        self.active_engine() == AccessibilityEngine::AccessKit
+    }
+
+    /// Raw (trimmed, non-empty) engine name that doesn't parse — surfaced
+    /// as a build warning by the build command.
+    pub fn unknown_engine(&self) -> Option<String> {
+        let raw = self.engine.trim();
+        if !raw.is_empty() && AccessibilityEngine::parse(raw).is_none() {
+            Some(raw.to_string())
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MorphConfig {
     #[serde(default = "default_name")]
@@ -405,6 +501,11 @@ pub struct MorphConfig {
     /// Morph's own OpenGL only — see [`GraphicsConfig`].
     #[serde(default)]
     pub graphics: GraphicsConfig,
+    /// Screen-reader engine (`accessibility.engine`): `"accesskit"` today,
+    /// `"morph"` reserved for Morph's own engine. Unset means none — see
+    /// [`AccessibilityConfig`].
+    #[serde(default)]
+    pub accessibility: AccessibilityConfig,
     /// Build-time `import.meta.env` constants. Keys are exposed as
     /// `import.meta.env.KEY` strings; unknown keys are `undefined`.
     #[serde(default)]
@@ -509,6 +610,7 @@ impl Default for MorphConfig {
             runtime: RuntimeConfig::default(),
             navigation: NavigationConfig::default(),
             graphics: GraphicsConfig::default(),
+            accessibility: AccessibilityConfig::default(),
             env: HashMap::default(),
         }
     }
@@ -733,6 +835,62 @@ mod tests {
         assert_eq!(cfg.graphics.chain(), vec![GfxBackend::GLCore, GfxBackend::OpenGL]);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         assert_eq!(cfg.graphics.sokol_backend(), Some(GfxBackend::GLCore));
+    }
+
+    #[test]
+    fn accessibility_defaults_to_no_engine() {
+        let cfg = MorphConfig::default();
+        assert_eq!(cfg.accessibility.engine_enum(), AccessibilityEngine::None);
+        assert_eq!(cfg.accessibility.active_engine(), AccessibilityEngine::None);
+        assert!(!cfg.accessibility.accesskit_enabled());
+        assert_eq!(cfg.accessibility.unknown_engine(), None);
+        let explicit = MorphConfig::parse_str(r#"{"accessibility":{"engine":"none"}}"#).unwrap();
+        assert_eq!(explicit.accessibility.engine_enum(), AccessibilityEngine::None);
+    }
+
+    #[test]
+    fn accessibility_accesskit_parses_aliases_and_activates() {
+        for name in ["accesskit", "AccessKit", "access-kit", "access_kit"] {
+            assert_eq!(
+                AccessibilityEngine::parse(name),
+                Some(AccessibilityEngine::AccessKit),
+                "{name}"
+            );
+        }
+        let cfg =
+            MorphConfig::parse_str(r#"{"accessibility":{"engine":"accesskit"}}"#).unwrap();
+        assert!(cfg.accessibility.accesskit_enabled());
+        assert_eq!(
+            cfg.accessibility.active_engine(),
+            AccessibilityEngine::AccessKit
+        );
+        assert_eq!(AccessibilityEngine::AccessKit.as_str(), "accesskit");
+    }
+
+    #[test]
+    fn accessibility_morph_engine_is_reserved_not_active() {
+        assert_eq!(
+            AccessibilityEngine::parse("morph"),
+            Some(AccessibilityEngine::Morph)
+        );
+        assert!(!AccessibilityEngine::Morph.implemented());
+        let cfg = MorphConfig::parse_str(r#"{"accessibility":{"engine":"morph"}}"#).unwrap();
+        // Reserved: parses, but compiles no engine today (build warns).
+        assert_eq!(cfg.accessibility.engine_enum(), AccessibilityEngine::Morph);
+        assert_eq!(cfg.accessibility.active_engine(), AccessibilityEngine::None);
+        assert!(!cfg.accessibility.accesskit_enabled());
+        assert_eq!(cfg.accessibility.unknown_engine(), None);
+    }
+
+    #[test]
+    fn accessibility_unknown_engine_resolves_to_none_with_name_kept() {
+        let cfg =
+            MorphConfig::parse_str(r#"{"accessibility":{"engine":"bogus"}}"#).unwrap();
+        assert_eq!(cfg.accessibility.engine_enum(), AccessibilityEngine::None);
+        assert_eq!(
+            cfg.accessibility.unknown_engine(),
+            Some("bogus".to_string())
+        );
     }
 
     #[test]

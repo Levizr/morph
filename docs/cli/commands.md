@@ -101,16 +101,19 @@ morph dev [--entry src/App.mx]
 - On save: re-runs parse → CSS → IR → compiles `logic.<hash>.so` → pushes IR over loopback TCP to `morph_devrt`
 - IPC: loopback TCP on `127.0.0.1:39573` (ephemeral fallback on collision)
 
-### `morph build` — Compile Production Binary
+### `morph build` — Compile Binary
 
 ```bash
-morph build [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [--no-upx] [--types infer|strict] [--upx-version VERSION] [--self-test]
+morph build [--entry src/App.mx] [--output bin/] [--release] [--static] [--upx true|false] [--no-upx] [--types infer|strict] [--upx-version VERSION] [--self-test]
 ```
+
+Builds come in two profiles. The default **debug** profile writes to `.morph/bin/debug/` and includes the dev-only agent inspection bridge; `--release` builds the shippable binary in `.morph/bin/release/` with no agent code at all (`--release --static` is the static shipping binary). `--static` composes with either profile.
 
 | Option | Description |
 |---|---|
 | `--entry` | Override entry file |
-| `--output` | Output directory (default: config `output`, `.morph/bin/release`) |
+| `--output` | Output directory (default: config `output`; unspecified config values follow the profile — `.morph/bin/debug`, or `.morph/bin/release` with `--release`) |
+| `--release` | Release profile: shippable binary, no dev-only agent bridge |
 | `--static` | Statically link GLFW/FreeType/HarfBuzz (needs `.a` archives) |
 | `--upx` / `--no-upx` | Override UPX compression (default: config `build.upx`) |
 | `--upx-version` | Pin a UPX release (overrides `build.upx_version`) |
@@ -126,16 +129,17 @@ morph build [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [
 ### `morph run` — Build and Run
 
 ```bash
-morph run [binary] [--entry src/App.mx] [--output bin/] [--static] [--upx true|false] [--no-upx] [--types infer|strict] [--upx-version VERSION]
+morph run [binary] [--entry src/App.mx] [--output bin/] [--release] [--static] [--upx true|false] [--no-upx] [--types infer|strict] [--upx-version VERSION]
 ```
 
-If `binary` is given, Morph runs it directly. Otherwise it builds the project first, then launches the resulting binary.
+If `binary` is given, Morph runs it directly. Otherwise it builds the project first (debug profile by default), then launches the resulting binary.
 
 | Option | Description |
 |---|---|
 | `binary` | Existing binary to run (skips the build step) |
 | `--entry` | Override entry file |
-| `--output` | Output directory (default: config `output`, `.morph/bin/release`) |
+| `--output` | Output directory (default: config `output`; unspecified config values follow the profile — `.morph/bin/debug`, or `.morph/bin/release` with `--release`) |
+| `--release` | Release profile (see `morph build --release`) |
 | `--static` | Statically link GLFW/FreeType/HarfBuzz (needs `.a` archives) |
 | `--upx` / `--no-upx` | Override UPX compression (default: config `build.upx`) |
 | `--upx-version` | Pin a UPX release (overrides `build.upx_version`) |

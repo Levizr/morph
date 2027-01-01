@@ -30,7 +30,7 @@ How `morph build` / `morph run` / `morph dev` turn `.mx` source into a native wi
 │ Compile      │   --static / UPX post-processing
    │
    ▼
-.morph/bin/release/<app>   native binary (162KB hello, zero runtime deps)
+.morph/bin/debug/<app>   native binary (162KB hello, zero runtime deps)
 ```
 
 All stages run in-process in the `morph` binary. The crates, with their front doors:
@@ -81,14 +81,14 @@ Data flows one way, and so do bugs. Check the *earliest* stage whose output look
 | Stale names / bad accessors | `seed_module_bindings`, `state_map` | IR-shape tests asserting exact `app::…` strings |
 | Dead emits / double-fire handlers | `rewrite_event_emits` / `translate_event_sub` | The "lambda only" contract in [State & Events](../state/state-events-internals.md) |
 | Bloated or under-featured binary | `feature_set.rs` | Which `MORPH_FEATURE_*` the build actually passed |
-| "Changed code, nothing happened" | Fingerprint staleness | `rm -f .morph/bin/release/<name>*`, rebuild ([Build Machine](build-system.md)) |
+| "Changed code, nothing happened" | Fingerprint staleness | `rm -f .morph/bin/debug/<name>*`, rebuild ([Build Machine](build-system.md)) |
 
 ## Verify by
 
 ```bash
 cargo test -p morph-parser -p morph-ir -p morph-codegen   # the pipeline trio
 cargo test --workspace                                     # the full orchestra
-rm -f .morph/bin/release/<name>* && <repo>/target/debug/morph build --no-upx
+rm -f .morph/bin/debug/<name>* && <repo>/target/debug/morph build --no-upx
 <binary> --morph-self-test && ./tests/runtime/run-selftests.sh
 ```
 

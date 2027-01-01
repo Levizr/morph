@@ -88,15 +88,15 @@ Configures your editor's TypeScript language server for `.mx` files. Points `jsx
 │   ├── debug/         ← dev-runtime CMake tree (`devrt/`)
 │   └── release/       ← reserved for release intermediates
 └── bin/
-    ├── debug/         ← dev runtime binary (`morph_devrt`)
-    └── release/       ← compiled production binary
+    ├── debug/         ← dev runtime binary (`morph_devrt`) and debug-profile app builds
+    └── release/       ← release-profile app builds (`morph build --release`)
 ```
 
 This directory is **not** committed to git (added to `.gitignore` by `morph new`).
 
-### `.morph/bin/release/`
+### `.morph/bin/<profile>/`
 
-Build output directory. Contains the compiled binary. Configurable via `morph.config.json` `output` field or `--output` flag; the legacy default `.morph/output` is still accepted and maps to `.morph/bin/release`.
+Build output directories. `morph build` (debug profile) writes `.morph/bin/debug/<app>`; `morph build --release` writes `.morph/bin/release/<app>`. Configurable via `morph.config.json` `output` field or `--output` flag; the values `.morph/output`, `.morph/bin/debug`, and `.morph/bin/release` in config all mean "unspecified" and follow the selected profile.
 
 ### `.morph/gen/`
 

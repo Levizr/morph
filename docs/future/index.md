@@ -76,6 +76,7 @@ Plans are grouped by area. Each group is a folder under `docs/future/` and a sec
 | Morph lean binaries — 150KB budget | [Lean Binaries](tooling/lean-binaries.md) | Medium | — |
 | Time-travel debugger (multi-window record/replay) | [Time-Travel](tooling/time-travel.md) | Medium | State/Events/Native |
 | `morph test` headless E2E runner | [Test Runner](tooling/test-runner.md) | Medium | Time-Travel |
+| AI-agent inspection bridge (semantic tree, synthetic input, cropped capture; dev-only, release after security verification) + config-selected accessibility engines (`accesskit` now, `morph` own engine later) | [Agent Inspection](tooling/agent-inspection.md) | High | Test Runner |
 | **Have an idea?** | [Suggestions](tooling/suggestions.md) | — | — |
 
 ## Shipped

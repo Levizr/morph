@@ -27,7 +27,7 @@ morph dev
 # or
 morph run
 # headless runtime assertions (no display needed):
-./.morph/bin/release/native-interop-test --morph-self-test
+./.morph/bin/debug/native-interop-test --morph-self-test
 # or all fixtures at once, from the repo root:
 ./tests/runtime/run-selftests.sh
 ```

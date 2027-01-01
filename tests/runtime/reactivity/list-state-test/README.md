@@ -27,5 +27,5 @@ or build and invoke the fixture directly:
 ```bash
 cd tests/runtime/reactivity/list-state-test
 ../../../../target/debug/morph build --no-upx --self-test
-.morph/bin/release/list-state-test --morph-self-test
+.morph/bin/debug/list-state-test --morph-self-test
 ```

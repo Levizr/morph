@@ -88,7 +88,7 @@ Both TUs emit the same function-local statics so hot-reload and AOT agree on ide
 ```bash
 cargo test -p morph-codegen
 cargo test --workspace
-rm -f .morph/bin/release/<name>* && <repo>/target/debug/morph build --no-upx
+rm -f .morph/bin/debug/<name>* && <repo>/target/debug/morph build --no-upx
 <binary> --morph-self-test && ./tests/runtime/run-selftests.sh
 ```
 

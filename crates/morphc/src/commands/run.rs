@@ -10,6 +10,7 @@ pub(crate) fn run(
     upx: Option<bool>,
     no_upx: bool,
     upx_version: Option<String>,
+    release: bool,
 ) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let cfg =
@@ -32,6 +33,7 @@ pub(crate) fn run(
             type_mode,
             upx_version,
             false,
+            release,
         )?
     };
 

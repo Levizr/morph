@@ -47,7 +47,7 @@ Three mechanisms, one philosophy — *never redo work you can prove is fresh, an
 - `morph.lock` pins the exact runtime a project resolved.
 - Version files gate what `morph update` considers new.
 
-When something is stale, the fix is always the same shape: delete the proof of freshness (`rm -f .morph/bin/release/* .morph/cache/*.fingerprint`, prune the cache, re-resolve the lock) and let the machine re-derive it.
+When something is stale, the fix is always the same shape: delete the proof of freshness (`rm -f .morph/bin/debug/* .morph/cache/*.fingerprint`, prune the cache, re-resolve the lock) and let the machine re-derive it.
 
 ## Where to cut
 
