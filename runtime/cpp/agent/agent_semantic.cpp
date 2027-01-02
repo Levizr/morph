@@ -44,6 +44,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -150,6 +151,15 @@ struct Params
     bool highlight = false;
     bool hasCapture = false;
     bool capture = false;
+    // Input polish (P6+): modifiers, submit-on-type, key op, wait_for.
+    bool hasMods = false;
+    int modsMask = 0; // GLFW_MOD_* bits: shift=1 ctrl=2 alt=4 super=8
+    bool hasSubmit = false;
+    bool submit = false;
+    bool hasKey = false;
+    std::string keySpec;
+    bool hasGone = false;
+    bool gone = false;
 };
 
 bool intField(const jsonscan::RawValue& v, long long& out)
@@ -331,6 +341,63 @@ Result parseParams(const std::string& raw, Params& p)
             needBool(p.highlight, p.hasHighlight);
         else if (key == "capture")
             needBool(p.capture, p.hasCapture);
+        else if (key == "submit")
+            needBool(p.submit, p.hasSubmit);
+        else if (key == "gone")
+            needBool(p.gone, p.hasGone);
+        else if (key == "key")
+            needString(p.keySpec, p.hasKey);
+        else if (key == "mods")
+        {
+            p.hasMods = true;
+            auto applyMod = [&](const std::string& tok) {
+                std::string t = lowerOf(trim(tok));
+                if (t == "shift")
+                    p.modsMask |= 1;
+                else if (t == "ctrl" || t == "control")
+                    p.modsMask |= 2;
+                else if (t == "alt")
+                    p.modsMask |= 4;
+                else if (t == "meta" || t == "super" || t == "cmd")
+                    p.modsMask |= 8;
+                else if (!t.empty())
+                    err = "params.mods entries must be shift/ctrl/alt/meta";
+            };
+            if (v.isString)
+            {
+                size_t pos = 0;
+                while (pos <= v.str.size())
+                {
+                    size_t comma = v.str.find(',', pos);
+                    applyMod(v.str.substr(pos, comma == std::string::npos ? std::string::npos
+                                                                            : comma - pos));
+                    if (comma == std::string::npos)
+                        break;
+                    pos = comma + 1;
+                }
+            }
+            else if (!v.raw.empty() && v.raw[0] == '[')
+            {
+                size_t i2 = 0;
+                while (i2 < v.raw.size())
+                {
+                    if (v.raw[i2] == '"')
+                    {
+                        std::string s;
+                        if (jsonscan::parseString(v.raw, i2, s))
+                            applyMod(s);
+                    }
+                    else
+                    {
+                        i2++;
+                    }
+                }
+            }
+            else
+            {
+                err = "params.mods must be a string or array of strings";
+            }
+        }
         // Unknown keys are ignored (forward compatibility).
     });
     if (!err.empty())
@@ -1060,6 +1127,29 @@ std::vector<Issue> collectIssues(const Snapshot& snap, bool& truncated)
     return out;
 }
 
+bool nodeMatches(const SemNode& sn, const Params& p)
+{
+    if (p.hasWindow && sn.wid != p.window)
+        return false;
+    if (p.hasRole && sn.role != p.role)
+        return false;
+    if (p.hasName && sn.nameLower.find(p.name) == std::string::npos &&
+        sn.aggLower.find(p.name) == std::string::npos)
+        return false;
+    if (p.hasText && sn.aggLower.find(p.text) == std::string::npos)
+        return false;
+    if (p.hasState)
+    {
+        bool has = false;
+        for (const std::string& s : sn.states)
+            if (s == p.state)
+                has = true;
+        if (!has)
+            return false;
+    }
+    return true;
+}
+
 std::string issueJson(const Snapshot& snap, const Issue& issue)
 {
     const SemNode& sn = snap.nodes[issue.nodeIdx];
@@ -1093,7 +1183,7 @@ Result executeSingle(const std::string& op, const std::string& paramsRaw)
 
     if (op == "click" || op == "hover" || op == "type" || op == "scroll" || op == "drag" ||
         op == "wait_idle" || op == "screenshot_element" || op == "screenshot_region" ||
-        op == "highlight_bounds")
+        op == "highlight_bounds" || op == "key" || op == "resize" || op == "wait_for")
         return executeInput(op, p);
 
     Snapshot snap = buildSnapshot(p.hasWindow ? p.window : -1);
@@ -1135,24 +1225,8 @@ Result executeSingle(const std::string& op, const std::string& paramsRaw)
         for (size_t i = 0; i < snap.nodes.size(); i++)
         {
             const SemNode& sn = snap.nodes[i];
-            if (p.hasWindow && sn.wid != p.window)
+            if (!nodeMatches(sn, p))
                 continue;
-            if (p.hasRole && sn.role != p.role)
-                continue;
-            if (p.hasName && sn.nameLower.find(p.name) == std::string::npos &&
-                sn.aggLower.find(p.name) == std::string::npos)
-                continue;
-            if (p.hasText && sn.aggLower.find(p.text) == std::string::npos)
-                continue;
-            if (p.hasState)
-            {
-                bool has = false;
-                for (const std::string& s : sn.states)
-                    if (s == p.state)
-                        has = true;
-                if (!has)
-                    continue;
-            }
             if (ctx.emitted >= kMaxEmit)
             {
                 ctx.truncated = true;
@@ -1518,6 +1592,133 @@ Result doCapture(std::shared_ptr<MorphWindow> window, int wid, long long logicX,
     return r;
 }
 
+// Post-action delta (P6 polish): after settle, report the new focus
+// handle, window count, and diagnose issue/error counts so agents can
+// skip a follow-up status/describe call on most steps.
+std::string withDelta(std::string resultJson)
+{
+    if (!resultJson.empty() && resultJson.back() == '}')
+        resultJson.pop_back();
+    Snapshot after = buildSnapshot(-1);
+    std::string focus = "null";
+    if (MorphNode::s_focusedNode)
+    {
+        auto it = after.byNode.find(MorphNode::s_focusedNode);
+        if (it != after.byNode.end())
+            focus = handleJson(after.nodes[it->second]);
+    }
+    bool truncated = false;
+    std::vector<Issue> issues = collectIssues(after, truncated);
+    long long errors = 0;
+    for (const Issue& i : issues)
+        if (i.severity == "error")
+            errors++;
+    resultJson += ",\"focus\":" + focus +
+                  ",\"windows\":" + std::to_string(after.windows.size()) +
+                  ",\"issues\":" + std::to_string(issues.size()) +
+                  ",\"errors\":" + std::to_string(errors) + "}";
+    return resultJson;
+}
+
+struct KeyMapped
+{
+    int code = 0;
+    bool isChar = false;
+    unsigned int ch = 0;
+};
+
+bool mapKeyToken(const std::string& tokenRaw, int modsMask, KeyMapped& out)
+{
+    std::string orig = trim(tokenRaw);
+    std::string t = lowerOf(orig);
+    struct Named
+    {
+        const char* name;
+        int code;
+    };
+    static const Named kNamed[] = {
+        {"enter", GLFW_KEY_ENTER},     {"return", GLFW_KEY_ENTER}, {"escape", GLFW_KEY_ESCAPE},
+        {"esc", GLFW_KEY_ESCAPE},       {"tab", GLFW_KEY_TAB},       {"backspace", GLFW_KEY_BACKSPACE},
+        {"delete", GLFW_KEY_DELETE},   {"del", GLFW_KEY_DELETE},   {"right", GLFW_KEY_RIGHT},
+        {"arrowright", GLFW_KEY_RIGHT}, {"left", GLFW_KEY_LEFT},     {"arrowleft", GLFW_KEY_LEFT},
+        {"up", GLFW_KEY_UP},            {"arrowup", GLFW_KEY_UP},     {"down", GLFW_KEY_DOWN},
+        {"arrowdown", GLFW_KEY_DOWN},  {"pageup", GLFW_KEY_PAGE_UP}, {"pagedown", GLFW_KEY_PAGE_DOWN},
+        {"home", GLFW_KEY_HOME},        {"end", GLFW_KEY_END},       {"insert", GLFW_KEY_INSERT},
+        {"capslock", GLFW_KEY_CAPS_LOCK}, {"space", GLFW_KEY_SPACE},
+    };
+    for (const Named& n : kNamed)
+        if (t == n.name)
+        {
+            out.code = n.code;
+            return true;
+        }
+    if (t.size() >= 2 && t[0] == 'f')
+    {
+        bool digits = true;
+        for (size_t i = 1; i < t.size(); i++)
+            digits = digits && t[i] >= '0' && t[i] <= '9';
+        if (digits)
+        {
+            long long n = std::strtoll(t.c_str() + 1, nullptr, 10);
+            if (n >= 1 && n <= 12)
+            {
+                out.code = GLFW_KEY_F1 + (int)n - 1;
+                return true;
+            }
+        }
+    }
+    if (orig.size() != 1)
+        return false;
+    unsigned char oc = (unsigned char)orig[0];
+    bool shift = (modsMask & 1) != 0;
+    if ((oc >= 'a' && oc <= 'z') || (oc >= 'A' && oc <= 'Z'))
+    {
+        out.code = GLFW_KEY_A + (std::toupper(oc) - 'A');
+        out.isChar = true;
+        out.ch = (std::isupper(oc) || shift) ? (unsigned int)std::toupper(oc)
+                                             : (unsigned int)std::tolower(oc);
+        return true;
+    }
+    if (oc >= '0' && oc <= '9')
+    {
+        out.code = GLFW_KEY_0 + (oc - '0');
+        out.isChar = true;
+        if (shift)
+        {
+            static const char* kShifted = "!@#$%^&*()"; // for 1..9,0
+            out.ch = (unsigned int)kShifted[oc == '0' ? 9 : oc - '1'];
+        }
+        else
+        {
+            out.ch = oc;
+        }
+        return true;
+    }
+    auto namedCode = [&](std::initializer_list<std::pair<char, int>> table) {
+        for (auto& [c, code] : table)
+            if (oc == (unsigned char)c)
+            {
+                out.code = code;
+                out.isChar = true;
+                out.ch = oc;
+                return true;
+            }
+        return false;
+    };
+    return namedCode({
+        {'-', GLFW_KEY_MINUS},       {'=', GLFW_KEY_EQUAL},        {',', GLFW_KEY_COMMA},
+        {'.', GLFW_KEY_PERIOD},      {'/', GLFW_KEY_SLASH},        {'\\', GLFW_KEY_BACKSLASH},
+        {';', GLFW_KEY_SEMICOLON},   {'\'', GLFW_KEY_APOSTROPHE},  {'[', GLFW_KEY_LEFT_BRACKET},
+        {']', GLFW_KEY_RIGHT_BRACKET}, {'`', GLFW_KEY_GRAVE_ACCENT},
+        {'!', GLFW_KEY_1}, {'@', GLFW_KEY_2}, {'#', GLFW_KEY_3}, {'$', GLFW_KEY_4},
+        {'%', GLFW_KEY_5}, {'^', GLFW_KEY_6}, {'&', GLFW_KEY_7}, {'*', GLFW_KEY_8},
+        {'(', GLFW_KEY_9}, {')', GLFW_KEY_0}, {'_', GLFW_KEY_MINUS}, {'+', GLFW_KEY_EQUAL},
+        {'{', GLFW_KEY_LEFT_BRACKET}, {'}', GLFW_KEY_RIGHT_BRACKET}, {'|', GLFW_KEY_BACKSLASH},
+        {':', GLFW_KEY_SEMICOLON}, {'"', GLFW_KEY_APOSTROPHE}, {'<', GLFW_KEY_COMMA},
+        {'>', GLFW_KEY_PERIOD}, {'?', GLFW_KEY_SLASH}, {'~', GLFW_KEY_GRAVE_ACCENT},
+    });
+}
+
 Result executeInput(const std::string& op, const Params& p)
 {
     if (op == "wait_idle")
@@ -1531,6 +1732,57 @@ Result executeInput(const std::string& op, const Params& p)
         bool idle = settleIdle(budget);
         return okResult("{\"idle\":" + std::string(idle ? "true" : "false") +
                         ",\"pending\":" + pendingJson(pendingNow()) + "}");
+    }
+
+    if (op == "wait_for")
+    {
+        long long budget = p.hasTimeout ? p.timeoutMs : 5000;
+        if (budget < 0)
+            budget = 0;
+        if (budget > 30000)
+            budget = 30000;
+        InputGuard guard;
+        auto start = std::chrono::steady_clock::now();
+        auto deadline = start + std::chrono::milliseconds(budget);
+        for (int iter = 0; iter < 100000; iter++)
+        {
+            Snapshot snap2 = buildSnapshot(-1);
+            size_t count = 0;
+            const SemNode* first = nullptr;
+            for (const SemNode& sn : snap2.nodes)
+            {
+                if (nodeMatches(sn, p))
+                {
+                    if (!first)
+                        first = &sn;
+                    count++;
+                }
+            }
+            long long waited = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start)
+                                   .count();
+            bool satisfied = p.gone ? count == 0 : count > 0;
+            if (satisfied)
+            {
+                return okResult(std::string("{\"matched\":") +
+                                (first ? handleJson(*first) : std::string("null")) +
+                                ",\"count\":" + std::to_string(count) +
+                                ",\"waited_ms\":" + std::to_string(waited) + "}");
+            }
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                Result r;
+                r.code = "Timeout";
+                r.message = "condition not met within " + std::to_string(budget) + "ms";
+                return r;
+            }
+            settleIdle(10);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        Result r;
+        r.code = "Timeout";
+        r.message = "condition not met within " + std::to_string(budget) + "ms";
+        return r;
     }
 
     Snapshot snap = buildSnapshot(-1);
@@ -1579,16 +1831,17 @@ Result executeInput(const std::string& op, const Params& p)
         InputGuard guard;
         MorphWindow& win = *t.window;
         win.injectMouseMove(t.cx, t.cy);
-        win.injectMouseButton(btn, GLFW_PRESS, 0, t.cx, t.cy);
-        win.injectMouseButton(btn, GLFW_RELEASE, 0, t.cx, t.cy);
+        win.injectMouseButton(btn, GLFW_PRESS, p.modsMask, t.cx, t.cy);
+        win.injectMouseButton(btn, GLFW_RELEASE, p.modsMask, t.cx, t.cy);
         if (p.dblclick && btn == GLFW_MOUSE_BUTTON_LEFT)
         {
-            win.injectMouseButton(btn, GLFW_PRESS, 0, t.cx, t.cy);
-            win.injectMouseButton(btn, GLFW_RELEASE, 0, t.cx, t.cy);
+            win.injectMouseButton(btn, GLFW_PRESS, p.modsMask, t.cx, t.cy);
+            win.injectMouseButton(btn, GLFW_RELEASE, p.modsMask, t.cx, t.cy);
         }
         bool idle = settleIdle(250);
-        return okResult("{\"clicked\":" + handleJson(t.info) + ",\"button\":\"" + btnName +
-                        "\",\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+        return okResult(withDelta("{\"clicked\":" + handleJson(t.info) + ",\"button\":\"" +
+                                  btnName + "\",\"status\":\"" + (idle ? "idle" : "pending") +
+                                  "\"}"));
     }
 
     if (op == "type")
@@ -1616,8 +1869,8 @@ Result executeInput(const std::string& op, const Params& p)
         // Focus through the real press path (clicks focus inputs), then
         // keys/chars through KeyCb/CharCb exactly like a human typing.
         win.injectMouseMove(t.cx, t.cy);
-        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, t.cx, t.cy);
-        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0, t.cx, t.cy);
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, p.modsMask, t.cx, t.cy);
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, p.modsMask, t.cx, t.cy);
         if (p.clearText)
         {
             keyPressRelease(win, GLFW_KEY_A, GLFW_MOD_CONTROL, t.cx, t.cy);
@@ -1636,10 +1889,12 @@ Result executeInput(const std::string& op, const Params& p)
                 win.injectChar(cp);
             typed++;
         }
+        if (p.submit)
+            keyPressRelease(win, GLFW_KEY_ENTER, 0, t.cx, t.cy);
         bool idle = settleIdle(250);
-        return okResult("{\"typed\":" + std::to_string(typed) +
-                        ",\"cleared\":" + std::string(p.clearText ? "true" : "false") +
-                        ",\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+        return okResult(withDelta("{\"typed\":" + std::to_string(typed) +
+                                  ",\"cleared\":" + std::string(p.clearText ? "true" : "false") +
+                                  ",\"status\":\"" + (idle ? "idle" : "pending") + "\"}"));
     }
 
     if (op == "scroll")
@@ -1656,44 +1911,201 @@ Result executeInput(const std::string& op, const Params& p)
         double dy = p.hasDy ? p.dy : 0;
         InputGuard guard;
         t.window->injectMouseMove(t.cx, t.cy);
-        t.window->injectScroll(t.cx, t.cy, (float)dx, (float)dy, 0);
+        t.window->injectScroll(t.cx, t.cy, (float)dx, (float)dy, p.modsMask);
         bool idle = settleIdle(250);
-        return okResult("{\"scrolled\":{\"dx\":" + numJson(dx) + ",\"dy\":" + numJson(dy) +
-                        "},\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+        return okResult(withDelta("{\"scrolled\":{\"dx\":" + numJson(dx) + ",\"dy\":" + numJson(dy) +
+                                  "},\"status\":\"" + (idle ? "idle" : "pending") + "\"}"));
     }
 
     if (op == "drag")
     {
-        if (!p.hasFrom || !p.hasTo)
-            return badRequest("drag requires params.from and params.to handles");
+        // Two addressing modes: from+to handles (drop targets), or
+        // handle+dx/dy offsets (sliders, splitters, canvases).
+        bool offsetMode = false;
         long long steps = p.hasSteps ? p.steps : 8;
         if (steps <= 0)
             return badRequest("params.steps must be positive");
         if (steps > 200)
             steps = 200;
-        ResolvedTarget from, to;
-        Result rr = resolveInputTarget(snap, p.fromIndex, p.fromGen, p, from);
-        if (!rr.ok)
-            return rr;
-        rr = resolveInputTarget(snap, p.toIndex, p.toGen, p, to);
-        if (!rr.ok)
-            return rr;
-        if (from.info.wid != to.info.wid)
-            return badRequest("drag endpoints must be in the same window");
+        ResolvedTarget from;
+        Result rr;
+        float toCx = 0, toCy = 0;
+        std::string toPart;
+        if (p.hasFrom && p.hasTo)
+        {
+            ResolvedTarget to;
+            rr = resolveInputTarget(snap, p.fromIndex, p.fromGen, p, from);
+            if (!rr.ok)
+                return rr;
+            rr = resolveInputTarget(snap, p.toIndex, p.toGen, p, to);
+            if (!rr.ok)
+                return rr;
+            if (from.info.wid != to.info.wid)
+                return badRequest("drag endpoints must be in the same window");
+            toCx = to.cx;
+            toCy = to.cy;
+            toPart = ",\"to\":" + handleJson(to.info);
+        }
+        else if (p.hasHandle && (p.hasDx || p.hasDy))
+        {
+            offsetMode = true;
+            rr = resolveInputTarget(snap, p.handleIndex, p.handleGen, p, from);
+            if (!rr.ok)
+                return rr;
+            double dxv = p.hasDx ? p.dx : 0, dyv = p.hasDy ? p.dy : 0;
+            toCx = from.cx + (float)dxv;
+            toCy = from.cy + (float)dyv;
+            toPart = ",\"dx\":" + numJson(dxv) + ",\"dy\":" + numJson(dyv);
+        }
+        else
+        {
+            return badRequest("drag requires params.from+params.to handles, or "
+                              "params.handle with params.dx/dy");
+        }
+        (void)offsetMode;
         InputGuard guard;
         MorphWindow& win = *from.window;
         win.injectMouseMove(from.cx, from.cy);
-        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, from.cx, from.cy);
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, p.modsMask, from.cx, from.cy);
         for (long long i = 1; i <= steps; i++)
         {
             float f = (float)i / (float)steps;
-            win.injectMouseMove(from.cx + (to.cx - from.cx) * f, from.cy + (to.cy - from.cy) * f);
+            win.injectMouseMove(from.cx + (toCx - from.cx) * f, from.cy + (toCy - from.cy) * f);
         }
-        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0, to.cx, to.cy);
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, p.modsMask, toCx, toCy);
         bool idle = settleIdle(250);
-        return okResult("{\"from\":" + handleJson(from.info) + ",\"to\":" + handleJson(to.info) +
-                        ",\"steps\":" + std::to_string(steps) +
-                        ",\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+        return okResult(withDelta("{\"from\":" + handleJson(from.info) + toPart +
+                                  ",\"steps\":" + std::to_string(steps) +
+                                  ",\"status\":\"" + (idle ? "idle" : "pending") + "\"}"));
+    }
+
+    if (op == "key")
+    {
+        if (!p.hasKey)
+            return badRequest("key requires params.key");
+        // Split "Ctrl+Shift+S" into modifiers + final key token.
+        std::vector<std::string> parts;
+        {
+            size_t pos = 0;
+            while (pos <= p.keySpec.size())
+            {
+                size_t plus = p.keySpec.find('+', pos);
+                parts.push_back(trim(p.keySpec.substr(
+                    pos, plus == std::string::npos ? std::string::npos : plus - pos)));
+                if (plus == std::string::npos)
+                    break;
+                pos = plus + 1;
+            }
+        }
+        if (parts.empty() || parts.back().empty())
+            return badRequest("key requires a key name, e.g. \"Enter\" or \"Ctrl+S\"");
+        int mods = p.modsMask;
+        for (size_t i = 0; i + 1 < parts.size(); i++)
+        {
+            std::string m = lowerOf(parts[i]);
+            if (m == "shift")
+                mods |= 1;
+            else if (m == "ctrl" || m == "control")
+                mods |= 2;
+            else if (m == "alt")
+                mods |= 4;
+            else if (m == "meta" || m == "super" || m == "cmd")
+                mods |= 8;
+            else
+                return badRequest("unknown modifier \"" + parts[i] + "\" in key spec");
+        }
+        KeyMapped km;
+        if (!mapKeyToken(parts.back(), mods, km))
+            return badRequest("unknown key \"" + parts.back() + "\"");
+        std::shared_ptr<MorphWindow> win;
+        float cx = 0, cy = 0;
+        if (MorphNode::s_focusedNode)
+        {
+            auto it = snap.byNode.find(MorphNode::s_focusedNode);
+            if (it != snap.byNode.end())
+            {
+                const SemNode& fi = snap.nodes[it->second];
+                win = WindowManager::get().get(fi.wid);
+                cx = (float)(fi.x + fi.w / 2.0);
+                cy = (float)(fi.y + fi.h / 2.0);
+            }
+        }
+        if (!win)
+        {
+            int wid = p.hasWindow ? (int)p.window
+                                  : (snap.windows.empty() ? -1 : snap.windows[0].wid);
+            if (wid < 0)
+                return badRequest("no window available");
+            win = WindowManager::get().get(wid);
+            if (!win)
+            {
+                Result r;
+                r.code = "NotFound";
+                r.message = "no such window " + std::to_string(wid);
+                return r;
+            }
+            cx = win->width() / 2.0f;
+            cy = win->height() / 2.0f;
+        }
+        InputGuard guard;
+        win->injectMouseMove(cx, cy);
+        win->injectKey(km.code, 0, GLFW_PRESS, mods, cx, cy);
+        if (km.isChar && !(mods & (2 | 4 | 8)))
+            win->injectChar(km.ch);
+        win->injectKey(km.code, 0, GLFW_RELEASE, mods, cx, cy);
+        bool idle = settleIdle(250);
+        return okResult(withDelta("{\"key\":\"" + jsonscan::escape(p.keySpec) +
+                                  "\",\"status\":\"" + (idle ? "idle" : "pending") + "\"}"));
+    }
+
+    if (op == "resize")
+    {
+        if (!p.hasW || !p.hasH)
+            return badRequest("resize requires params.w and params.h");
+        if (p.w <= 0 || p.h <= 0 || p.w > 16384 || p.h > 16384)
+            return badRequest("params.w/h out of range (1..16384)");
+        int wid = -1;
+        std::shared_ptr<MorphWindow> win;
+        if (p.hasWindow)
+        {
+            wid = (int)p.window;
+            win = WindowManager::get().get(wid);
+        }
+        else if (!snap.windows.empty())
+        {
+            wid = snap.windows[0].wid;
+            win = WindowManager::get().get(wid);
+        }
+        if (!win)
+        {
+            Result r;
+            r.code = "NotFound";
+            r.message =
+                wid >= 0 ? "no such window " + std::to_string(wid) : "no window available";
+            return r;
+        }
+        InputGuard guard;
+        glfwSetWindowSize(win->handle(), (int)p.w, (int)p.h);
+        // Resizes land async (configure event on a later loop turn);
+        // poll events briefly until the reported size settles so the
+        // result reflects reality instead of the pre-resize size.
+        int aw = 0, ah = 0;
+        {
+            auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            do
+            {
+                glfwPollEvents();
+                glfwGetWindowSize(win->handle(), &aw, &ah);
+                if (aw == (int)p.w && ah == (int)p.h)
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            } while (std::chrono::steady_clock::now() < until);
+        }
+        settleIdle(250);
+        return okResult("{\"window\":" + std::to_string(wid) + ",\"width\":" +
+                        std::to_string(aw) + ",\"height\":" + std::to_string(ah) +
+                        ",\"requested\":{\"w\":" + std::to_string(p.w) +
+                        ",\"h\":" + std::to_string(p.h) + "}}");
     }
 
     if (op == "screenshot_element" || op == "highlight_bounds")
@@ -1736,10 +2148,9 @@ Result executeInput(const std::string& op, const Params& p)
 
     if (op == "screenshot_region")
     {
-        if (!(p.hasX && p.hasY && p.hasW && p.hasH))
-            return badRequest("screenshot_region requires params.x, params.y, params.w, params.h");
-        if (p.w <= 0 || p.h <= 0)
-            return badRequest("params.w and params.h must be positive");
+        // x/y default to 0 and w/h to the full window size, so an empty
+        // params object is a full-window capture (CLI `screenshot`
+        // without a handle).
         std::shared_ptr<MorphWindow> win;
         int wid = -1;
         if (p.hasWindow)
@@ -1753,10 +2164,20 @@ Result executeInput(const std::string& op, const Params& p)
             win = WindowManager::get().get(wid);
         }
         if (!win)
-            return badRequest("no such window");
+        {
+            Result r;
+            r.code = "NotFound";
+            r.message =
+                wid >= 0 ? "no such window " + std::to_string(wid) : "no window available";
+            return r;
+        }
+        long long rx = p.hasX ? p.x : 0, ry = p.hasY ? p.y : 0;
+        long long rw = p.hasW ? p.w : win->width(), rh = p.hasH ? p.h : win->height();
+        if (rw <= 0 || rh <= 0)
+            return badRequest("params.w and params.h must be positive");
         long long pad = p.hasPadding ? p.padding : 0;
-        long long lx = std::max(0LL, p.x - pad), ly = std::max(0LL, p.y - pad);
-        long long lw = p.w + 2 * pad, lh = p.h + 2 * pad;
+        long long lx = std::max(0LL, rx - pad), ly = std::max(0LL, ry - pad);
+        long long lw = rw + 2 * pad, lh = rh + 2 * pad;
         if (lw < 1 || lh < 1)
             return badRequest("params.padding shrinks the capture to nothing");
         return doCapture(win, wid, lx, ly, lw, lh, nullptr, p.highlight);

@@ -33,6 +33,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -260,6 +261,10 @@ int g_port = -1;
 std::string g_token; // set once at start; never cleared (detached handlers)
 std::thread g_listener;
 std::chrono::steady_clock::time_point g_startedAt{};
+// Discovery file paths (session-suffixed when MORPH_AGENT_SESSION is set
+// at startup, so parallel agents/CI jobs never fight over one socket).
+std::string g_discJson = ".morph/agent.json";
+std::string g_discToken = ".morph/agent.token";
 
 std::mutex g_queueMutex;
 std::deque<std::shared_ptr<Request>> g_queue;
@@ -273,7 +278,7 @@ std::string executeOp(const RequestFields& f)
         f.op == "hover" || f.op == "type" || f.op == "scroll" || f.op == "drag" ||
         f.op == "wait_idle" || f.op == "batch" || f.op == "screenshot_element" ||
         f.op == "screenshot_region" || f.op == "highlight_bounds" || f.op == "diagnose" ||
-        f.op == "audit")
+        f.op == "audit" || f.op == "key" || f.op == "resize" || f.op == "wait_for")
     {
         semantic::Result r = semantic::execute(f.op, f.hasParams ? f.paramsRaw : std::string());
         if (r.ok)
@@ -449,9 +454,9 @@ std::string makeToken()
 void removeDiscoveryFiles()
 {
     std::error_code ec;
-    std::filesystem::remove(".morph/agent.json", ec);
+    std::filesystem::remove(g_discJson, ec);
     ec.clear();
-    std::filesystem::remove(".morph/agent.token", ec);
+    std::filesystem::remove(g_discToken, ec);
 }
 
 // Both files must be written before the listener accepts: the token file
@@ -463,7 +468,7 @@ bool writeDiscoveryFiles(int port, const std::string& token)
     std::filesystem::create_directories(".morph", ec);
 #ifdef _WIN32
     {
-        std::ofstream o(".morph/agent.token");
+        std::ofstream o(g_discToken);
         if (!o)
             return false;
         o << token << "\n";
@@ -472,7 +477,7 @@ bool writeDiscoveryFiles(int port, const std::string& token)
     }
 #else
     {
-        int fd = ::open(".morph/agent.token", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int fd = ::open(g_discToken.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd < 0)
             return false;
         (void)::fchmod(fd, 0600);
@@ -495,7 +500,7 @@ bool writeDiscoveryFiles(int port, const std::string& token)
     }
 #endif
     {
-        std::ofstream o(".morph/agent.json");
+        std::ofstream o(g_discJson);
         if (!o)
             return false;
         o << "{\"port\":" << port << ",\"pid\":" << currentPid()
@@ -539,6 +544,23 @@ bool ensure_started()
         fprintf(stderr, "[morph-agent] listen failed; bridge disabled\n");
         closeSock(fd);
         return false;
+    }
+    if (const char* sess = std::getenv("MORPH_AGENT_SESSION"))
+    {
+        std::string name(sess);
+        bool valid = !name.empty() && name.size() <= 32 &&
+                     name.find_first_not_of(
+                         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") ==
+                         std::string::npos;
+        if (valid)
+        {
+            g_discJson = ".morph/agent-" + name + ".json";
+            g_discToken = ".morph/agent-" + name + ".token";
+        }
+        else if (!name.empty())
+        {
+            fprintf(stderr, "[morph-agent] ignoring invalid MORPH_AGENT_SESSION\n");
+        }
     }
     std::string token = makeToken();
     if (!writeDiscoveryFiles(port, token))
