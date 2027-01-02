@@ -19,11 +19,13 @@
 // after the handler timeout are dropped instead of executing stale.
 //
 // This TU compiles into -fno-exceptions app builds, so it uses no
-// exceptions: request fields come from a small depth-aware top-level
-// scanner (token/op/id are plain ASCII scalars) rather than a throwing
-// JSON parser. Full parameter parsing arrives with the semantic-tree ops.
+// exceptions: request fields come from the small depth-aware top-level
+// scanner in agent/agent_json.h rather than a throwing JSON parser.
+// Semantic-tree ops (get_tree/find/describe) live in agent_semantic.cpp.
 
 #include "core/wake.h"
+#include "agent/agent_json.h"
+#include "agent/agent_semantic.h"
 
 #include <atomic>
 #include <chrono>
@@ -156,136 +158,10 @@ int currentPid()
 }
 
 // ------------------------------------------------------------------- JSONin
+// Shared non-throwing scanner lives in agent/agent_json.h (also used by
+// agent_semantic.cpp for params parsing).
 
-std::string jsonEscape(const std::string& s)
-{
-    std::string out;
-    out.reserve(s.size() + 2);
-    static const char* hex = "0123456789abcdef";
-    for (char c : s)
-    {
-        unsigned char u = (unsigned char)c;
-        switch (c)
-        {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (u < 0x20)
-            {
-                out += "\\u00";
-                out += hex[(u >> 4) & 0xF];
-                out += hex[u & 0xF];
-            }
-            else
-            {
-                out += c;
-            }
-        }
-    }
-    return out;
-}
-
-void skipWs(const std::string& s, size_t& i)
-{
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'))
-        i++;
-}
-
-// s[i] == '"'. Decode into out (cleared first) and advance past the
-// closing quote. Only ASCII \u escapes decode exactly ('?' otherwise) —
-// token/op/id values are ASCII by construction.
-bool parseJsonString(const std::string& s, size_t& i, std::string& out)
-{
-    out.clear();
-    i++;
-    while (i < s.size())
-    {
-        char c = s[i++];
-        if (c == '"')
-            return true;
-        if (c != '\\')
-        {
-            out += c;
-            continue;
-        }
-        if (i >= s.size())
-            return false;
-        char e = s[i++];
-        switch (e)
-        {
-        case '"': out += '"'; break;
-        case '\\': out += '\\'; break;
-        case '/': out += '/'; break;
-        case 'b': out += '\b'; break;
-        case 'f': out += '\f'; break;
-        case 'n': out += '\n'; break;
-        case 'r': out += '\r'; break;
-        case 't': out += '\t'; break;
-        case 'u':
-        {
-            if (i + 4 > s.size())
-                return false;
-            unsigned cp = 0;
-            for (int k = 0; k < 4; k++)
-            {
-                char h = s[i++];
-                cp <<= 4;
-                if (h >= '0' && h <= '9')
-                    cp += (unsigned)(h - '0');
-                else if (h >= 'a' && h <= 'f')
-                    cp += (unsigned)(h - 'a' + 10);
-                else if (h >= 'A' && h <= 'F')
-                    cp += (unsigned)(h - 'A' + 10);
-                else
-                    return false;
-            }
-            out += (cp < 0x80) ? (char)cp : '?';
-            break;
-        }
-        default: return false;
-        }
-    }
-    return false;
-}
-
-// s[i] is '{' or '[': advance past the matching close (strings skipped).
-bool skipBalanced(const std::string& s, size_t& i)
-{
-    int depth = 0;
-    std::string tmp;
-    while (i < s.size())
-    {
-        char c = s[i];
-        if (c == '"')
-        {
-            if (!parseJsonString(s, i, tmp))
-                return false;
-            continue;
-        }
-        if (c == '{' || c == '[')
-        {
-            depth++;
-            i++;
-        }
-        else if (c == '}' || c == ']')
-        {
-            depth--;
-            i++;
-            if (depth == 0)
-                return true;
-            if (depth < 0)
-                return false;
-        }
-        else
-        {
-            i++;
-        }
-    }
-    return false;
-}
+std::string jsonEscape(const std::string& s) { return jsonscan::escape(s); }
 
 struct RequestFields
 {
@@ -296,155 +172,38 @@ struct RequestFields
     bool hasId = false;
     bool idIsString = false;
     std::string idRaw; // decoded string value, or raw scalar for numbers etc.
+    bool hasParams = false;
+    std::string paramsRaw; // raw "params" value span (object JSON for real ops)
 };
 
-// Extract top-level "token"/"op"/"id" from one request object. Returns
-// false when the line is not a well-formed-enough object; fields captured
-// before the failure are kept so the error reply can still echo the id.
+// Extract top-level "token"/"op"/"id"/"params" from one request object.
+// Returns false when the line is not a well-formed-enough object; fields
+// captured before the failure are kept so the error reply can echo the id.
 bool extractFields(const std::string& s, RequestFields& f)
 {
-    size_t i = 0;
-    skipWs(s, i);
-    if (i >= s.size() || s[i] != '{')
-        return false;
-    i++;
-    int depth = 1;
-    while (i < s.size())
-    {
-        skipWs(s, i);
-        if (i >= s.size())
-            return false;
-        char c = s[i];
-        if (c == '}')
+    return jsonscan::scanTopObject(s, [&f](const std::string& key, const jsonscan::RawValue& v) {
+        if (key == "token")
         {
-            depth--;
-            i++;
-            return depth == 0;
+            f.hasToken = true;
+            f.token = v.isString ? v.str : v.raw;
         }
-        if (c == ',')
+        else if (key == "op")
         {
-            i++;
-            continue;
+            f.hasOp = true;
+            f.op = v.isString ? v.str : v.raw;
         }
-        if (depth == 1 && c == '"')
+        else if (key == "id")
         {
-            std::string key;
-            if (!parseJsonString(s, i, key))
-                return false;
-            skipWs(s, i);
-            if (i >= s.size() || s[i] != ':')
-                return false;
-            i++;
-            skipWs(s, i);
-            if (i >= s.size())
-                return false;
-            const bool wanted = (key == "token" || key == "op" || key == "id");
-            if (s[i] == '"')
-            {
-                std::string val;
-                if (!parseJsonString(s, i, val))
-                    return false;
-                if (!wanted)
-                    continue;
-                if (key == "id")
-                {
-                    f.hasId = true;
-                    f.idIsString = true;
-                    f.idRaw = val;
-                }
-                else if (key == "token")
-                {
-                    f.hasToken = true;
-                    f.token = val;
-                }
-                else
-                {
-                    f.hasOp = true;
-                    f.op = val;
-                }
-            }
-            else if (s[i] == '{' || s[i] == '[')
-            {
-                size_t start = i;
-                if (!skipBalanced(s, i))
-                    return false;
-                if (!wanted)
-                    continue;
-                if (key == "id")
-                {
-                    f.hasId = true;
-                    f.idIsString = false;
-                    f.idRaw = s.substr(start, i - start);
-                }
-                else if (key == "token")
-                {
-                    f.hasToken = true;
-                    f.token.clear(); // wrong type: cannot match the token
-                }
-                else
-                {
-                    f.hasOp = true;
-                    f.op.clear();
-                }
-            }
-            else
-            {
-                size_t start = i;
-                while (i < s.size() && s[i] != ',' && s[i] != '}')
-                    i++;
-                size_t end = i;
-                while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' ||
-                                       s[end - 1] == '\n' || s[end - 1] == '\r'))
-                    end--;
-                std::string raw = s.substr(start, end - start);
-                if (!wanted)
-                    continue;
-                if (key == "id")
-                {
-                    f.hasId = true;
-                    f.idIsString = false;
-                    f.idRaw = raw;
-                }
-                else if (key == "token")
-                {
-                    f.hasToken = true;
-                    f.token = raw;
-                }
-                else
-                {
-                    f.hasOp = true;
-                    f.op = raw;
-                }
-            }
-            continue;
+            f.hasId = true;
+            f.idIsString = v.isString;
+            f.idRaw = v.isString ? v.str : v.raw;
         }
-        // Nested content or stray scalar: skip structurally.
-        if (c == '"')
+        else if (key == "params")
         {
-            std::string tmp;
-            if (!parseJsonString(s, i, tmp))
-                return false;
+            f.hasParams = true;
+            f.paramsRaw = v.isString ? v.str : v.raw;
         }
-        else if (c == '{' || c == '[')
-        {
-            depth++;
-            i++;
-        }
-        else if (c == ']' || c == '}')
-        {
-            depth--;
-            i++;
-            if (depth == 0)
-                return true;
-            if (depth < 0)
-                return false;
-        }
-        else
-        {
-            i++;
-        }
-    }
-    return false;
+    });
 }
 
 std::string idFragment(const RequestFields& f)
@@ -470,10 +229,10 @@ std::string successResponse(const RequestFields& f, const std::string& resultJso
 // Ops on the roadmap that the skeleton deliberately does not serve yet.
 bool isKnownFutureOp(const std::string& op)
 {
-    static const char* ops[] = {"get_tree",   "find",        "click",     "hover",
-                                "type",       "scroll",      "drag",      "batch",
-                                "wait_idle",  "screenshot",  "screenshot_element",
-                                "screenshot_region", "highlight_bounds", "diagnose", "audit"};
+    static const char* ops[] = {"click",     "hover",       "type",       "scroll",
+                                "drag",      "batch",       "wait_idle",  "screenshot",
+                                "screenshot_element", "screenshot_region",
+                                "highlight_bounds", "diagnose", "audit"};
     for (const char* known : ops)
         if (op == known)
             return true;
@@ -504,10 +263,18 @@ std::thread g_listener;
 std::mutex g_queueMutex;
 std::deque<std::shared_ptr<Request>> g_queue;
 
-// Executed on the UI thread (poll). The skeleton serves ping/status only;
-// everything else is a structured refusal so clients can self-correct.
+// Executed on the UI thread (poll). ping/status are served here;
+// get_tree/find/describe delegate to agent_semantic; everything else is
+// a structured refusal so clients can self-correct.
 std::string executeOp(const RequestFields& f)
 {
+    if (f.op == "get_tree" || f.op == "find" || f.op == "describe")
+    {
+        semantic::Result r = semantic::execute(f.op, f.hasParams ? f.paramsRaw : std::string());
+        if (r.ok)
+            return successResponse(f, r.resultJson);
+        return errorResponse(f, r.code.c_str(), r.message);
+    }
     if (f.op == "ping")
     {
         return successResponse(f, "{\"pong\":true,\"protocol\":" +

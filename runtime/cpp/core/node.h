@@ -643,6 +643,21 @@ public:
     virtual float scrollViewportWidth() const { return w; }
     virtual float scrollViewportHeight() const { return h; }
     virtual bool scrollableY() const { return scrollYEnabled; }
+    // ── Agent-bridge semantic surface (agent/agent_semantic.cpp) ──
+    // Widget facts the semantic tree needs (role/name/value/disabled)
+    // resolved through one virtual instead of RTTI/downcasts (app builds
+    // run -fno-rtti), mirroring the morphRef scroll surface above.
+    // Defaults: no override — the semantic walk falls back to NodeType.
+    struct AgentInfo
+    {
+        std::string role;   // empty = derive from NodeType
+        std::string name;   // empty = derive from text content
+        std::string value;  // valid when hasValue
+        bool hasValue = false;
+        bool disabled = false;
+        bool password = false; // value is sensitive (already redacted by the widget)
+    };
+    virtual AgentInfo agentInfo() const { return {}; }
     virtual bool scrollableX() const { return scrollXEnabled; }
     /// Where the box will settle once an in-flight smooth glide finishes.
     /// Instant updates keep the target synced with the rendered offset, so

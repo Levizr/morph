@@ -287,6 +287,7 @@ impl Compiler {
         // so release binaries carry no listener, socket, or strings.
         if has("MORPH_FEATURE_AGENT") {
             srcs.push(runtime_dir.join("agent/agent_bridge.cpp"));
+            srcs.push(runtime_dir.join("agent/agent_semantic.cpp"));
         }
         // Task scheduler only for timers/async/fetch-driven resumes.
         if has("MORPH_FEATURE_TASKS") {

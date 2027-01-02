@@ -70,6 +70,7 @@ set(RUNTIME_SOURCES
     ${RUNTIME_DIR}/reactivity/task.cpp
     ${RUNTIME_DIR}/net/net.cpp
     ${RUNTIME_DIR}/agent/agent_bridge.cpp
+    ${RUNTIME_DIR}/agent/agent_semantic.cpp
     ${VENDOR_DIR}/glad/glad.c
     ${VENDOR_DIR}/stb_image.c
 )

@@ -64,6 +64,19 @@ public:
     }
 
     bool focusable() const override { return !disabled && MorphNode::focusable(); }
+
+    AgentInfo agentInfo() const override {
+        AgentInfo info;
+        info.role = "combobox";
+        info.disabled = disabled;
+        if (selected >= 0 && selected < (int)options.size())
+        {
+            info.hasValue = true;
+            info.value = options[(size_t)selected].value;
+            info.name = options[(size_t)selected].label;
+        }
+        return info;
+    }
     MorphNode* focusTarget() override { return focusable() ? this : nullptr; }
 
     void addOption(const std::string& value, const std::string& label,

@@ -21,6 +21,13 @@ public:
     ImageNode(const std::string& src, const std::string& alt = "")
         : src(src), alt(alt) {}
 
+    AgentInfo agentInfo() const override {
+        AgentInfo info;
+        info.role = "image";
+        info.name = alt;
+        return info;
+    }
+
     // React identity: a state write that resolves to the same string is a
     // no-op. Returns true only when the source actually changed.
     bool setSrc(const std::string& next) {

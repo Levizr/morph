@@ -222,7 +222,7 @@ the user's consent, instead of through fragile screen scraping.
 |---|---|
 | P0 | This doc; build-profile gating (`morph build` debug+agent, `--release` clean) |
 | P1 | Loopback transport + token, discovery file, protocol skeleton — **landed** (`runtime/cpp/agent/agent_bridge.cpp`, `ping`/`status`, structured errors; `tests/runtime/check-agent-bridge.sh`) |
-| P2 | Semantic tree, generational handles, `find` queries, state exposure |
+| P2 | Semantic tree, generational handles, `find` queries, state exposure — **landed** (`runtime/cpp/agent/agent_semantic.cpp`; `get_tree`/`find`/`describe`, `{index, generation}` handles, `StaleElement`) |
 | P3 | Synthetic input (click/hover/type/scroll/drag), `batch`, `wait_idle`, dialog stub |
 | P4 | Cropped screenshot (all backends), `highlight_bounds`; headless CI via Xvfb |
 | P5 | `diagnose` + `audit` checks, readiness/`status` signal |
@@ -306,6 +306,18 @@ devrt the dev main loop does) and answered there. The skeleton serves
 `ping`/`status`; roadmap ops answer `NotImplemented`, unknown ops
 `UnknownOp`, bad tokens `Unauthorized`, malformed lines `BadRequest`.
 Verified trace-free: a release binary contains no agent strings and is
-byte-size identical to a pre-bridge build. The semantic tree, synthetic
-input, and CLI/MCP adapters (P2+) do not exist yet. Nothing agent-side
-ships in release builds until the security criteria above are met.
+byte-size identical to a pre-bridge build.
+
+**P2 has landed:** `agent_semantic.cpp` walks the live tree on the UI
+thread for `get_tree` (role/name/text/value/rect/states per node,
+`max_depth`, decorative-wrapper pruning, size caps), `find`
+(role/name/text/state/window filters), and `describe`. Elements carry
+generational handles `{index, generation}` from a slot table; root
+replacement (hot reload/navigation) bumps every generation, and stale
+handles fail with `StaleElement`. Widget facts (role/name/value —
+passwords redacted — disabled) come from a single `MorphNode::agentInfo()`
+virtual; ARIA attributes are not lowered into the runtime tree yet, so
+names derive from widget hooks and text content. Synthetic input,
+cropped screenshots, diagnostics, and the CLI/MCP adapters (P3+) do not
+exist yet. Nothing agent-side ships in release builds until the security
+criteria above are met.

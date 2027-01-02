@@ -241,6 +241,13 @@ public:
         return inst;
     }
 
+    // Snapshot of every registered window (tooling walks: the agent
+    // bridge's semantic tree). Order is unspecified; sort by WID if needed.
+    std::vector<std::pair<WID, std::shared_ptr<MorphWindow>>> allWindows() const
+    {
+        return {m_windows.begin(), m_windows.end()};
+    }
+
     void registerWindow(WID wid, std::shared_ptr<MorphWindow> w)
     {
         // Re-registration is a new incarnation: drop any pages the

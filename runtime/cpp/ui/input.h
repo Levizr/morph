@@ -214,6 +214,22 @@ public:
     int cols = 20;                    // HTML default (ch units)
 
     bool focusable() const override { return !disabled && MorphNode::focusable(); }
+
+    // Agent semantic surface: password values are redacted here so the
+    // bridge can never serialize a credential.
+    AgentInfo agentInfo() const override {
+        AgentInfo info;
+        info.role = isRange ? "slider"
+                    : inputType == "checkbox" ? "checkbox"
+                    : inputType == "radio" ? "radio"
+                    : "textbox";
+        info.name = placeholder;
+        info.hasValue = true;
+        info.password = (inputType == "password");
+        info.value = info.password ? "[redacted]" : value;
+        info.disabled = disabled;
+        return info;
+    }
     MorphNode* focusTarget() override { return focusable() ? this : nullptr; }
 
     // Reserve text lines like browsers: without it an empty input is only
