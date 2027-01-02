@@ -224,7 +224,7 @@ the user's consent, instead of through fragile screen scraping.
 | P1 | Loopback transport + token, discovery file, protocol skeleton — **landed** (`runtime/cpp/agent/agent_bridge.cpp`, `ping`/`status`, structured errors; `tests/runtime/check-agent-bridge.sh`) |
 | P2 | Semantic tree, generational handles, `find` queries, state exposure — **landed** (`runtime/cpp/agent/agent_semantic.cpp`; `get_tree`/`find`/`describe`, `{index, generation}` handles, `StaleElement`) |
 | P3 | Synthetic input (click/hover/type/scroll/drag), `batch`, `wait_idle`, dialog stub — **landed** (`MorphWindow::inject*` = the GLFW callbacks' real dispatch path; dialogs blocked during synthetic dispatch) |
-| P4 | Cropped screenshot (all backends), `highlight_bounds`; headless CI via Xvfb |
+| P4 | Cropped screenshot (Morph OpenGL + sokol GLCORE; native sokol pending a readback API), `highlight_bounds`; headless CI via Xvfb — **landed** |
 | P5 | `diagnose` + `audit` checks, readiness/`status` signal |
 | P6 | `morph agent` CLI + `morph inspect` preview; `AGENTS.md` / `llms.txt` dev docs; parser-error sweep |
 | P7 | App-declared actions + safety hints/policies; MCP 2026 adapter |
@@ -334,6 +334,24 @@ and reports per-queue pending flags. `batch` runs ops sequentially and
 stops at the first failure with per-op results. While synthetic input is
 being dispatched, native dialog calls (`morphDialog`) return the
 documented no-backend result instead of opening a modal dialog that
-would deadlock a headless session. Cropped screenshots, diagnostics,
-and the CLI/MCP adapters (P4+) do not exist yet. Nothing agent-side
-ships in release builds until the security criteria above are met.
+would deadlock a headless session.
+
+**P4 has landed:** `screenshot_element` (by handle, optional `padding`
+and `highlight` border), `screenshot_region` (explicit rect), and
+`highlight_bounds` (bounds only, or `capture:true` for a highlighted
+PNG). Capture rides the present path: a one-shot sub-rect readback
+(`MorphWindow::serviceCapture`, beside the `MORPH_SCREENSHOT` hook at
+every GL present site) runs pre-swap on the presenting thread with
+alignment-1 `GL_RGBA` reads and a row flip to top-down; the bridge
+forces a fresh frame on the UI thread (dirty-mark + commit + post) and
+waits on a condition variable. Transparent drawable alpha is forced
+opaque. PNGs are encoded in-agent (stored DEFLATE blocks, no zlib
+dependency) and returned base64 in the NDJSON result. Verified on
+Morph OpenGL and sokol GLCORE. Native sokol backends (Metal/D3D11/
+Vulkan) answer `UnsupportedBackend` — the vendored sokol_gfx has no
+image-readback API, so that path waits on one. The gate
+(`check-agent-bridge.sh`) now runs headless: without `DISPLAY` it
+starts Xvfb when available (the bridge is exercised end-to-end under
+Mesa llvmpipe). Diagnostics and the CLI/MCP adapters (P5+) do not exist
+yet. Nothing agent-side ships in release builds until the security
+criteria above are met.

@@ -30,6 +30,21 @@
 // Full definition lives in renderers/forge/damage.h.
 struct DamageSet;
 
+// One-shot sub-rect framebuffer capture (agent bridge): completed by
+// MorphWindow::serviceCapture() on the presenting thread at the next
+// present. rgba is tightly packed RGBA8, top-down rows, alpha forced
+// opaque (window framebuffers rarely carry meaningful alpha).
+struct CaptureResult
+{
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false;
+    bool ok = false;
+    int x = 0, y = 0, w = 0, h = 0; // actual rect (framebuffer px, top-origin)
+    int fbW = 0, fbH = 0;
+    std::vector<unsigned char> rgba;
+};
+
 // MORPH_PERF=1: committers log per-phase timings + DirtyStats per commit.
 inline bool morphPerfEnabled()
 {
@@ -382,6 +397,9 @@ private:
     int m_shotFrames = 1;
     int m_shotTaken = 0;
     bool m_shotDone = false;
+    std::mutex m_captureMutex;
+    std::shared_ptr<CaptureResult> m_pendingCapture;
+    int m_captureX = 0, m_captureY = 0, m_captureW = 0, m_captureH = 0;
 
 public:
     bool hasPendingRender() const
@@ -406,6 +424,14 @@ public:
     // PPM and keeps running. Captures only this window's backbuffer —
     // never the desktop. Empty path (normal runs) costs one branch.
     void maybeScreenshot();
+
+    // Agent capture: queue a one-shot sub-rect readback (framebuffer px,
+    // top-origin rect, clamped at service time) completed pre-swap at
+    // the next present on the presenting thread. One pending capture
+    // per window; a new request replaces an unserviced one.
+    void requestCapture(int x, int y, int w, int h,
+                        const std::shared_ptr<CaptureResult>& out);
+    void serviceCapture();
 };
 
 // Shared dirty-tree helpers used by both the fallback single-threaded path

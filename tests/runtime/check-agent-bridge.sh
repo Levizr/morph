@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Agent bridge gate (Agent Inspection P1-P3): a debug-profile build of
+# Agent bridge gate (Agent Inspection P1-P4): a debug-profile build of
 # hello-size must serve the NDJSON loopback protocol (token auth,
-# ping/status, structured errors) and announce itself via
-# .morph/agent.json + a 0600 .morph/agent.token; component-test must
+# ping/status, structured errors, PNG screenshots) and announce itself
+# via .morph/agent.json + a 0600 .morph/agent.token; component-test must
 # answer semantic queries (get_tree/find/describe with generational
 # handles + StaleElement); event-test must accept synthetic input
 # (type/click/hover/scroll/drag/batch/wait_idle through real dispatch);
 # the release binary must contain no agent strings (trace-free rule).
+# Without DISPLAY, Xvfb provides the virtual display for headless CI.
 #
 # Usage: ./tests/runtime/check-agent-bridge.sh
 set -euo pipefail
@@ -14,9 +15,21 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MORPH="$ROOT/target/debug/morph"
 FIXTURE="$ROOT/tests/runtime/size/hello-size"
 
+XVFB_PID=""
 if [ -z "${DISPLAY:-}" ]; then
-  echo "agent bridge gate: skipped (no DISPLAY; the app needs a window to reach its main loop)"
-  exit 0
+  if command -v Xvfb >/dev/null; then
+    # Headless CI path (P4): the apps need a display to reach their main
+    # loops; Xvfb provides a virtual one (Mesa llvmpipe renders GL).
+    Xvfb :99 -screen 0 1280x1024x24 >/dev/null 2>&1 &
+    XVFB_PID=$!
+    export DISPLAY=:99
+    trap '[ -n "$XVFB_PID" ] && kill $XVFB_PID 2>/dev/null' EXIT
+    sleep 2
+    echo "agent bridge gate: using Xvfb on :99 (pid $XVFB_PID)"
+  else
+    echo "agent bridge gate: skipped (no DISPLAY and no Xvfb)"
+    exit 0
+  fi
 fi
 command -v python3 >/dev/null || { echo "agent bridge gate: skipped (needs python3)"; exit 0; }
 
@@ -36,11 +49,12 @@ cleanup() {
   kill -9 "$PID" 2>/dev/null || true
   wait "$PID" 2>/dev/null || true
   rm -f "$LOG"
+  [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 python3 - "$FIXTURE" <<'PYEOF'
-import json, os, socket, stat, sys, time
+import base64, json, os, socket, stat, struct, sys, time, zlib
 
 fixture = sys.argv[1]
 agent_json = os.path.join(fixture, ".morph/agent.json")
@@ -95,6 +109,52 @@ assert r["error"]["code"] == "BadRequest", r
 # Nested params must not shadow top-level token/op (depth-aware scanner).
 r = rpc(f, {"token": token, "op": "ping", "params": {"op": "click", "token": "x"}})
 assert r["ok"] and r["result"]["pong"] is True, r
+
+# --- screenshots (P4): element crop, region, highlight, stale handle ---
+def decode_png(b64):
+    data = base64.b64decode(b64)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "bad PNG signature"
+    pos = 8; idat = b""; w = h = None
+    while pos < len(data):
+        ln, typ = struct.unpack(">I4s", data[pos:pos+8]); pos += 8
+        chunk = data[pos:pos+ln]; pos += ln + 4
+        if typ == b"IHDR": w, h = struct.unpack(">II", chunk[:8])
+        elif typ == b"IDAT": idat += chunk
+    raw = zlib.decompress(idat)
+    stride = 1 + w * 4
+    assert len(raw) == h * stride, (len(raw), h * stride)
+    return w, h, [raw[y*stride+1:(y+1)*stride] for y in range(h)]
+
+r = rpc(f, {"token": token, "op": "find", "params": {"role": "text", "name": "hello"}})
+assert r["ok"] and r["result"]["count"] >= 1, r
+elem = [m for m in r["result"]["matches"] if m.get("name") == "hello world"][0]
+eh, er = elem["handle"], elem["rect"]
+
+r = rpc(f, {"token": token, "op": "highlight_bounds", "params": {"handle": eh}})
+assert r["ok"] and r["result"]["rect"] == {"x": er["x"], "y": er["y"], "w": er["w"], "h": er["h"]}, r
+
+r = rpc(f, {"token": token, "op": "screenshot_element", "params": {"handle": eh}})
+assert r["ok"], r
+w, h, rows = decode_png(r["result"]["png_base64"])
+assert (w, h) == (er["w"], er["h"]), (w, h, er)
+assert len(set(b"".join(rows))) > 8, "element capture looks blank"
+
+r = rpc(f, {"token": token, "op": "screenshot_element",
+            "params": {"handle": eh, "padding": 4, "highlight": True}})
+assert r["ok"], r
+w, h, rows = decode_png(r["result"]["png_base64"])
+assert (w, h) == (er["w"] + 8, er["h"] + 8), (w, h, er)
+assert bytes([255, 0, 255, 255]) in b"".join(rows), "highlight border missing"
+
+r = rpc(f, {"token": token, "op": "screenshot_region",
+            "params": {"x": 0, "y": 0, "w": 120, "h": 80}})
+assert r["ok"], r
+w, h, _rows = decode_png(r["result"]["png_base64"])
+assert (w, h) == (120, 80), (w, h)
+
+r = rpc(f, {"token": token, "op": "screenshot_element",
+            "params": {"handle": {"index": eh["index"], "generation": eh["generation"] + 99}}})
+assert r["error"]["code"] == "StaleElement", r
 
 s.close()
 print("agent bridge protocol checks OK")

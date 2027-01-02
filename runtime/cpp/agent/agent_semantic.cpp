@@ -24,6 +24,10 @@
 #include "core/node.h"
 #include "core/window.h"
 #include "core/window_manager.h"
+#ifdef MORPH_GFX_SOKOL
+// After window_manager.h: backend.h names ::GLFWwindow (declared there).
+#include "gfx/backend.h"
+#endif
 
 #ifdef MORPH_FEATURE_TASKS
 #include "reactivity/task.h"
@@ -131,6 +135,21 @@ struct Params
     bool hasTo = false;
     long long toIndex = -1;
     long long toGen = -1;
+    // Screenshot ops (P4).
+    bool hasX = false;
+    long long x = 0;
+    bool hasY = false;
+    long long y = 0;
+    bool hasW = false;
+    long long w = 0;
+    bool hasH = false;
+    long long h = 0;
+    bool hasPadding = false;
+    long long padding = 0;
+    bool hasHighlight = false;
+    bool highlight = false;
+    bool hasCapture = false;
+    bool capture = false;
 };
 
 bool intField(const jsonscan::RawValue& v, long long& out)
@@ -298,6 +317,20 @@ Result parseParams(const std::string& raw, Params& p)
             parseHandle(v, p.fromIndex, p.fromGen, p.hasFrom, key);
         else if (key == "to")
             parseHandle(v, p.toIndex, p.toGen, p.hasTo, key);
+        else if (key == "x")
+            needInt(p.x, p.hasX);
+        else if (key == "y")
+            needInt(p.y, p.hasY);
+        else if (key == "w")
+            needInt(p.w, p.hasW);
+        else if (key == "h")
+            needInt(p.h, p.hasH);
+        else if (key == "padding")
+            needInt(p.padding, p.hasPadding);
+        else if (key == "highlight")
+            needBool(p.highlight, p.hasHighlight);
+        else if (key == "capture")
+            needBool(p.capture, p.hasCapture);
         // Unknown keys are ignored (forward compatibility).
     });
     if (!err.empty())
@@ -802,8 +835,10 @@ struct ResolvedTarget
     float cx = 0, cy = 0;
 };
 
-Result resolveInputTarget(const Snapshot& snap, long long idx, long long gen, const Params& p,
-                          ResolvedTarget& out)
+// Resolve a generational handle against a fresh snapshot (no size or
+// window checks — screenshot bounds and describe share this).
+Result resolveHandleInSnap(const Snapshot& snap, long long idx, long long gen, SemNode& outInfo,
+                           MorphNode*& outNode)
 {
     if (idx < 0 || idx >= (long long)g_slots.size())
         return staleElement("handle index out of range — re-run find or get_tree");
@@ -813,7 +848,19 @@ Result resolveInputTarget(const Snapshot& snap, long long idx, long long gen, co
     auto it = snap.byNode.find(slot.node);
     if (it == snap.byNode.end())
         return staleElement("element is no longer in the tree — re-run find or get_tree");
-    out.info = snap.nodes[it->second];
+    outInfo = snap.nodes[it->second];
+    outNode = slot.node;
+    Result ok;
+    ok.ok = true;
+    return ok;
+}
+
+Result resolveInputTarget(const Snapshot& snap, long long idx, long long gen, const Params& p,
+                          ResolvedTarget& out)
+{
+    Result rr = resolveHandleInSnap(snap, idx, gen, out.info, out.node);
+    if (!rr.ok)
+        return rr;
     if (p.hasWindow && out.info.wid != p.window)
         return badRequest("handle does not belong to the requested window");
     if (out.info.w <= 0 || out.info.h <= 0)
@@ -826,7 +873,6 @@ Result resolveInputTarget(const Snapshot& snap, long long idx, long long gen, co
     out.window = WindowManager::get().get(out.info.wid);
     if (!out.window)
         return staleElement("window for element is gone — re-run find or get_tree");
-    out.node = slot.node;
     out.cx = (float)(out.info.x + out.info.w / 2.0);
     out.cy = (float)(out.info.y + out.info.h / 2.0);
     Result ok;
@@ -915,7 +961,8 @@ Result executeSingle(const std::string& op, const std::string& paramsRaw)
         return parsed;
 
     if (op == "click" || op == "hover" || op == "type" || op == "scroll" || op == "drag" ||
-        op == "wait_idle")
+        op == "wait_idle" || op == "screenshot_element" || op == "screenshot_region" ||
+        op == "highlight_bounds")
         return executeInput(op, p);
 
     Snapshot snap = buildSnapshot(p.hasWindow ? p.window : -1);
@@ -1016,6 +1063,278 @@ Result executeSingle(const std::string& op, const std::string& paramsRaw)
     Result r;
     r.code = "UnknownOp";
     r.message = "unknown op \"" + op + "\"";
+    return r;
+}
+
+// ------------------------------------------------------------ capture (P4)
+// PNG encoding with stored (uncompressed) DEFLATE blocks: no zlib
+// dependency, deterministic output. Adequate for dev-tooling captures
+// (element crops are small; full-window captures are a few MB).
+
+void putU32BE(std::string& out, uint32_t v)
+{
+    out += (char)(v >> 24);
+    out += (char)(v >> 16);
+    out += (char)(v >> 8);
+    out += (char)v;
+}
+
+uint32_t pngCrc32(const unsigned char* data, size_t len)
+{
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready)
+    {
+        for (uint32_t n = 0; n < 256; n++)
+        {
+            uint32_t c = n;
+            for (int k = 0; k < 8; k++)
+                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            table[n] = c;
+        }
+        ready = true;
+    }
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++)
+        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+
+uint32_t adler32Of(const unsigned char* data, size_t len)
+{
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < len; i++)
+    {
+        a = (a + data[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    return (b << 16) | a;
+}
+
+void pngChunk(std::string& out, const char* type, const std::string& data)
+{
+    putU32BE(out, (uint32_t)data.size());
+    size_t typePos = out.size();
+    out += type;
+    out += data;
+    uint32_t crc = pngCrc32((const unsigned char*)out.data() + typePos, 4 + data.size());
+    putU32BE(out, crc);
+}
+
+std::string pngEncode(const unsigned char* rgba, int w, int h)
+{
+    std::string out = "\x89PNG\r\n\x1a\n";
+    std::string ihdr;
+    putU32BE(ihdr, (uint32_t)w);
+    putU32BE(ihdr, (uint32_t)h);
+    ihdr += (char)8; // bit depth
+    ihdr += (char)6; // RGBA
+    ihdr += (char)0;
+    ihdr += (char)0;
+    ihdr += (char)0;
+    pngChunk(out, "IHDR", ihdr);
+
+    // Scanlines with filter byte 0, wrapped in stored DEFLATE blocks
+    // inside a zlib stream (header 0x78 0x01, Adler-32 trailer).
+    std::string idat;
+    idat += (char)0x78;
+    idat += (char)0x01;
+    std::string raw;
+    raw.reserve((size_t)h * (1 + (size_t)w * 4));
+    for (int y = 0; y < h; y++)
+    {
+        raw += (char)0;
+        raw.append((const char*)(rgba + (size_t)y * (size_t)w * 4), (size_t)w * 4);
+    }
+    size_t pos = 0;
+    while (true)
+    {
+        size_t chunk = std::min<size_t>(65535, raw.size() - pos);
+        bool last = (pos + chunk >= raw.size());
+        idat += (char)(last ? 1 : 0);
+        idat += (char)(chunk & 0xFF);
+        idat += (char)((chunk >> 8) & 0xFF);
+        uint32_t nlen = ~((uint32_t)chunk);
+        idat += (char)(nlen & 0xFF);
+        idat += (char)((nlen >> 8) & 0xFF);
+        idat.append(raw, pos, chunk);
+        pos += chunk;
+        if (last)
+            break;
+    }
+    putU32BE(idat, adler32Of((const unsigned char*)raw.data(), raw.size()));
+    pngChunk(out, "IDAT", idat);
+    pngChunk(out, "IEND", "");
+    return out;
+}
+
+std::string base64Encode(const std::string& data)
+{
+    static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < data.size(); i += 3)
+    {
+        size_t rem = data.size() - i;
+        uint32_t v = (unsigned char)data[i] << 16;
+        if (rem > 1)
+            v |= (unsigned char)data[i + 1] << 8;
+        if (rem > 2)
+            v |= (unsigned char)data[i + 2];
+        out += T[(v >> 18) & 63];
+        out += T[(v >> 12) & 63];
+        out += rem > 1 ? T[(v >> 6) & 63] : '=';
+        out += rem > 2 ? T[v & 63] : '=';
+    }
+    return out;
+}
+
+void drawHighlightBorder(std::vector<unsigned char>& rgba, int W, int H, int bx, int by, int bw,
+                         int bh)
+{
+    auto setPx = [&](int x, int y) {
+        if (x < 0 || y < 0 || x >= W || y >= H)
+            return;
+        size_t o = ((size_t)y * (size_t)W + (size_t)x) * 4;
+        rgba[o] = 255;
+        rgba[o + 1] = 0;
+        rgba[o + 2] = 255;
+        rgba[o + 3] = 255;
+    };
+    for (int t = 0; t < 2; t++)
+    {
+        int x0 = bx + t, x1 = bx + bw - 1 - t, y0 = by + t, y1 = by + bh - 1 - t;
+        if (x1 < x0 || y1 < y0)
+            break;
+        for (int x = x0; x <= x1; x++)
+        {
+            setPx(x, y0);
+            setPx(x, y1);
+        }
+        for (int y = y0; y <= y1; y++)
+        {
+            setPx(x0, y);
+            setPx(x1, y);
+        }
+    }
+}
+
+// Capture a logical-coord rect of one window. elem (when non-null) is
+// the element the rect came from, used to place the highlight border.
+Result doCapture(std::shared_ptr<MorphWindow> window, int wid, long long logicX, long long logicY,
+                 long long logicW, long long logicH, const SemNode* elem, bool highlight)
+{
+#ifdef MORPH_GFX_SOKOL
+    if (morph::gfx::backendIsNative())
+    {
+        Result r;
+        r.code = "UnsupportedBackend";
+        r.message = "screenshot capture is not available on native sokol backends yet "
+                    "(no image readback API; use opengl/glcore)";
+        return r;
+    }
+#endif
+    if (!window || !window->handle())
+    {
+        Result r;
+        r.code = "StaleElement";
+        r.message = "window is gone — re-run find or get_tree";
+        return r;
+    }
+    int fbW = 0, fbH = 0;
+    glfwGetFramebufferSize(window->handle(), &fbW, &fbH);
+    if (fbW <= 0 || fbH <= 0)
+    {
+        Result r;
+        r.code = "CaptureFailed";
+        r.message = "window has no framebuffer";
+        return r;
+    }
+    double scaleX = window->width() > 0 ? (double)fbW / (double)window->width() : 1.0;
+    double scaleY = window->height() > 0 ? (double)fbH / (double)window->height() : 1.0;
+    int fx = (int)std::lround((double)logicX * scaleX);
+    int fy = (int)std::lround((double)logicY * scaleY);
+    int fw = std::max(1, (int)std::lround((double)logicW * scaleX));
+    int fh = std::max(1, (int)std::lround((double)logicH * scaleY));
+
+    auto cap = std::make_shared<CaptureResult>();
+    {
+        InputGuard guard;
+        window->requestCapture(fx, fy, fw, fh, cap);
+        if (window->presenterActive())
+        {
+            // Commit plans the frame; renderFrame posts the present job
+            // to the presenter thread, which presents it and services
+            // the capture pre-swap. The dirty mark forces a NEW frame
+            // id — the presenter skips presenting an unchanged frame
+            // (presentIt gate), which would starve the capture.
+            window->requestRepaint();
+            if (window->root())
+                window->root()->markDirty(SubtreeDirty);
+            if (window->hasPendingRender())
+                window->commitFrame();
+            window->renderFrame();
+        }
+        else
+        {
+            glfwMakeContextCurrent(window->handle());
+            if (window->hasPendingRender())
+                window->commitFrame();
+            window->renderFrame();
+        }
+        std::unique_lock<std::mutex> lock(cap->m);
+        if (!cap->cv.wait_for(lock, std::chrono::seconds(5), [&cap] { return cap->done; }))
+        {
+            Result r;
+            r.code = "Timeout";
+            r.message = "capture did not complete (no frame presented within 5s)";
+            return r;
+        }
+    }
+    if (!cap->ok)
+    {
+        Result r;
+        r.code = "CaptureFailed";
+        r.message = "capture region is empty (outside the framebuffer?)";
+        return r;
+    }
+    if (highlight)
+    {
+        int bx, by, bw, bh;
+        if (elem)
+        {
+            bx = (int)std::lround((double)elem->x * scaleX) - cap->x;
+            by = (int)std::lround((double)elem->y * scaleY) - cap->y;
+            bw = (int)std::lround((double)elem->w * scaleX);
+            bh = (int)std::lround((double)elem->h * scaleY);
+        }
+        else
+        {
+            bx = 1;
+            by = 1;
+            bw = cap->w - 2;
+            bh = cap->h - 2;
+        }
+        drawHighlightBorder(cap->rgba, cap->w, cap->h, bx, by, bw, bh);
+    }
+    std::string png = pngEncode(cap->rgba.data(), cap->w, cap->h);
+    if (png.size() > 16u * 1024 * 1024)
+    {
+        Result r;
+        r.code = "CaptureFailed";
+        r.message = "capture too large";
+        return r;
+    }
+    std::string out = "{\"png_base64\":\"" + base64Encode(png) +
+                      "\",\"width\":" + std::to_string(cap->w) +
+                      ",\"height\":" + std::to_string(cap->h) +
+                      ",\"rect\":{\"x\":" + std::to_string(cap->x) +
+                      ",\"y\":" + std::to_string(cap->y) + ",\"w\":" + std::to_string(cap->w) +
+                      ",\"h\":" + std::to_string(cap->h) + "},\"window\":" +
+                      std::to_string(wid) + ",\"format\":\"png\"}";
+    Result r;
+    r.ok = true;
+    r.resultJson = std::move(out);
     return r;
 }
 
@@ -1195,6 +1514,72 @@ Result executeInput(const std::string& op, const Params& p)
         return okResult("{\"from\":" + handleJson(from.info) + ",\"to\":" + handleJson(to.info) +
                         ",\"steps\":" + std::to_string(steps) +
                         ",\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+    }
+
+    if (op == "screenshot_element" || op == "highlight_bounds")
+    {
+        if (!p.hasHandle)
+            return badRequest(op + " requires params.handle {index,generation}");
+        SemNode info;
+        MorphNode* node = nullptr;
+        Result rr = resolveHandleInSnap(snap, p.handleIndex, p.handleGen, info, node);
+        if (!rr.ok)
+            return rr;
+        if (op == "highlight_bounds" && !p.capture)
+        {
+            return okResult("{\"handle\":" + handleJson(info) +
+                            ",\"window\":" + std::to_string(info.wid) + ",\"rect\":{\"x\":" +
+                            std::to_string(info.x) + ",\"y\":" + std::to_string(info.y) +
+                            ",\"w\":" + std::to_string(info.w) + ",\"h\":" + std::to_string(info.h) +
+                            "}}");
+        }
+        if (info.w <= 0 || info.h <= 0)
+        {
+            Result r;
+            r.code = "NotVisible";
+            r.message = "element has zero size and cannot be captured";
+            return r;
+        }
+        if (p.hasWindow && info.wid != p.window)
+            return badRequest("handle does not belong to the requested window");
+        auto win = WindowManager::get().get(info.wid);
+        if (!win)
+            return staleElement("window for element is gone — re-run find or get_tree");
+        long long pad = p.hasPadding ? p.padding : 0;
+        long long lx = std::max(0LL, info.x - pad), ly = std::max(0LL, info.y - pad);
+        long long lw = info.w + 2 * pad, lh = info.h + 2 * pad;
+        if (lw < 1 || lh < 1)
+            return badRequest("params.padding shrinks the capture to nothing");
+        bool hl = (op == "highlight_bounds") ? true : p.highlight;
+        return doCapture(win, info.wid, lx, ly, lw, lh, &info, hl);
+    }
+
+    if (op == "screenshot_region")
+    {
+        if (!(p.hasX && p.hasY && p.hasW && p.hasH))
+            return badRequest("screenshot_region requires params.x, params.y, params.w, params.h");
+        if (p.w <= 0 || p.h <= 0)
+            return badRequest("params.w and params.h must be positive");
+        std::shared_ptr<MorphWindow> win;
+        int wid = -1;
+        if (p.hasWindow)
+        {
+            wid = (int)p.window;
+            win = WindowManager::get().get(wid);
+        }
+        else if (!snap.windows.empty())
+        {
+            wid = snap.windows[0].wid;
+            win = WindowManager::get().get(wid);
+        }
+        if (!win)
+            return badRequest("no such window");
+        long long pad = p.hasPadding ? p.padding : 0;
+        long long lx = std::max(0LL, p.x - pad), ly = std::max(0LL, p.y - pad);
+        long long lw = p.w + 2 * pad, lh = p.h + 2 * pad;
+        if (lw < 1 || lh < 1)
+            return badRequest("params.padding shrinks the capture to nothing");
+        return doCapture(win, wid, lx, ly, lw, lh, nullptr, p.highlight);
     }
 
     // Unreachable: executeSingle branches only the ops above.

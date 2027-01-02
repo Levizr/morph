@@ -1,5 +1,6 @@
 #include "window.h"
 #include "window_manager.h"
+#include <algorithm>
 #include "clipboard.h"
 #ifdef MORPH_FEATURE_DIALOG
 #include "dialog_native.h"
@@ -1145,8 +1146,79 @@ void MorphWindow::stopCompositor()
 
 static int s_shotSaved = 0;
 
+void MorphWindow::requestCapture(int x, int y, int w, int h,
+                                 const std::shared_ptr<CaptureResult>& out)
+{
+    std::lock_guard<std::mutex> lock(m_captureMutex);
+    m_pendingCapture = out;
+    m_captureX = x;
+    m_captureY = y;
+    m_captureW = w;
+    m_captureH = h;
+}
+
+// Runs on the presenting thread (GL context current) pre-swap, beside
+// maybeScreenshot() at every GL present site. Native sokol presents
+// never reach here (their present path skips the GL screenshot hook) —
+// the agent bridge refuses capture on those backends up front.
+void MorphWindow::serviceCapture()
+{
+    std::shared_ptr<CaptureResult> cap;
+    int x, y, w, h;
+    {
+        std::lock_guard<std::mutex> lock(m_captureMutex);
+        cap = m_pendingCapture;
+        if (!cap)
+            return;
+        m_pendingCapture = nullptr;
+        x = m_captureX;
+        y = m_captureY;
+        w = m_captureW;
+        h = m_captureH;
+    }
+    int fbW = 0, fbH = 0;
+    if (m_handle)
+        glfwGetFramebufferSize(m_handle, &fbW, &fbH);
+    bool ok = false;
+    int x0 = std::max(0, x), y0 = std::max(0, y);
+    int x1 = std::min(fbW, x + w), y1 = std::min(fbH, y + h);
+    if (fbW > 0 && fbH > 0 && x1 > x0 && y1 > y0)
+    {
+        int cw = x1 - x0, ch = y1 - y0;
+        glReadBuffer(GL_BACK);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        std::vector<unsigned char> tmp((size_t)cw * (size_t)ch * 4);
+        glReadPixels(x0, fbH - y1, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, tmp.data());
+        cap->rgba.resize(tmp.size());
+        // GL rows are bottom-up; flip to top-down and force opaque alpha
+        // (drawable alpha is not meaningful for window captures).
+        for (int r = 0; r < ch; r++)
+        {
+            const unsigned char* srcRow = &tmp[(size_t)(ch - 1 - r) * (size_t)cw * 4];
+            unsigned char* dstRow = &cap->rgba[(size_t)r * (size_t)cw * 4];
+            std::memcpy(dstRow, srcRow, (size_t)cw * 4);
+            for (int px = 0; px < cw; px++)
+                dstRow[(size_t)px * 4 + 3] = 255;
+        }
+        cap->x = x0;
+        cap->y = y0;
+        cap->w = cw;
+        cap->h = ch;
+        ok = true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(cap->m);
+        cap->fbW = fbW;
+        cap->fbH = fbH;
+        cap->ok = ok;
+        cap->done = true;
+    }
+    cap->cv.notify_all();
+}
+
 void MorphWindow::maybeScreenshot()
 {
+    serviceCapture();
     if (m_shotPath.empty() || m_shotDone || !m_handle)
     {
         return;

@@ -229,8 +229,7 @@ std::string successResponse(const RequestFields& f, const std::string& resultJso
 // Ops on the roadmap that the skeleton deliberately does not serve yet.
 bool isKnownFutureOp(const std::string& op)
 {
-    static const char* ops[] = {"screenshot", "screenshot_element", "screenshot_region",
-                                "highlight_bounds", "diagnose", "audit"};
+    static const char* ops[] = {"screenshot", "diagnose", "audit"};
     for (const char* known : ops)
         if (op == known)
             return true;
@@ -269,7 +268,8 @@ std::string executeOp(const RequestFields& f)
 {
     if (f.op == "get_tree" || f.op == "find" || f.op == "describe" || f.op == "click" ||
         f.op == "hover" || f.op == "type" || f.op == "scroll" || f.op == "drag" ||
-        f.op == "wait_idle" || f.op == "batch")
+        f.op == "wait_idle" || f.op == "batch" || f.op == "screenshot_element" ||
+        f.op == "screenshot_region" || f.op == "highlight_bounds")
     {
         semantic::Result r = semantic::execute(f.op, f.hasParams ? f.paramsRaw : std::string());
         if (r.ok)
