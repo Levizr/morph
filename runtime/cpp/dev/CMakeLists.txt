@@ -69,6 +69,7 @@ set(RUNTIME_SOURCES
     ${RUNTIME_DIR}/reactivity/effect.cpp
     ${RUNTIME_DIR}/reactivity/task.cpp
     ${RUNTIME_DIR}/net/net.cpp
+    ${RUNTIME_DIR}/agent/agent_bridge.cpp
     ${VENDOR_DIR}/glad/glad.c
     ${VENDOR_DIR}/stb_image.c
 )
@@ -166,6 +167,7 @@ target_compile_definitions(morph_devrt PRIVATE
     MORPH_FEATURE_PAGECACHE
     MORPH_FEATURE_HARFBUZZ
     MORPH_FEATURE_VIEWPORT
+    MORPH_FEATURE_AGENT
     MORPH_FEATURE_DEV
     MORPH_FEATURE_DEV_RENDERER_SWITCH
     MORPH_RENDERER_FORGE

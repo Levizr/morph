@@ -938,6 +938,13 @@ int main() {
             morph::run_animation_frames();
         }
 
+        // Agent inspection bridge (dev-only by construction): start the
+        // loopback listener once and service queued requests on this
+        // (UI) thread. The loop polls on a short cadence, and the socket
+        // thread also wakes it via the glfwPostEmptyEvent wake hook.
+        morph::agent::ensure_started();
+        morph::agent::poll();
+
         // Timer/async work runs on every turn, matching the production loop:
         // a timer that fires while the app is hidden still updates state.
         morph::process_tasks();

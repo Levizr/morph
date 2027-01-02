@@ -10,6 +10,7 @@
 
 #include "../types/js_value.h"
 #include "window.h"
+#include "agent/agent_bridge.h"
 
 // Window instance id. Every window-id literal in user code is interned at
 // build time to a WID (the MID pattern: useWindow("login-a") emits
@@ -220,6 +221,7 @@ class WindowManager {
 public:
     ~WindowManager()
     {
+        morph::agent::stop();
         for (auto& [wid, _] : m_windows)
             clearMount(wid);
         clearPageCache();
@@ -886,6 +888,11 @@ public:
     // window list, so dynamically created windows render too.
     void pump(float dt)
     {
+        // Agent bridge (debug/dev builds only; no-op stubs otherwise):
+        // start the loopback listener on the first pump and service any
+        // queued inspection requests on this (UI) thread.
+        morph::agent::ensure_started();
+        morph::agent::poll();
         for (auto& [wid, w] : m_windows)
         {
             if (!w->isVisible())

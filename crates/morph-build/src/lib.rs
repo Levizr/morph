@@ -282,6 +282,12 @@ impl Compiler {
             srcs.push(runtime_dir.join("viewport/viewport_texture.cpp"));
             srcs.push(runtime_dir.join("viewport/viewport_node.cpp"));
         }
+        // Agent inspection bridge: only debug-profile app builds and
+        // morph dev's devrt define MORPH_FEATURE_AGENT (never --release),
+        // so release binaries carry no listener, socket, or strings.
+        if has("MORPH_FEATURE_AGENT") {
+            srcs.push(runtime_dir.join("agent/agent_bridge.cpp"));
+        }
         // Task scheduler only for timers/async/fetch-driven resumes.
         if has("MORPH_FEATURE_TASKS") {
             srcs.push(runtime_dir.join("reactivity/task.cpp"));

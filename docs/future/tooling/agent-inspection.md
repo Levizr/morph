@@ -221,7 +221,7 @@ the user's consent, instead of through fragile screen scraping.
 | Phase | Contents |
 |---|---|
 | P0 | This doc; build-profile gating (`morph build` debug+agent, `--release` clean) |
-| P1 | Loopback transport + token, discovery file, protocol skeleton |
+| P1 | Loopback transport + token, discovery file, protocol skeleton — **landed** (`runtime/cpp/agent/agent_bridge.cpp`, `ping`/`status`, structured errors; `tests/runtime/check-agent-bridge.sh`) |
 | P2 | Semantic tree, generational handles, `find` queries, state exposure |
 | P3 | Synthetic input (click/hover/type/scroll/drag), `batch`, `wait_idle`, dialog stub |
 | P4 | Cropped screenshot (all backends), `highlight_bounds`; headless CI via Xvfb |
@@ -294,7 +294,18 @@ defaults to the debug profile (`.morph/bin/debug/`, defines
 (`.morph/bin/release/`, no agent define); `morph dev`'s devrt always
 carries `MORPH_FEATURE_AGENT`. The accessibility half of P0 also landed:
 `accessibility.engine` in `morph.config.json` (`accesskit` defined in any
-profile, `morph` reserved with a build warning, unset = nothing). The
-bridge TU, protocol, and hardened transport (P1+) do not exist yet — the
-defines are the compile-time boundary the bridge will plug into. Nothing
-agent-side ships in release builds until the security criteria above are met.
+profile, `morph` reserved with a build warning, unset = nothing).
+
+**P1 has landed:** the bridge TU (`runtime/cpp/agent/agent_bridge.cpp`,
+compiled only under `MORPH_FEATURE_AGENT`) serves NDJSON over loopback TCP
+on an ephemeral port. Startup writes `.morph/agent.json`
+(`{port, pid, protocol}`) and `.morph/agent.token` (0600 on POSIX) next to
+the project; requests carry `{token, op, id}` and every authenticated
+request is queued to the UI thread (`WindowManager::pump` polls it; in
+devrt the dev main loop does) and answered there. The skeleton serves
+`ping`/`status`; roadmap ops answer `NotImplemented`, unknown ops
+`UnknownOp`, bad tokens `Unauthorized`, malformed lines `BadRequest`.
+Verified trace-free: a release binary contains no agent strings and is
+byte-size identical to a pre-bridge build. The semantic tree, synthetic
+input, and CLI/MCP adapters (P2+) do not exist yet. Nothing agent-side
+ships in release builds until the security criteria above are met.
