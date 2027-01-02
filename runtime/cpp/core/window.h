@@ -166,6 +166,15 @@ public:
     static void scrollCb(GLFWwindow *win, double dx, double dy);
     static void windowFocusCb(GLFWwindow *win, int focused);
 
+    // Synthetic input injection (agent bridge): the GLFW callbacks above
+    // are thin wrappers over these, so injected events take the identical
+    // hit-test + dispatch path as real pointer/key input.
+    void injectMouseButton(int button, int action, int mods, float x, float y);
+    void injectMouseMove(float x, float y);
+    void injectScroll(float x, float y, float dx, float dy, int mods);
+    void injectKey(int key, int scancode, int action, int mods, float x, float y);
+    void injectChar(unsigned int codepoint);
+
 public:
     MorphWindow(const std::string &title, int width, int height, bool visible = true);
     ~MorphWindow();

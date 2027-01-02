@@ -1,7 +1,9 @@
 #pragma once
+#include <cstdio>
 #include <string>
 
 #include "../types/js_convert.h"
+#include "agent/agent_bridge.h"
 
 // Native dialog access (morphDialog). Implemented by the platform backend in
 // core/dialog_native.h and installed when the first window is created.
@@ -9,7 +11,9 @@
 // The surface is method-only and synchronous: each call blocks the main
 // thread until the OS dialog closes. With no backend (headless builds, module
 // initializers before window creation, unsupported platforms) reads return an
-// empty path and message boxes report false.
+// empty path and message boxes report false. The same no-backend result is
+// returned while the agent bridge is dispatching synthetic input, so a
+// handler that opens a dialog cannot deadlock an agent-driven session.
 namespace morph
 {
 
@@ -67,6 +71,11 @@ inline bool available()
 
 inline std::string show_open(const JsValue& options)
 {
+    if (agent::inputInProgress())
+    {
+        fprintf(stderr, "[morph-agent] native dialog blocked during synthetic input\n");
+        return std::string();
+    }
     const detail::Backend& current = detail::backend();
     return current.open ? current.open(detail::option(options, "title"),
                                        detail::option(options, "filter"))
@@ -75,6 +84,11 @@ inline std::string show_open(const JsValue& options)
 
 inline std::string show_save(const JsValue& options)
 {
+    if (agent::inputInProgress())
+    {
+        fprintf(stderr, "[morph-agent] native dialog blocked during synthetic input\n");
+        return std::string();
+    }
     const detail::Backend& current = detail::backend();
     return current.save ? current.save(detail::option(options, "title"),
                                        detail::option(options, "defaultName"))
@@ -83,6 +97,11 @@ inline std::string show_save(const JsValue& options)
 
 inline bool show_message(const JsValue& options)
 {
+    if (agent::inputInProgress())
+    {
+        fprintf(stderr, "[morph-agent] native dialog blocked during synthetic input\n");
+        return false;
+    }
     const detail::Backend& current = detail::backend();
     return current.message ? current.message(detail::option(options, "title"),
                                              detail::option(options, "message"))
@@ -91,6 +110,11 @@ inline bool show_message(const JsValue& options)
 
 inline bool show_confirm(const JsValue& options)
 {
+    if (agent::inputInProgress())
+    {
+        fprintf(stderr, "[morph-agent] native dialog blocked during synthetic input\n");
+        return false;
+    }
     const detail::Backend& current = detail::backend();
     return current.confirm ? current.confirm(detail::option(options, "title"),
                                              detail::option(options, "message"))
@@ -99,6 +123,11 @@ inline bool show_confirm(const JsValue& options)
 
 inline std::string show_prompt(const JsValue& options)
 {
+    if (agent::inputInProgress())
+    {
+        fprintf(stderr, "[morph-agent] native dialog blocked during synthetic input\n");
+        return std::string();
+    }
     const detail::Backend& current = detail::backend();
     return current.prompt ? current.prompt(detail::option(options, "title"),
                                            detail::option(options, "message"),

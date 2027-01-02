@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Agent bridge gate (Agent Inspection P1+P2): a debug-profile build of
+# Agent bridge gate (Agent Inspection P1-P3): a debug-profile build of
 # hello-size must serve the NDJSON loopback protocol (token auth,
 # ping/status, structured errors) and announce itself via
 # .morph/agent.json + a 0600 .morph/agent.token; component-test must
 # answer semantic queries (get_tree/find/describe with generational
-# handles + StaleElement); the release binary must contain no agent
-# strings at all (trace-free rule).
+# handles + StaleElement); event-test must accept synthetic input
+# (type/click/hover/scroll/drag/batch/wait_idle through real dispatch);
+# the release binary must contain no agent strings (trace-free rule).
 #
 # Usage: ./tests/runtime/check-agent-bridge.sh
 set -euo pipefail
@@ -162,6 +163,111 @@ sleep 1
 kill -9 "$CPID" 2>/dev/null || true
 wait "$CPID" 2>/dev/null || true
 rm -f "$CLOG"
+
+# --- synthetic input (P3) on event-test: type/click/hover/scroll/drag/batch -
+EFIXTURE="$ROOT/tests/runtime/widgets/event-test"
+(cd "$EFIXTURE" && rm -f .morph/bin/debug/* .morph/agent.json .morph/agent.token \
+  && "$MORPH" build --no-upx > /dev/null)
+EBIN="$(find "$EFIXTURE/.morph/bin/debug" -maxdepth 1 -type f -executable | head -1)"
+ELOG="$(mktemp "${TMPDIR:-/tmp}/morph-agent-input.XXXXXX.log")"
+(cd "$EFIXTURE" && exec "$EBIN" > "$ELOG" 2>&1) &
+EPID=$!
+python3 - "$EFIXTURE" <<'PYEOF'
+import json, os, socket, sys, time
+fixture = sys.argv[1]
+agent_json = os.path.join(fixture, ".morph/agent.json")
+token_file = os.path.join(fixture, ".morph/agent.token")
+disc = None
+deadline = time.time() + 30
+while time.time() < deadline:
+    if os.path.exists(agent_json) and os.path.exists(token_file):
+        try:
+            disc = json.load(open(agent_json)); break
+        except Exception:
+            pass
+    time.sleep(0.2)
+assert disc, "event-test discovery files never appeared"
+token = open(token_file).read().strip()
+s = socket.create_connection(("127.0.0.1", disc["port"]), timeout=20)
+f = s.makefile("rwb")
+def rpc(obj):
+    f.write((json.dumps(obj) + "\n").encode()); f.flush()
+    resp = f.readline()
+    assert resp, "no response"
+    return json.loads(resp)
+def op(name, params=None):
+    o = {"token": token, "op": name}
+    if params is not None: o["params"] = params
+    return rpc(o)
+
+r = op("find", {"role": "textbox"})
+assert r["ok"] and r["result"]["count"] >= 1, r
+box = r["result"]["matches"][0]["handle"]
+
+r = op("type", {"handle": box, "text": "hello"})
+assert r["ok"] and r["result"]["typed"] == 5, r
+r = op("describe", {"handle": box})
+assert r["result"]["value"] == "hello", r
+r = op("find", {"text": "input value=hello"})
+assert r["result"]["count"] >= 1, r
+
+r = op("type", {"handle": box, "text": "!", "clear": True})
+assert r["ok"], r
+r = op("describe", {"handle": box})
+assert r["result"]["value"] == "!", r
+
+r = op("hover", {"handle": box})
+assert r["ok"], r
+r = op("describe", {"handle": box})
+assert "hovered" in r["result"].get("states", []), r
+
+# Clicking the input bubbles to the pad ancestor's onClick handler.
+r = op("click", {"handle": box})
+assert r["ok"], r
+r = op("find", {"text": "click @"})
+assert r["result"]["count"] >= 1, r
+
+r = op("find", {"text": "wheel here"})
+gens = [m for m in r["result"]["matches"] if m["role"] == "generic"]
+pad2 = min(gens, key=lambda m: m["rect"]["w"] * m["rect"]["h"])
+r = op("click", {"handle": pad2["handle"], "dblclick": True})
+assert r["ok"], r
+r = op("find", {"text": "dblclick off="})
+assert r["result"]["count"] >= 1, r
+
+# Scroll dispatch is accepted; handler visibility depends on the app's
+# scroll feature (MORPH_FEATURE_SCROLL gates wheel routing), faithful
+# to real wheel input in this build — see agent_semantic.cpp.
+r = op("scroll", {"handle": pad2["handle"], "dy": -3})
+assert r["ok"] and r["result"]["scrolled"]["dy"] == -3, r
+
+r = op("drag", {"from": box, "to": pad2["handle"], "steps": 4})
+assert r["ok"] and r["result"]["steps"] == 4, r
+
+r = op("type", {"handle": pad2["handle"], "text": "nope"})
+assert r["error"]["code"] == "NotEditable", r
+
+r = op("wait_idle", {"timeout_ms": 2000})
+assert r["ok"] and r["result"]["idle"] is True, r
+
+r = op("batch", {"ops": [{"op": "wait_idle", "params": {}},
+                          {"op": "describe", "params": {"handle": {"index": box["index"], "generation": box["generation"] + 99}}},
+                          {"op": "wait_idle", "params": {}}]})
+assert r["ok"] and r["result"]["completed"] == 1 and r["result"]["error"]["index"] == 1, r
+assert r["result"]["error"]["code"] == "StaleElement", r
+
+r = op("batch", {"ops": [{"op": "hover", "params": {"handle": box}},
+                          {"op": "wait_idle", "params": {}}]})
+assert r["result"]["completed"] == 2 and r["result"]["error"] is None, r
+
+s.close()
+print("agent input checks OK")
+PYEOF
+kill "$EPID" 2>/dev/null || true
+sleep 1
+kill -9 "$EPID" 2>/dev/null || true
+wait "$EPID" 2>/dev/null || true
+rm -f "$ELOG"
 
 # --- release profile: trace-free -----------------------------------------
 (cd "$FIXTURE" && rm -f .morph/bin/release/hello-size* && "$MORPH" build --release --no-upx > /dev/null)

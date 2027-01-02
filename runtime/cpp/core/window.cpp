@@ -190,20 +190,18 @@ static void _applyActiveChain(MorphNode* n, bool state) {
         a->onActive(state);
 }
 
-void MorphWindow::mouseButtonCb(GLFWwindow *win, int btn, int act, int mods)
+void MorphWindow::injectMouseButton(int btn, int act, int mods, float mx, float my)
 {
 #ifdef MORPH_FEATURE_MICROTASKS
     MicrotaskDrain microtask_drain;
 #endif
+    MorphWindow* self = this;
     // Right press opens the context menu (no press tracking or focus
     // change); the release only updates the button mask and dispatches.
     if (btn == GLFW_MOUSE_BUTTON_2)
     {
-        auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
         if (!self || !self->m_root)
             return;
-        double mx, my;
-        glfwGetCursorPos(win, &mx, &my);
         MorphEvent e;
         e.button = btn;
         e.x = (float)mx;
@@ -221,11 +219,8 @@ void MorphWindow::mouseButtonCb(GLFWwindow *win, int btn, int act, int mods)
     if (btn == GLFW_MOUSE_BUTTON_1)
     {
         (void)mods;
-        auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
         if (!self || !self->m_root)
             return;
-        double mx, my;
-        glfwGetCursorPos(win, &mx, &my);
         MorphEvent e;
         e.type = (act == GLFW_PRESS) ? EventType::MouseDown : EventType::MouseUp;
         e.button = btn;
@@ -315,7 +310,7 @@ void MorphWindow::mouseButtonCb(GLFWwindow *win, int btn, int act, int mods)
             // just rapid double-presses.
             if (MorphNode::s_mouseCapture && MorphNode::s_mouseCapture->scrollDragging)
             {
-                grabPointerForDrag(win);
+                grabPointerForDrag(m_handle);
             }
 #endif
         }
@@ -352,6 +347,15 @@ void MorphWindow::mouseButtonCb(GLFWwindow *win, int btn, int act, int mods)
             MorphNode::s_activePressNode = nullptr;
         }
     }
+}
+void MorphWindow::mouseButtonCb(GLFWwindow *win, int btn, int act, int mods)
+{
+    auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
+    if (!self)
+        return;
+    double mx, my;
+    glfwGetCursorPos(win, &mx, &my);
+    self->injectMouseButton(btn, act, mods, (float)mx, (float)my);
 }
 
 // glfwGetKeyName only names printable keys; control keys (arrows, Home,
@@ -487,16 +491,14 @@ static std::string keyCodeName(int key)
     return "";
 }
 
-void MorphWindow::KeyCb(GLFWwindow *win, int key, int scancode, int act, int mods)
+void MorphWindow::injectKey(int key, int scancode, int act, int mods, float mx, float my)
 {
 #ifdef MORPH_FEATURE_MICROTASKS
     MicrotaskDrain microtask_drain;
 #endif
-    auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
+    MorphWindow* self = this;
     if (!self || !self->m_root)
         return;
-    double mx, my;
-    glfwGetCursorPos(win, &mx, &my);
     MorphEvent e;
     e.type = (act == GLFW_PRESS || act == GLFW_REPEAT) ? EventType::KeyDown : EventType::KeyUp;
     e.key = keyEventName(key, scancode, mods);
@@ -541,6 +543,15 @@ void MorphWindow::KeyCb(GLFWwindow *win, int key, int scancode, int act, int mod
         self->m_root->onEvent(e);
     }
 }
+void MorphWindow::KeyCb(GLFWwindow *win, int key, int scancode, int act, int mods)
+{
+    auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
+    if (!self)
+        return;
+    double mx, my;
+    glfwGetCursorPos(win, &mx, &my);
+    self->injectKey(key, scancode, act, mods, (float)mx, (float)my);
+}
 
 void MorphWindow::CharCb(GLFWwindow *win, unsigned int codepoint)
 {
@@ -554,6 +565,10 @@ void MorphWindow::CharCb(GLFWwindow *win, unsigned int codepoint)
     if (MorphNode::s_focusedNode)
         MorphNode::s_focusedNode->onTextChar(codepoint);
 }
+
+void MorphWindow::injectChar(unsigned int codepoint) { CharCb(m_handle, codepoint); }
+
+void MorphWindow::injectMouseMove(float x, float y) { cursorPosCb(m_handle, x, y); }
 
 void MorphWindow::clearHoverState() { MorphNode::s_lastHoveredNode = nullptr; }
 
@@ -698,16 +713,14 @@ void MorphWindow::windowPosCb(GLFWwindow *win, int x, int y)
     WindowManager::get().noteMoved(win);
 }
 
-void MorphWindow::scrollCb(GLFWwindow *win, double dx, double dy)
+void MorphWindow::injectScroll(float mx, float my, float dx, float dy, int mods)
 {
 #ifdef MORPH_FEATURE_MICROTASKS
     MicrotaskDrain microtask_drain;
 #endif
-    auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
+    MorphWindow* self = this;
     if (!self || !self->m_root)
         return;
-    double mx, my;
-    glfwGetCursorPos(win, &mx, &my);
     MorphEvent e;
     e.type = EventType::Scroll;
     e.scroll = (float)dy;
@@ -717,10 +730,21 @@ void MorphWindow::scrollCb(GLFWwindow *win, double dx, double dy)
     e.buttons = s_buttonsDown;
     // GLFW's scroll callback carries no modifiers: poll shift directly
     // (bit values match GLFW_MOD_* as used across the event layer).
+    e.mods = mods;
+    self->m_root->dispatchEvent(e, (float)mx, (float)my);
+}
+void MorphWindow::scrollCb(GLFWwindow *win, double dx, double dy)
+{
+    auto *self = (MorphWindow *)glfwGetWindowUserPointer(win);
+    if (!self)
+        return;
+    double mx, my;
+    glfwGetCursorPos(win, &mx, &my);
+    int mods = 0;
     if (glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
         glfwGetKey(win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS)
-        e.mods |= 0x01;
-    self->m_root->dispatchEvent(e, (float)mx, (float)my);
+        mods |= 0x01;
+    self->injectScroll((float)mx, (float)my, (float)dx, (float)dy, mods);
 }
 
 // Browser-style: losing window focus ends any in-progress mouse drag and

@@ -29,6 +29,13 @@ void poll();
 // Stop the listener and remove the discovery files. Process-exit path.
 void stop();
 
+// True while the bridge is dispatching a synthetic input op on the UI
+// thread. Native dialogs consult this (dialog stub) so a handler that
+// opens a modal dialog during an agent-driven click gets the documented
+// no-backend result instead of deadlocking the headless session.
+bool inputInProgress();
+void setInputInProgress(bool on);
+
 } // namespace agent
 } // namespace morph
 
@@ -42,6 +49,8 @@ namespace agent
 inline bool ensure_started() { return false; }
 inline void poll() {}
 inline void stop() {}
+inline bool inputInProgress() { return false; }
+inline void setInputInProgress(bool) {}
 
 } // namespace agent
 } // namespace morph

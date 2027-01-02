@@ -229,9 +229,7 @@ std::string successResponse(const RequestFields& f, const std::string& resultJso
 // Ops on the roadmap that the skeleton deliberately does not serve yet.
 bool isKnownFutureOp(const std::string& op)
 {
-    static const char* ops[] = {"click",     "hover",       "type",       "scroll",
-                                "drag",      "batch",       "wait_idle",  "screenshot",
-                                "screenshot_element", "screenshot_region",
+    static const char* ops[] = {"screenshot", "screenshot_element", "screenshot_region",
                                 "highlight_bounds", "diagnose", "audit"};
     for (const char* known : ops)
         if (op == known)
@@ -255,6 +253,7 @@ std::mutex g_startMutex;
 bool g_attempted = false;
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_stopped{false};
+std::atomic<bool> g_inputInProgress{false};
 int g_listenFd = -1;
 int g_port = -1;
 std::string g_token; // set once at start; never cleared (detached handlers)
@@ -268,7 +267,9 @@ std::deque<std::shared_ptr<Request>> g_queue;
 // a structured refusal so clients can self-correct.
 std::string executeOp(const RequestFields& f)
 {
-    if (f.op == "get_tree" || f.op == "find" || f.op == "describe")
+    if (f.op == "get_tree" || f.op == "find" || f.op == "describe" || f.op == "click" ||
+        f.op == "hover" || f.op == "type" || f.op == "scroll" || f.op == "drag" ||
+        f.op == "wait_idle" || f.op == "batch")
     {
         semantic::Result r = semantic::execute(f.op, f.hasParams ? f.paramsRaw : std::string());
         if (r.ok)
@@ -549,6 +550,10 @@ void poll()
         req->cv.notify_all();
     }
 }
+
+bool inputInProgress() { return g_inputInProgress.load(); }
+
+void setInputInProgress(bool on) { g_inputInProgress.store(on); }
 
 void stop()
 {

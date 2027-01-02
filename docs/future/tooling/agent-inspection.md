@@ -223,7 +223,7 @@ the user's consent, instead of through fragile screen scraping.
 | P0 | This doc; build-profile gating (`morph build` debug+agent, `--release` clean) |
 | P1 | Loopback transport + token, discovery file, protocol skeleton — **landed** (`runtime/cpp/agent/agent_bridge.cpp`, `ping`/`status`, structured errors; `tests/runtime/check-agent-bridge.sh`) |
 | P2 | Semantic tree, generational handles, `find` queries, state exposure — **landed** (`runtime/cpp/agent/agent_semantic.cpp`; `get_tree`/`find`/`describe`, `{index, generation}` handles, `StaleElement`) |
-| P3 | Synthetic input (click/hover/type/scroll/drag), `batch`, `wait_idle`, dialog stub |
+| P3 | Synthetic input (click/hover/type/scroll/drag), `batch`, `wait_idle`, dialog stub — **landed** (`MorphWindow::inject*` = the GLFW callbacks' real dispatch path; dialogs blocked during synthetic dispatch) |
 | P4 | Cropped screenshot (all backends), `highlight_bounds`; headless CI via Xvfb |
 | P5 | `diagnose` + `audit` checks, readiness/`status` signal |
 | P6 | `morph agent` CLI + `morph inspect` preview; `AGENTS.md` / `llms.txt` dev docs; parser-error sweep |
@@ -317,7 +317,23 @@ replacement (hot reload/navigation) bumps every generation, and stale
 handles fail with `StaleElement`. Widget facts (role/name/value —
 passwords redacted — disabled) come from a single `MorphNode::agentInfo()`
 virtual; ARIA attributes are not lowered into the runtime tree yet, so
-names derive from widget hooks and text content. Synthetic input,
-cropped screenshots, diagnostics, and the CLI/MCP adapters (P3+) do not
-exist yet. Nothing agent-side ships in release builds until the security
-criteria above are met.
+names derive from widget hooks and text content.
+
+**P3 has landed:** synthetic input by handle — `click` (with `button`/
+`dblclick`), `hover`, `type` (real focus-through-press, Ctrl+A+Backspace
+for `clear`, per-codepoint char events; non-textbox targets fail with
+`NotEditable`), `scroll` (wheel deltas at the element center), and
+`drag` (`from`/`to` handles, interpolated moves under pointer capture).
+Injection reuses the exact GLFW callback code paths: the mouse-button,
+key, and scroll callbacks were refactored into `MorphWindow::inject*`
+methods taking coordinates, so focus/capture/`:hover`/`:active`/click
+semantics match a human exactly. Input ops settle synchronously-drainable
+work (effects/microtasks/due tasks/animation frames) before answering
+and report `status: idle|pending`; `wait_idle` runs the same settle loop
+and reports per-queue pending flags. `batch` runs ops sequentially and
+stops at the first failure with per-op results. While synthetic input is
+being dispatched, native dialog calls (`morphDialog`) return the
+documented no-backend result instead of opening a modal dialog that
+would deadlock a headless session. Cropped screenshots, diagnostics,
+and the CLI/MCP adapters (P4+) do not exist yet. Nothing agent-side
+ships in release builds until the security criteria above are met.

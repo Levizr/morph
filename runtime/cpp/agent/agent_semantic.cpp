@@ -19,13 +19,26 @@
 // from widget hooks and text content). display:none subtrees are
 // excluded, mirroring accessibility-tree practice.
 
+#include "agent/agent_bridge.h"
 #include "agent/agent_json.h"
 #include "core/node.h"
 #include "core/window.h"
 #include "core/window_manager.h"
 
+#ifdef MORPH_FEATURE_TASKS
+#include "reactivity/task.h"
+#endif
+#ifdef MORPH_FEATURE_MICROTASKS
+#include "reactivity/microtask.h"
+#endif
+#ifdef MORPH_FEATURE_ANIMATION_FRAME
+#include "core/animation_frame.h"
+#endif
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <deque>
 #include <unordered_map>
 #include <unordered_set>
@@ -95,6 +108,29 @@ struct Params
     bool hasHandle = false;
     long long handleIndex = -1;
     long long handleGen = -1;
+    // Input ops (P3).
+    bool hasTypeText = false;
+    std::string typeText;
+    bool hasClear = false;
+    bool clearText = false;
+    bool hasDx = false;
+    double dx = 0;
+    bool hasDy = false;
+    double dy = 0;
+    bool hasSteps = false;
+    long long steps = 8;
+    bool hasTimeout = false;
+    long long timeoutMs = 5000;
+    bool hasButton = false;
+    std::string button;
+    bool hasDblclick = false;
+    bool dblclick = false;
+    bool hasFrom = false;
+    long long fromIndex = -1;
+    long long fromGen = -1;
+    bool hasTo = false;
+    long long toIndex = -1;
+    long long toGen = -1;
 };
 
 bool intField(const jsonscan::RawValue& v, long long& out)
@@ -110,6 +146,35 @@ Result badRequest(const std::string& message)
     return r;
 }
 
+bool doubleField(const jsonscan::RawValue& v, double& out)
+{
+    const std::string& raw = v.isString ? v.str : v.raw;
+    if (raw.empty())
+        return false;
+    char* end = nullptr;
+    double d = std::strtod(raw.c_str(), &end);
+    if (end != raw.c_str() + (long)raw.size())
+        return false;
+    out = d;
+    return true;
+}
+
+bool boolFieldValue(const jsonscan::RawValue& v, bool& out)
+{
+    std::string val = v.isString ? lowerOf(v.str) : lowerOf(trim(v.raw));
+    if (val == "true")
+    {
+        out = true;
+        return true;
+    }
+    if (val == "false")
+    {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
 Result parseParams(const std::string& raw, Params& p)
 {
     std::string t = trim(raw);
@@ -118,6 +183,38 @@ Result parseParams(const std::string& raw, Params& p)
     if (t[0] != '{')
         return badRequest("params must be an object");
     std::string err;
+    auto parseHandle = [&](const jsonscan::RawValue& v, long long& idx, long long& gen, bool& has,
+                           const std::string& key) {
+        has = true;
+        if (v.isString)
+        {
+            // "index:generation" form.
+            size_t colon = v.str.find(':');
+            if (colon == std::string::npos ||
+                !jsonscan::parseIntStrict(trim(v.str.substr(0, colon)), idx) ||
+                !jsonscan::parseIntStrict(trim(v.str.substr(colon + 1)), gen))
+            {
+                err = "params." + key + " string must be \"index:generation\"";
+                return;
+            }
+        }
+        else if (!v.raw.empty() && v.raw[0] == '{')
+        {
+            bool ok = jsonscan::scanTopObject(
+                v.raw, [&](const std::string& hk, const jsonscan::RawValue& hv) {
+                    if (hk == "index")
+                        intField(hv, idx);
+                    else if (hk == "generation")
+                        intField(hv, gen);
+                });
+            if (!ok || idx < 0 || gen < 0)
+                err = "params." + key + " needs integer index and generation";
+        }
+        else
+        {
+            err = "params." + key + " must be an object or \"index:generation\" string";
+        }
+    };
     bool wellFormed = jsonscan::scanTopObject(t, [&](const std::string& key, const jsonscan::RawValue& v) {
         if (!err.empty())
             return;
@@ -138,15 +235,23 @@ Result parseParams(const std::string& raw, Params& p)
             }
             has = true;
         };
+        auto needBool = [&](bool& dst, bool& has) {
+            if (!boolFieldValue(v, dst))
+            {
+                err = "params." + key + " must be a boolean";
+                return;
+            }
+            has = true;
+        };
         if (key == "window")
             needInt(p.window, p.hasWindow);
         else if (key == "max_depth" || key == "depth")
             needInt(p.maxDepth, p.hasMaxDepth);
         else if (key == "prune")
         {
-            std::string val = v.isString ? lowerOf(v.str) : lowerOf(trim(v.raw));
-            if (val == "true" || val == "false")
-                p.prune = (val == "true");
+            bool b = true;
+            if (boolFieldValue(v, b))
+                p.prune = b;
             else
                 err = "params.prune must be a boolean";
         }
@@ -155,44 +260,44 @@ Result parseParams(const std::string& raw, Params& p)
         else if (key == "name" || key == "label")
             needString(p.name, p.hasName);
         else if (key == "text")
+        {
+            // Shared by find (lowercased below) and type (original case).
             needString(p.text, p.hasText);
+            p.typeText = p.text;
+            p.hasTypeText = p.hasText;
+        }
         else if (key == "state")
             needString(p.state, p.hasState);
-        else if (key == "handle")
+        else if (key == "clear")
+            needBool(p.clearText, p.hasClear);
+        else if (key == "dblclick")
+            needBool(p.dblclick, p.hasDblclick);
+        else if (key == "dx")
         {
-            p.hasHandle = true;
-            if (v.isString)
-            {
-                // "index:generation" form.
-                size_t colon = v.str.find(':');
-                long long idx = -1, gen = -1;
-                if (colon == std::string::npos ||
-                    !jsonscan::parseIntStrict(trim(v.str.substr(0, colon)), idx) ||
-                    !jsonscan::parseIntStrict(trim(v.str.substr(colon + 1)), gen))
-                {
-                    err = "params.handle string must be \"index:generation\"";
-                    return;
-                }
-                p.handleIndex = idx;
-                p.handleGen = gen;
-            }
-            else if (!v.raw.empty() && v.raw[0] == '{')
-            {
-                bool ok = jsonscan::scanTopObject(
-                    v.raw, [&](const std::string& hk, const jsonscan::RawValue& hv) {
-                        if (hk == "index")
-                            intField(hv, p.handleIndex);
-                        else if (hk == "generation")
-                            intField(hv, p.handleGen);
-                    });
-                if (!ok || p.handleIndex < 0 || p.handleGen < 0)
-                    err = "params.handle needs integer index and generation";
-            }
+            if (doubleField(v, p.dx))
+                p.hasDx = true;
             else
-            {
-                err = "params.handle must be an object or \"index:generation\" string";
-            }
+                err = "params.dx must be a number";
         }
+        else if (key == "dy")
+        {
+            if (doubleField(v, p.dy))
+                p.hasDy = true;
+            else
+                err = "params.dy must be a number";
+        }
+        else if (key == "steps")
+            needInt(p.steps, p.hasSteps);
+        else if (key == "timeout_ms")
+            needInt(p.timeoutMs, p.hasTimeout);
+        else if (key == "button")
+            needString(p.button, p.hasButton);
+        else if (key == "handle")
+            parseHandle(v, p.handleIndex, p.handleGen, p.hasHandle, key);
+        else if (key == "from")
+            parseHandle(v, p.fromIndex, p.fromGen, p.hasFrom, key);
+        else if (key == "to")
+            parseHandle(v, p.toIndex, p.toGen, p.hasTo, key);
         // Unknown keys are ignored (forward compatibility).
     });
     if (!err.empty())
@@ -205,7 +310,6 @@ Result parseParams(const std::string& raw, Params& p)
     ok.ok = true;
     return ok;
 }
-
 // ------------------------------------------------------- handles and slots
 
 struct Slot
@@ -581,12 +685,238 @@ Result staleElement(const std::string& message)
 
 } // namespace
 
-Result execute(const std::string& op, const std::string& paramsRaw)
+// ------------------------------------------------------------ input (P3)
+// Synthetic input goes through MorphWindow::inject* — the same code the
+// GLFW callbacks run — at the element's center, so focus, capture,
+// :hover/:active, and click semantics match a human exactly. Handlers
+// that open native dialogs during dispatch hit the dialog stub
+// (inputInProgress guard) instead of deadlocking the session.
+
+struct InputGuard
+{
+    InputGuard() { setInputInProgress(true); }
+    ~InputGuard() { setInputInProgress(false); }
+    InputGuard(const InputGuard&) = delete;
+    InputGuard& operator=(const InputGuard&) = delete;
+};
+
+struct Pending
+{
+    bool effects = false, tasks = false, microtasks = false, animFrames = false, render = false;
+    bool syncAny() const { return effects || tasks || microtasks || animFrames; }
+    bool sameSync(const Pending& o) const
+    {
+        return effects == o.effects && tasks == o.tasks && microtasks == o.microtasks &&
+               animFrames == o.animFrames;
+    }
+};
+
+Pending pendingNow()
+{
+    Pending p;
+#ifdef MORPH_FEATURE_REACTIVITY
+    p.effects = morph::has_pending_effects();
+#endif
+#ifdef MORPH_FEATURE_TASKS
+    p.tasks = morph::has_pending_tasks();
+#endif
+#ifdef MORPH_FEATURE_MICROTASKS
+    p.microtasks = morph::has_pending_microtasks();
+#endif
+#ifdef MORPH_FEATURE_ANIMATION_FRAME
+    p.animFrames = morph::has_pending_animation_frames();
+#endif
+    p.render = WindowManager::get().needsFrame();
+    return p;
+}
+
+bool runPendingPass()
+{
+    bool had = false;
+#ifdef MORPH_FEATURE_ANIMATION_FRAME
+    if (morph::has_pending_animation_frames())
+    {
+        had = true;
+        morph::run_animation_frames();
+    }
+#endif
+#ifdef MORPH_FEATURE_TASKS
+    if (morph::has_pending_tasks())
+    {
+        had = true;
+        morph::process_tasks();
+    }
+#endif
+#ifdef MORPH_FEATURE_REACTIVITY
+    if (morph::has_pending_effects())
+    {
+        had = true;
+        morph::run_pending_effects();
+    }
+#endif
+#ifdef MORPH_FEATURE_MICROTASKS
+    if (morph::has_pending_microtasks())
+    {
+        had = true;
+        morph::run_microtasks();
+    }
+#endif
+    return had;
+}
+
+// Drain synchronously-runnable work (effects/microtasks/due tasks/
+// animation frames) until quiescent, the budget expires, or a pass makes
+// no progress (only future-timer/frame work remains). Returns sync-idle.
+bool settleIdle(long long budgetMs)
+{
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
+    for (int i = 0; i < 500; i++)
+    {
+        Pending before = pendingNow();
+        if (!before.syncAny())
+            return true;
+        if (!runPendingPass())
+            break;
+        Pending after = pendingNow();
+        if (after.syncAny() && after.sameSync(before))
+            break;
+        if (std::chrono::steady_clock::now() >= deadline)
+            break;
+    }
+    return !pendingNow().syncAny();
+}
+
+std::string pendingJson(const Pending& p)
+{
+    auto b = [](bool v) { return std::string(v ? "true" : "false"); };
+    return "{\"effects\":" + b(p.effects) + ",\"tasks\":" + b(p.tasks) +
+           ",\"microtasks\":" + b(p.microtasks) + ",\"animationFrames\":" + b(p.animFrames) +
+           ",\"render\":" + b(p.render) + "}";
+}
+
+struct ResolvedTarget
+{
+    MorphNode* node = nullptr;
+    std::shared_ptr<MorphWindow> window;
+    SemNode info;
+    float cx = 0, cy = 0;
+};
+
+Result resolveInputTarget(const Snapshot& snap, long long idx, long long gen, const Params& p,
+                          ResolvedTarget& out)
+{
+    if (idx < 0 || idx >= (long long)g_slots.size())
+        return staleElement("handle index out of range — re-run find or get_tree");
+    const Slot& slot = g_slots[(size_t)idx];
+    if (!slot.alive || !slot.node || slot.generation != (uint32_t)gen)
+        return staleElement("element handle is stale — re-run find or get_tree");
+    auto it = snap.byNode.find(slot.node);
+    if (it == snap.byNode.end())
+        return staleElement("element is no longer in the tree — re-run find or get_tree");
+    out.info = snap.nodes[it->second];
+    if (p.hasWindow && out.info.wid != p.window)
+        return badRequest("handle does not belong to the requested window");
+    if (out.info.w <= 0 || out.info.h <= 0)
+    {
+        Result r;
+        r.code = "NotVisible";
+        r.message = "element has zero size and cannot be targeted";
+        return r;
+    }
+    out.window = WindowManager::get().get(out.info.wid);
+    if (!out.window)
+        return staleElement("window for element is gone — re-run find or get_tree");
+    out.node = slot.node;
+    out.cx = (float)(out.info.x + out.info.w / 2.0);
+    out.cy = (float)(out.info.y + out.info.h / 2.0);
+    Result ok;
+    ok.ok = true;
+    return ok;
+}
+
+std::vector<unsigned int> decodeUtf8(const std::string& s)
+{
+    std::vector<unsigned int> out;
+    for (size_t i = 0; i < s.size();)
+    {
+        unsigned char c = (unsigned char)s[i];
+        unsigned int cp;
+        size_t len;
+        if (c < 0x80)
+        {
+            cp = c;
+            len = 1;
+        }
+        else if ((c & 0xE0) == 0xC0)
+        {
+            cp = c & 0x1F;
+            len = 2;
+        }
+        else if ((c & 0xF0) == 0xE0)
+        {
+            cp = c & 0x0F;
+            len = 3;
+        }
+        else if ((c & 0xF8) == 0xF0)
+        {
+            cp = c & 0x07;
+            len = 4;
+        }
+        else
+        {
+            i++;
+            continue;
+        }
+        if (i + len > s.size())
+            break;
+        bool ok = true;
+        for (size_t k = 1; k < len; k++)
+        {
+            unsigned char cc = (unsigned char)s[i + k];
+            if ((cc & 0xC0) != 0x80)
+            {
+                ok = false;
+                break;
+            }
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (!ok)
+        {
+            i++;
+            continue;
+        }
+        if (cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF))
+            out.push_back(cp);
+        i += len;
+    }
+    return out;
+}
+
+void keyPressRelease(MorphWindow& win, int key, int mods, float x, float y)
+{
+    win.injectKey(key, 0, GLFW_PRESS, mods, x, y);
+    win.injectKey(key, 0, GLFW_RELEASE, mods, x, y);
+}
+
+std::string numJson(double v)
+{
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%.10g", v);
+    return buf;
+}
+
+Result executeInput(const std::string& op, const Params& p);
+
+Result executeSingle(const std::string& op, const std::string& paramsRaw)
 {
     Params p;
     Result parsed = parseParams(paramsRaw, p);
     if (!parsed.ok)
         return parsed;
+
+    if (op == "click" || op == "hover" || op == "type" || op == "scroll" || op == "drag" ||
+        op == "wait_idle")
+        return executeInput(op, p);
 
     Snapshot snap = buildSnapshot(p.hasWindow ? p.window : -1);
     long long maxDepth = p.hasMaxDepth ? p.maxDepth : -1;
@@ -687,6 +1017,285 @@ Result execute(const std::string& op, const std::string& paramsRaw)
     r.code = "UnknownOp";
     r.message = "unknown op \"" + op + "\"";
     return r;
+}
+
+Result executeInput(const std::string& op, const Params& p)
+{
+    if (op == "wait_idle")
+    {
+        long long budget = p.hasTimeout ? p.timeoutMs : 5000;
+        if (budget < 0)
+            budget = 0;
+        if (budget > 30000)
+            budget = 30000;
+        InputGuard guard;
+        bool idle = settleIdle(budget);
+        return okResult("{\"idle\":" + std::string(idle ? "true" : "false") +
+                        ",\"pending\":" + pendingJson(pendingNow()) + "}");
+    }
+
+    Snapshot snap = buildSnapshot(-1);
+
+    if (op == "hover")
+    {
+        if (!p.hasHandle)
+            return badRequest("hover requires params.handle {index,generation}");
+        ResolvedTarget t;
+        Result rr = resolveInputTarget(snap, p.handleIndex, p.handleGen, p, t);
+        if (!rr.ok)
+            return rr;
+        InputGuard guard;
+        t.window->injectMouseMove(t.cx, t.cy);
+        return okResult("{\"hovered\":" + handleJson(t.info) + "}");
+    }
+
+    if (op == "click")
+    {
+        if (!p.hasHandle)
+            return badRequest("click requires params.handle {index,generation}");
+        ResolvedTarget t;
+        Result rr = resolveInputTarget(snap, p.handleIndex, p.handleGen, p, t);
+        if (!rr.ok)
+            return rr;
+        int btn = GLFW_MOUSE_BUTTON_LEFT;
+        std::string btnName = "left";
+        if (p.hasButton)
+        {
+            std::string b = lowerOf(p.button);
+            if (b == "right")
+            {
+                btn = GLFW_MOUSE_BUTTON_RIGHT;
+                btnName = "right";
+            }
+            else if (b == "middle")
+            {
+                btn = GLFW_MOUSE_BUTTON_MIDDLE;
+                btnName = "middle";
+            }
+            else if (b != "left")
+            {
+                return badRequest("params.button must be left, right, or middle");
+            }
+        }
+        InputGuard guard;
+        MorphWindow& win = *t.window;
+        win.injectMouseMove(t.cx, t.cy);
+        win.injectMouseButton(btn, GLFW_PRESS, 0, t.cx, t.cy);
+        win.injectMouseButton(btn, GLFW_RELEASE, 0, t.cx, t.cy);
+        if (p.dblclick && btn == GLFW_MOUSE_BUTTON_LEFT)
+        {
+            win.injectMouseButton(btn, GLFW_PRESS, 0, t.cx, t.cy);
+            win.injectMouseButton(btn, GLFW_RELEASE, 0, t.cx, t.cy);
+        }
+        bool idle = settleIdle(250);
+        return okResult("{\"clicked\":" + handleJson(t.info) + ",\"button\":\"" + btnName +
+                        "\",\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+    }
+
+    if (op == "type")
+    {
+        if (!p.hasHandle)
+            return badRequest("type requires params.handle {index,generation}");
+        if (!p.hasTypeText)
+            return badRequest("type requires params.text");
+        ResolvedTarget t;
+        Result rr = resolveInputTarget(snap, p.handleIndex, p.handleGen, p, t);
+        if (!rr.ok)
+            return rr;
+        if (t.info.role != "textbox")
+        {
+            Result r;
+            r.code = "NotEditable";
+            r.message = "element is not a text input (role " + t.info.role + ")";
+            return r;
+        }
+        std::vector<unsigned int> chars = decodeUtf8(p.typeText);
+        if (chars.size() > 10000)
+            return badRequest("params.text is too long (max 10000 characters)");
+        InputGuard guard;
+        MorphWindow& win = *t.window;
+        // Focus through the real press path (clicks focus inputs), then
+        // keys/chars through KeyCb/CharCb exactly like a human typing.
+        win.injectMouseMove(t.cx, t.cy);
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, t.cx, t.cy);
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0, t.cx, t.cy);
+        if (p.clearText)
+        {
+            keyPressRelease(win, GLFW_KEY_A, GLFW_MOD_CONTROL, t.cx, t.cy);
+            keyPressRelease(win, GLFW_KEY_BACKSPACE, 0, t.cx, t.cy);
+        }
+        size_t typed = 0;
+        for (unsigned int cp : chars)
+        {
+            if (cp == '\r')
+                continue;
+            if (cp == '\n')
+                keyPressRelease(win, GLFW_KEY_ENTER, 0, t.cx, t.cy);
+            else if (cp == '\t')
+                keyPressRelease(win, GLFW_KEY_TAB, 0, t.cx, t.cy);
+            else
+                win.injectChar(cp);
+            typed++;
+        }
+        bool idle = settleIdle(250);
+        return okResult("{\"typed\":" + std::to_string(typed) +
+                        ",\"cleared\":" + std::string(p.clearText ? "true" : "false") +
+                        ",\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+    }
+
+    if (op == "scroll")
+    {
+        if (!p.hasHandle)
+            return badRequest("scroll requires params.handle {index,generation}");
+        if (!p.hasDx && !p.hasDy)
+            return badRequest("scroll requires params.dy and/or params.dx");
+        ResolvedTarget t;
+        Result rr = resolveInputTarget(snap, p.handleIndex, p.handleGen, p, t);
+        if (!rr.ok)
+            return rr;
+        double dx = p.hasDx ? p.dx : 0;
+        double dy = p.hasDy ? p.dy : 0;
+        InputGuard guard;
+        t.window->injectMouseMove(t.cx, t.cy);
+        t.window->injectScroll(t.cx, t.cy, (float)dx, (float)dy, 0);
+        bool idle = settleIdle(250);
+        return okResult("{\"scrolled\":{\"dx\":" + numJson(dx) + ",\"dy\":" + numJson(dy) +
+                        "},\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+    }
+
+    if (op == "drag")
+    {
+        if (!p.hasFrom || !p.hasTo)
+            return badRequest("drag requires params.from and params.to handles");
+        long long steps = p.hasSteps ? p.steps : 8;
+        if (steps <= 0)
+            return badRequest("params.steps must be positive");
+        if (steps > 200)
+            steps = 200;
+        ResolvedTarget from, to;
+        Result rr = resolveInputTarget(snap, p.fromIndex, p.fromGen, p, from);
+        if (!rr.ok)
+            return rr;
+        rr = resolveInputTarget(snap, p.toIndex, p.toGen, p, to);
+        if (!rr.ok)
+            return rr;
+        if (from.info.wid != to.info.wid)
+            return badRequest("drag endpoints must be in the same window");
+        InputGuard guard;
+        MorphWindow& win = *from.window;
+        win.injectMouseMove(from.cx, from.cy);
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, from.cx, from.cy);
+        for (long long i = 1; i <= steps; i++)
+        {
+            float f = (float)i / (float)steps;
+            win.injectMouseMove(from.cx + (to.cx - from.cx) * f, from.cy + (to.cy - from.cy) * f);
+        }
+        win.injectMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0, to.cx, to.cy);
+        bool idle = settleIdle(250);
+        return okResult("{\"from\":" + handleJson(from.info) + ",\"to\":" + handleJson(to.info) +
+                        ",\"steps\":" + std::to_string(steps) +
+                        ",\"status\":\"" + (idle ? "idle" : "pending") + "\"}");
+    }
+
+    // Unreachable: executeSingle branches only the ops above.
+    Result r;
+    r.code = "UnknownOp";
+    r.message = "unknown op \"" + op + "\"";
+    return r;
+}
+
+Result executeBatch(const std::string& paramsRaw)
+{
+    jsonscan::RawValue opsVal;
+    if (!jsonscan::getField(paramsRaw, "ops", opsVal) || opsVal.isString)
+        return badRequest("batch requires params.ops array");
+    const std::string& arr = opsVal.raw;
+    size_t i = 0;
+    jsonscan::skipWs(arr, i);
+    if (i >= arr.size() || arr[i] != '[')
+        return badRequest("batch requires params.ops array");
+    i++;
+    std::vector<std::string> elems;
+    while (true)
+    {
+        jsonscan::skipWs(arr, i);
+        if (i >= arr.size())
+            return badRequest("malformed params.ops array");
+        if (arr[i] == ']')
+            break;
+        if (arr[i] == ',')
+        {
+            i++;
+            continue;
+        }
+        if (arr[i] != '{')
+            return badRequest("params.ops entries must be objects");
+        size_t start = i;
+        if (!jsonscan::skipBalanced(arr, i))
+            return badRequest("malformed params.ops array");
+        elems.push_back(arr.substr(start, i - start));
+        if (elems.size() > 100)
+            return badRequest("batch is limited to 100 ops");
+    }
+    if (elems.empty())
+        return badRequest("params.ops array is empty");
+
+    std::string results = "[";
+    size_t completed = 0;
+    std::string failJson = "null";
+    bool first = true;
+    for (size_t k = 0; k < elems.size(); k++)
+    {
+        std::string innerOp, innerParams;
+        bool haveOp = false, haveParams = false;
+        jsonscan::scanTopObject(elems[k], [&](const std::string& key, const jsonscan::RawValue& v) {
+            if (key == "op")
+            {
+                innerOp = v.isString ? v.str : v.raw;
+                haveOp = true;
+            }
+            else if (key == "params")
+            {
+                innerParams = v.isString ? v.str : v.raw;
+                haveParams = true;
+            }
+        });
+        Result r;
+        if (!haveOp || innerOp.empty())
+            r = badRequest("batch op missing op");
+        else if (innerOp == "batch")
+            r = badRequest("nested batch is not allowed");
+        else
+            r = executeSingle(innerOp, haveParams ? innerParams : std::string());
+        if (!first)
+            results += ",";
+        first = false;
+        if (r.ok)
+        {
+            results += "{\"ok\":true,\"result\":" + r.resultJson + "}";
+            completed++;
+        }
+        else
+        {
+            results += "{\"ok\":false,\"error\":{\"code\":\"" + jsonscan::escape(r.code) +
+                       "\",\"message\":\"" + jsonscan::escape(r.message) + "\"}}";
+            failJson = "{\"index\":" + std::to_string(k) + ",\"code\":\"" +
+                       jsonscan::escape(r.code) + "\",\"message\":\"" +
+                       jsonscan::escape(r.message) + "\"}";
+            break;
+        }
+    }
+    results += "]";
+    return okResult("{\"completed\":" + std::to_string(completed) +
+                    ",\"total\":" + std::to_string(elems.size()) +
+                    ",\"results\":" + results + ",\"error\":" + failJson + "}");
+}
+
+Result execute(const std::string& op, const std::string& paramsRaw)
+{
+    if (op == "batch")
+        return executeBatch(paramsRaw);
+    return executeSingle(op, paramsRaw);
 }
 
 } // namespace semantic
