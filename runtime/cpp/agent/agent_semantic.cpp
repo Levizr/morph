@@ -420,6 +420,9 @@ struct SemNode
     std::string aggText;    // descendant text (capped), for name/find
     std::string nameLower;
     std::string aggLower;
+    size_t parentIdx = (size_t)-1;
+    std::string nodeId; // element id attribute (diagnose duplicate check)
+    long long contentW = 0, contentH = 0;
 };
 
 struct Snapshot
@@ -458,7 +461,7 @@ std::string roleForType(MorphNode* n)
 }
 
 // Returns the snapshot index for n, or (size_t)-1 when skipped.
-size_t walkNode(MorphNode* n, int wid, Snapshot& snap)
+size_t walkNode(MorphNode* n, int wid, Snapshot& snap, size_t parentIdx = (size_t)-1)
 {
     const size_t none = (size_t)-1;
     if (!n)
@@ -484,6 +487,10 @@ size_t walkNode(MorphNode* n, int wid, Snapshot& snap)
     SemNode& sn = snap.nodes[idx];
     sn.node = n;
     sn.wid = wid;
+    sn.parentIdx = parentIdx;
+    sn.nodeId = capLen(n->nodeId, 128);
+    sn.contentW = std::lround(n->contentW);
+    sn.contentH = std::lround(n->contentH);
     size_t slotIdx = slotFor(n, wid);
     sn.handleIndex = slotIdx;
     sn.generation = g_slots[slotIdx].generation;
@@ -519,7 +526,7 @@ size_t walkNode(MorphNode* n, int wid, Snapshot& snap)
     std::string agg = ownText;
     for (MorphNode* child : n->children)
     {
-        size_t ci = walkNode(child, wid, snap);
+        size_t ci = walkNode(child, wid, snap, idx);
         if (ci == none)
             continue;
         snap.nodes[idx].childIdx.push_back(ci);
@@ -827,6 +834,10 @@ std::string pendingJson(const Pending& p)
            ",\"render\":" + b(p.render) + "}";
 }
 
+bool syncIdle() { return !pendingNow().syncAny(); }
+
+std::string pendingSummaryJson() { return pendingJson(pendingNow()); }
+
 struct ResolvedTarget
 {
     MorphNode* node = nullptr;
@@ -953,6 +964,126 @@ std::string numJson(double v)
 
 Result executeInput(const std::string& op, const Params& p);
 
+// ------------------------------------------------------------ diagnose (P5)
+
+struct Issue
+{
+    std::string code, severity, message;
+    size_t nodeIdx = (size_t)-1;
+    std::vector<size_t> related;
+};
+
+bool isInteractiveRole(const std::string& role)
+{
+    return role == "button" || role == "link" || role == "textbox" || role == "combobox" ||
+           role == "slider" || role == "checkbox" || role == "radio";
+}
+
+std::vector<Issue> collectIssues(const Snapshot& snap, bool& truncated)
+{
+    constexpr size_t kMaxIssues = 200;
+    std::vector<Issue> out;
+    auto push = [&](Issue issue) {
+        if (out.size() >= kMaxIssues)
+        {
+            truncated = true;
+            return;
+        }
+        out.push_back(std::move(issue));
+    };
+
+    for (size_t i = 0; i < snap.nodes.size(); i++)
+    {
+        const SemNode& sn = snap.nodes[i];
+        if (isInteractiveRole(sn.role) && sn.name.empty())
+            push({"missing-label", "warning", "interactive element has no accessible name", i, {}});
+        if (!sn.childIdx.empty() && (sn.w <= 0 || sn.h <= 0))
+            push({"zero-size-container", "warning",
+                  "container with " + std::to_string(sn.childIdx.size()) +
+                      " children has zero size",
+                  i, {}});
+        bool clippedState = false;
+        for (const std::string& s : sn.states)
+            if (s == "clipped")
+                clippedState = true;
+        bool textSpill = !sn.text.empty() && (sn.contentW > sn.w + 1 || sn.contentH > sn.h + 1);
+        if ((clippedState && !sn.aggText.empty()) || textSpill)
+            push({"clipped-text", "warning", "text exceeds its box and may be clipped", i, {}});
+    }
+
+    std::unordered_map<std::string, std::vector<size_t>> byId;
+    for (size_t i = 0; i < snap.nodes.size(); i++)
+        if (!snap.nodes[i].nodeId.empty())
+            byId[snap.nodes[i].nodeId].push_back(i);
+    for (auto& [id, idxs] : byId)
+    {
+        if (idxs.size() < 2)
+            continue;
+        Issue issue;
+        issue.code = "duplicate-id";
+        issue.severity = "error";
+        issue.message = "duplicate id \"" + id + "\" (" + std::to_string(idxs.size()) + " elements)";
+        issue.nodeIdx = idxs[0];
+        issue.related.assign(idxs.begin() + 1, idxs.end());
+        push(std::move(issue));
+    }
+
+    auto containsRect = [](const SemNode& a, const SemNode& b) {
+        return a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+    };
+    for (size_t pi = 0; pi < snap.nodes.size(); pi++)
+    {
+        const SemNode& parent = snap.nodes[pi];
+        const auto& kids = parent.childIdx;
+        if (kids.size() < 2 || kids.size() > 64)
+            continue;
+        for (size_t a = 0; a < kids.size(); a++)
+        {
+            for (size_t b = a + 1; b < kids.size(); b++)
+            {
+                const SemNode& A = snap.nodes[kids[a]];
+                const SemNode& B = snap.nodes[kids[b]];
+                if (A.w <= 0 || A.h <= 0 || B.w <= 0 || B.h <= 0)
+                    continue;
+                long long ix0 = std::max(A.x, B.x), iy0 = std::max(A.y, B.y);
+                long long ix1 = std::min(A.x + A.w, B.x + B.w);
+                long long iy1 = std::min(A.y + A.h, B.y + B.h);
+                if (ix1 <= ix0 || iy1 <= iy0)
+                    continue;
+                if (containsRect(A, B) || containsRect(B, A))
+                    continue;
+                push({"overlapping-nodes", "warning", "sibling elements partially overlap", kids[a],
+                      {kids[b]}});
+            }
+        }
+    }
+    return out;
+}
+
+std::string issueJson(const Snapshot& snap, const Issue& issue)
+{
+    const SemNode& sn = snap.nodes[issue.nodeIdx];
+    std::string out = "{\"code\":\"" + jsonscan::escape(issue.code) + "\",\"severity\":\"" +
+                      jsonscan::escape(issue.severity) + "\",\"message\":\"" +
+                      jsonscan::escape(issue.message) + "\",\"window\":" +
+                      std::to_string(sn.wid) + ",\"handle\":" + handleJson(sn) +
+                      ",\"rect\":{\"x\":" + std::to_string(sn.x) + ",\"y\":" + std::to_string(sn.y) +
+                      ",\"w\":" + std::to_string(sn.w) + ",\"h\":" + std::to_string(sn.h) + "}";
+    if (!issue.related.empty())
+    {
+        out += ",\"related\":[";
+        for (size_t i = 0; i < issue.related.size(); i++)
+        {
+            if (i)
+                out += ",";
+            out += handleJson(snap.nodes[issue.related[i]]);
+        }
+        out += "]";
+    }
+    out += "}";
+    return out;
+}
+
 Result executeSingle(const std::string& op, const std::string& paramsRaw)
 {
     Params p;
@@ -1059,7 +1190,56 @@ Result executeSingle(const std::string& op, const std::string& paramsRaw)
         return okResult(nodeJson(ctx, it->second, depth, p.prune));
     }
 
-    // Bridge only dispatches the three ops above.
+    if (op == "diagnose" || op == "audit")
+    {
+        bool truncated = false;
+        std::vector<Issue> issues = collectIssues(snap, truncated);
+        std::string out = "{\"issues\":[";
+        for (size_t i = 0; i < issues.size(); i++)
+        {
+            if (i)
+                out += ",";
+            out += issueJson(snap, issues[i]);
+        }
+        out += "],\"count\":" + std::to_string(issues.size()) +
+               ",\"truncated\":" + std::string(truncated ? "true" : "false");
+        if (op == "audit")
+        {
+            std::unordered_map<std::string, int> byCode;
+            size_t interactive = 0, labeled = 0;
+            for (const Issue& issue : issues)
+                byCode[issue.code]++;
+            for (const SemNode& sn : snap.nodes)
+            {
+                if (isInteractiveRole(sn.role))
+                {
+                    interactive++;
+                    if (!sn.name.empty())
+                        labeled++;
+                }
+            }
+            std::vector<std::pair<std::string, int>> summary(byCode.begin(), byCode.end());
+            std::sort(summary.begin(), summary.end());
+            out += ",\"summary\":{";
+            for (size_t i = 0; i < summary.size(); i++)
+            {
+                if (i)
+                    out += ",";
+                out += "\"" + jsonscan::escape(summary[i].first) +
+                       "\":" + std::to_string(summary[i].second);
+            }
+            out += "},\"coverage\":{\"nodes\":" + std::to_string(snap.nodes.size()) +
+                   ",\"interactive\":" + std::to_string(interactive) +
+                   ",\"labeledInteractive\":" + std::to_string(labeled) +
+                   ",\"windows\":" + std::to_string(snap.windows.size()) + "}";
+            bool ready = !snap.windows.empty() && syncIdle();
+            out += ",\"ready\":" + std::string(ready ? "true" : "false");
+        }
+        out += "}";
+        return okResult(std::move(out));
+    }
+
+    // Bridge only dispatches the ops above.
     Result r;
     r.code = "UnknownOp";
     r.message = "unknown op \"" + op + "\"";

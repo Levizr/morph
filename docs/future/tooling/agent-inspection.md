@@ -225,7 +225,7 @@ the user's consent, instead of through fragile screen scraping.
 | P2 | Semantic tree, generational handles, `find` queries, state exposure — **landed** (`runtime/cpp/agent/agent_semantic.cpp`; `get_tree`/`find`/`describe`, `{index, generation}` handles, `StaleElement`) |
 | P3 | Synthetic input (click/hover/type/scroll/drag), `batch`, `wait_idle`, dialog stub — **landed** (`MorphWindow::inject*` = the GLFW callbacks' real dispatch path; dialogs blocked during synthetic dispatch) |
 | P4 | Cropped screenshot (Morph OpenGL + sokol GLCORE; native sokol pending a readback API), `highlight_bounds`; headless CI via Xvfb — **landed** |
-| P5 | `diagnose` + `audit` checks, readiness/`status` signal |
+| P5 | `diagnose` + `audit` checks, readiness/`status` signal — **landed** |
 | P6 | `morph agent` CLI + `morph inspect` preview; `AGENTS.md` / `llms.txt` dev docs; parser-error sweep |
 | P7 | App-declared actions + safety hints/policies; MCP 2026 adapter |
 | P8 | Accessibility engines: `accesskit` binding, then Morph's own `morph` engine |
@@ -352,6 +352,15 @@ Vulkan) answer `UnsupportedBackend` — the vendored sokol_gfx has no
 image-readback API, so that path waits on one. The gate
 (`check-agent-bridge.sh`) now runs headless: without `DISPLAY` it
 starts Xvfb when available (the bridge is exercised end-to-end under
-Mesa llvmpipe). Diagnostics and the CLI/MCP adapters (P5+) do not exist
-yet. Nothing agent-side ships in release builds until the security
-criteria above are met.
+Mesa llvmpipe).
+
+**P5 has landed:** `diagnose` reports tree issues with handles and
+rects — `missing-label` (interactive element, no accessible name),
+`zero-size-container`, `clipped-text`, `duplicate-id` (error severity),
+and `overlapping-nodes` (partial sibling overlaps; containment and
+zero-size pairs excluded) — capped with a `truncated` flag. `audit`
+adds per-code summary counts, coverage (nodes / interactive / labeled /
+windows), and a `ready` readiness signal. `status` now also reports
+`idle`, per-queue `pending` flags, window ids, and `uptime_ms`. The
+CLI/MCP adapters (P6+) do not exist yet. Nothing agent-side ships in
+release builds until the security criteria above are met.

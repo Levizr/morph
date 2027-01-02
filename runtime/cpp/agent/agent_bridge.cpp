@@ -26,7 +26,9 @@
 #include "core/wake.h"
 #include "agent/agent_json.h"
 #include "agent/agent_semantic.h"
+#include "core/window_manager.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -229,7 +231,7 @@ std::string successResponse(const RequestFields& f, const std::string& resultJso
 // Ops on the roadmap that the skeleton deliberately does not serve yet.
 bool isKnownFutureOp(const std::string& op)
 {
-    static const char* ops[] = {"screenshot", "diagnose", "audit"};
+    static const char* ops[] = {"screenshot"};
     for (const char* known : ops)
         if (op == known)
             return true;
@@ -257,6 +259,7 @@ int g_listenFd = -1;
 int g_port = -1;
 std::string g_token; // set once at start; never cleared (detached handlers)
 std::thread g_listener;
+std::chrono::steady_clock::time_point g_startedAt{};
 
 std::mutex g_queueMutex;
 std::deque<std::shared_ptr<Request>> g_queue;
@@ -269,7 +272,8 @@ std::string executeOp(const RequestFields& f)
     if (f.op == "get_tree" || f.op == "find" || f.op == "describe" || f.op == "click" ||
         f.op == "hover" || f.op == "type" || f.op == "scroll" || f.op == "drag" ||
         f.op == "wait_idle" || f.op == "batch" || f.op == "screenshot_element" ||
-        f.op == "screenshot_region" || f.op == "highlight_bounds")
+        f.op == "screenshot_region" || f.op == "highlight_bounds" || f.op == "diagnose" ||
+        f.op == "audit")
     {
         semantic::Result r = semantic::execute(f.op, f.hasParams ? f.paramsRaw : std::string());
         if (r.ok)
@@ -283,10 +287,36 @@ std::string executeOp(const RequestFields& f)
     }
     if (f.op == "status")
     {
-        return successResponse(f, "{\"protocol\":" + std::to_string(kProtocolVersion) +
-                                      ",\"port\":" + std::to_string(g_port) +
-                                      ",\"pid\":" + std::to_string(currentPid()) +
-                                      ",\"listening\":true}");
+        // Readiness snapshot: listener identity plus whether the UI has
+        // drained synchronously-runnable work (also reported per-queue).
+        std::vector<int> wids;
+        for (auto& [wid, w] : WindowManager::get().allWindows())
+        {
+            (void)w;
+            wids.push_back(wid);
+        }
+        std::sort(wids.begin(), wids.end());
+        std::string wins = "[";
+        for (size_t i = 0; i < wids.size(); i++)
+        {
+            if (i)
+                wins += ",";
+            wins += std::to_string(wids[i]);
+        }
+        wins += "]";
+        long long uptimeMs =
+            (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - g_startedAt)
+                .count();
+        return successResponse(
+            f, "{\"protocol\":" + std::to_string(kProtocolVersion) +
+                   ",\"port\":" + std::to_string(g_port) +
+                   ",\"pid\":" + std::to_string(currentPid()) +
+                   ",\"listening\":true,\"idle\":" +
+                   std::string(semantic::syncIdle() ? "true" : "false") +
+                   ",\"pending\":" + semantic::pendingSummaryJson() +
+                   ",\"windows\":" + wins +
+                   ",\"uptime_ms\":" + std::to_string(uptimeMs) + "}");
     }
     if (isKnownFutureOp(f.op))
     {
@@ -523,6 +553,7 @@ bool ensure_started()
     g_port = port;
     g_token = token;
     g_running.store(true);
+    g_startedAt = std::chrono::steady_clock::now();
     g_listener = std::thread(listenerLoop);
     fprintf(stderr, "[morph-agent] listening 127.0.0.1:%d\n", g_port);
     fflush(stderr);

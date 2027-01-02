@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Agent bridge gate (Agent Inspection P1-P4): a debug-profile build of
+# Agent bridge gate (Agent Inspection P1-P5): a debug-profile build of
 # hello-size must serve the NDJSON loopback protocol (token auth,
 # ping/status, structured errors, PNG screenshots) and announce itself
 # via .morph/agent.json + a 0600 .morph/agent.token; component-test must
 # answer semantic queries (get_tree/find/describe with generational
-# handles + StaleElement); event-test must accept synthetic input
+# handles + StaleElement) and diagnostics (diagnose/audit/status
+# readiness); event-test must accept synthetic input
 # (type/click/hover/scroll/drag/batch/wait_idle through real dispatch);
 # the release binary must contain no agent strings (trace-free rule).
 # Without DISPLAY, Xvfb provides the virtual display for headless CI.
@@ -214,6 +215,24 @@ assert r["error"]["code"] == "StaleElement", r
 
 r = rpc({"token": token, "op": "describe", "params": {}})
 assert r["error"]["code"] == "BadRequest", r
+
+r = rpc({"token": token, "op": "status"})
+assert r["ok"] and r["result"]["listening"] is True, r
+assert isinstance(r["result"]["idle"], bool) and isinstance(r["result"]["pending"], dict), r
+assert r["result"]["windows"] == [0] and r["result"]["uptime_ms"] >= 0, r
+
+r = rpc({"token": token, "op": "diagnose"})
+assert r["ok"] and r["result"]["count"] == len(r["result"]["issues"]), r
+for issue in r["result"]["issues"]:
+    assert issue["code"] and issue["severity"] in ("warning", "error") and issue["message"], issue
+    assert "handle" in issue, issue
+
+r = rpc({"token": token, "op": "audit"})
+assert r["ok"], r
+cov = r["result"]["coverage"]
+assert cov["interactive"] >= 4 and cov["labeledInteractive"] >= 4, cov
+assert sum(r["result"]["summary"].values()) == r["result"]["count"], r
+assert isinstance(r["result"]["ready"], bool), r
 
 s.close()
 print("agent semantic checks OK")

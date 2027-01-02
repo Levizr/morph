@@ -21,9 +21,17 @@ struct Result
     std::string message;
 };
 
-// op is one of get_tree/find/describe; paramsRaw is the raw JSON value of
-// the request's "params" field (empty when absent).
+// op is one of get_tree/find/describe/click/hover/type/scroll/drag/
+// wait_idle/batch/screenshot_element/screenshot_region/highlight_bounds/
+// diagnose/audit; paramsRaw is the raw JSON value of the request's
+// "params" field (empty when absent).
 Result execute(const std::string& op, const std::string& paramsRaw);
+
+// Readiness for the bridge's status op: whether synchronously-runnable
+// UI work (effects/microtasks/due tasks/animation frames) has drained,
+// and the per-queue pending flags as a JSON object.
+bool syncIdle();
+std::string pendingSummaryJson();
 
 } // namespace semantic
 } // namespace agent
