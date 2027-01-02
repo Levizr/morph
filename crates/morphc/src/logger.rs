@@ -294,7 +294,10 @@ pub(crate) fn log_parse_error(
 // ── Suggestion helper ──
 
 pub(crate) fn suggest_command(input: &str) -> Option<String> {
-    let commands = ["new", "install", "update", "dev", "build", "run", "check", "doctor", "cache"];
+    let commands = [
+        "new", "install", "update", "dev", "build", "run", "check", "doctor", "cache", "agent",
+        "inspect",
+    ];
     let mut best: Option<(String, f64)> = None;
     for cmd in &commands {
         let dist = strsim::levenshtein(input, cmd) as f64;

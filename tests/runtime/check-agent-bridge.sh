@@ -161,6 +161,46 @@ s.close()
 print("agent bridge protocol checks OK")
 PYEOF
 
+# --- morph agent CLI (P6): drives the still-running hello-size app above --
+echo "== morph agent CLI =="
+(cd "$FIXTURE" && "$MORPH" agent start | grep -q "already running")
+(cd "$FIXTURE" && "$MORPH" agent status | grep -q "idle:")
+(cd "$FIXTURE" && "$MORPH" agent tree | grep -q "hello world")
+(cd "$FIXTURE" && "$MORPH" agent find --role text | grep -q "hello world")
+(cd "$FIXTURE" && "$MORPH" agent screenshot-region --x 0 --y 0 --w 120 --h 80 -o .morph/cli-shot.png >/dev/null \
+  && python3 -c "import struct; d=open('.morph/cli-shot.png','rb').read(); assert d[:8]==b'\x89PNG\r\n\x1a\n'; w,h=struct.unpack('>II',d[16:24]); assert (w,h)==(120,80), (w,h)")
+(cd "$FIXTURE" && "$MORPH" agent diagnose | grep -q "issue(s)")
+(cd "$FIXTURE" && "$MORPH" agent wait-for --role text | grep -q "matched")
+rc=0; (cd "$FIXTURE" && "$MORPH" agent wait-for --role button --timeout-ms 300 >/dev/null 2>&1) || rc=$?
+[ "$rc" -eq 13 ] || { echo "wait-for timeout exit=$rc, want 13"; exit 1; }
+(cd "$FIXTURE" && "$MORPH" agent key Enter | grep -q "key Enter")
+(cd "$FIXTURE" && "$MORPH" agent resize --w 810 --h 610 | grep -q "810x610")
+(cd "$FIXTURE" && "$MORPH" agent resize --w 800 --h 600 >/dev/null)
+(cd "$FIXTURE" && "$MORPH" agent -s gate2 start | grep -q "listening")
+(cd "$FIXTURE" && "$MORPH" agent -s gate2 status | grep -q "pid=")
+(cd "$FIXTURE" && "$MORPH" agent -s gate2 stop | grep -q "stopped")
+python3 - "$FIXTURE" "$MORPH" <<'PYEOF'
+import json, subprocess, sys
+fixture, morph = sys.argv[1], sys.argv[2]
+p = subprocess.Popen([morph, "agent", "mcp"], cwd=fixture,
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def call(obj):
+    p.stdin.write(json.dumps(obj) + "\n"); p.stdin.flush()
+    return json.loads(p.stdout.readline())
+meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "gate", "version": "0"},
+        "io.modelcontextprotocol/clientCapabilities": {}}
+r = call({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}})
+assert r["result"]["supportedVersions"] == ["2026-07-28"], r
+r = call({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+          "params": {"name": "morph_find", "arguments": {"role": "text"}, "_meta": meta}})
+assert r["result"]["isError"] is False and r["result"]["structuredContent"]["count"] >= 1, r
+p.stdin.close(); p.wait(timeout=10)
+print("agent MCP checks OK")
+PYEOF
+(cd "$FIXTURE" && "$MORPH" agent stop | grep -q "stopped")
+echo "agent CLI checks OK"
+
 # --- semantic ops (P2) on component-test: buttons, handles, staleness -----
 CFIXTURE="$ROOT/tests/runtime/app/component-test"
 (cd "$CFIXTURE" && rm -f .morph/bin/debug/* .morph/agent.json .morph/agent.token \

@@ -54,8 +54,14 @@ fn svg_feature_attribution(files: &[(String, String)]) -> Vec<String> {
 }
 
 /// True for files Morph will lint (strict TS/TSX + .mx). JS-family files are
-/// intentionally excluded so they don't silently pass.
+/// intentionally excluded so they don't silently pass. Ambient declaration
+/// files (`*.d.ts`, e.g. JSX namespace shims) are type-only — builds exclude
+/// them from translation, so linting them against the translatable surface
+/// would only produce bogus errors.
 fn is_source_file(path: &Path) -> bool {
+    if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".d.ts")) {
+        return false;
+    }
     path.extension().and_then(|e| e.to_str()).is_some_and(morph_config::is_supported_source_ext)
 }
 
@@ -698,6 +704,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         root
+    }
+
+    #[test]
+    fn ambient_declaration_files_are_not_linted() {
+        // env.d.ts-style JSX shims are type-only; builds exclude them
+        // from translation, so check must not lint them either.
+        assert!(!is_source_file(Path::new("src/env.d.ts")));
+        assert!(!is_checkable_file(Path::new("src/env.d.ts")));
+        assert!(is_source_file(Path::new("src/App.tsx")));
+        assert!(is_source_file(Path::new("src/util.ts")));
+        assert!(is_source_file(Path::new("src/App.mx")));
     }
 
     #[test]

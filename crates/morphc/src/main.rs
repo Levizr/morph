@@ -152,6 +152,33 @@ enum Commands {
     },
     /// Manage fetched CSS cache
     Cache,
+    /// Drive a running debug app through the agent inspection bridge
+    /// (semantic tree, synthetic input, screenshots, diagnostics)
+    Agent {
+        /// Print machine-readable JSON instead of formatted output
+        #[arg(long, global = true)]
+        json: bool,
+        /// Session name for parallel agents: discovery files become
+        /// .morph/agent-<session>.json/.token (also via env
+        /// MORPH_AGENT_SESSION when launching)
+        #[arg(long, short = 's', global = true)]
+        session: Option<String>,
+        #[command(subcommand)]
+        cmd: commands::agent::AgentCmd,
+    },
+    /// Preview the running app's semantic tree (starts it if needed)
+    Inspect {
+        #[arg(long)]
+        entry: Option<String>,
+        /// Also save a full-window PNG screenshot to this path
+        #[arg(long)]
+        screenshot: Option<PathBuf>,
+        #[arg(long = "max-depth")]
+        max_depth: Option<i64>,
+        /// Agent session name (see `morph agent --session`)
+        #[arg(long, short = 's')]
+        session: Option<String>,
+    },
 }
 
 fn main() {
@@ -282,6 +309,13 @@ fn main() {
         }
         Some(Commands::Doctor { verbose, yes }) => commands::doctor::run(verbose, yes),
         Some(Commands::Cache) => commands::cache::run(),
+        Some(Commands::Agent { json, session, cmd }) => commands::agent::run(json, session, cmd),
+        Some(Commands::Inspect {
+            entry,
+            screenshot,
+            max_depth,
+            session,
+        }) => commands::agent::inspect(entry, screenshot, max_depth, session.as_deref()),
         None => {
             print_welcome();
             Ok(())

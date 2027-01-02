@@ -145,6 +145,56 @@ If `binary` is given, Morph runs it directly. Otherwise it builds the project fi
 | `--upx-version` | Pin a UPX release (overrides `build.upx_version`) |
 | `--types` | Type resolution mode for translated logic: `infer` (default) or `strict` |
 
+### `morph agent` — Drive a Running App (Inspection Bridge)
+
+Debug-profile apps (`morph build`, never `--release`) and `morph dev` serve a token-gated NDJSON protocol on loopback TCP. The app announces itself via `.morph/agent.json` + `.morph/agent.token` in the project dir; the CLI is a thin client over it. Elements are addressed by generational handles (`INDEX:GENERATION`, printed by `tree`/`find`); stale handles fail with `StaleElement` — re-run `find`.
+
+```bash
+morph agent start            # debug-build if stale, launch detached, wait ready
+morph agent status           # readiness: idle, pending queues, windows, uptime
+morph agent tree [--max-depth N] [--role R] [--window W]
+morph agent find [--role R] [--name S] [--text S] [--state S] [--window W]
+morph agent describe 12:2
+morph agent click 12:2 [--button left|right|middle] [--dblclick]
+morph agent hover 12:2
+morph agent type 7:1 "hello@example.com" [--clear]
+morph agent scroll 12:2 [--dx N] [--dy N]
+morph agent drag 3:1 9:2 --steps 12
+morph agent screenshot 12:2 -o save.png [--highlight] [--padding N]
+morph agent screenshot-region --x 0 --y 0 --w 120 --h 80 -o region.png
+morph agent highlight 12:2 [-o bounds.png]
+morph agent diagnose [--window W]
+morph agent audit [--window W]
+morph agent wait-idle [--timeout-ms 5000]
+morph agent wait-for [--role R] [--name S] [--state S] [--gone] [--timeout-ms N]
+morph agent key Enter [--window W]        # also Escape, Tab, Ctrl+S, F5, ...
+morph agent drag 3:1 --dx 120 --dy 0 --steps 12   # offset drag (sliders/splitters)
+morph agent resize --w 1280 --h 720 [--window W]
+morph agent batch ops.json   # [{"op":"click","params":{...}}, ...]; "-" reads stdin
+morph agent mcp [--http 127.0.0.1:8765]   # MCP server (stdio, or loopback HTTP)
+morph agent stop
+```
+
+- Pointer ops accept `--mods shift,ctrl,alt,meta`; `type` accepts `--submit` (Enter after typing) and `--clear`. `click`/`type`/`scroll`/`drag`/`hover`/`describe` accept `--window W` to pin a window.
+- **Exit codes** (never regex-match stderr): `2` BadRequest, `11` StaleElement, `12` NotFound, `13` Timeout (incl. `wait-for` expiry), `14` Unauthorized, `15` NotImplemented/UnknownOp, `16` UnsupportedBackend, `17` NotEditable, `18` NotVisible, `21` diagnose/audit found error-severity issues, `1` anything else.
+- Input replies carry a one-line delta (`focus #6:1, 1 window(s), 0 issue(s)`) so follow-up `status`/`describe` calls are usually unnecessary.
+- **Sessions:** `--session NAME` (`-s`) isolates parallel agents — discovery becomes `.morph/agent-NAME.json/.token` and `start` launches with that session. `tree` also takes `--interactive-only` and `--compact` for big apps.
+
+- Global `--json` prints the raw bridge result instead of formatted output (`morph agent --json tree`).
+- `start` reuses an already-answering app; the app's stdout/stderr goes to `.morph/agent-app.log`.
+- Input goes through the real dispatch path (focus, capture, `:hover` match a human); after each input op the bridge settles effects/microtasks/tasks and reports `status: idle|pending`.
+- Screenshots are PNGs captured pre-swap on the presenting thread (Morph OpenGL and sokol GLCORE; native sokol backends answer `UnsupportedBackend`).
+- Security: loopback-only, ephemeral port, per-launch token read from disk by the CLI (never printed). Release binaries contain no bridge code at all. See [Agent Inspection](../future/tooling/agent-inspection.md).
+- **MCP:** `morph agent mcp` serves the same ops as MCP tools over stdio (or loopback HTTP with `--http`). It follows the stateless MCP 2026-07-28 spec — no handshake/session, mandatory `server/discover`, per-request `_meta`, `resultType` on results — while answering legacy `initialize` for older clients. HTTP mode binds loopback only, rejects non-localhost `Origin` headers (403), and requires the discovery token as a Bearer credential.
+
+### `morph inspect` — Preview the Semantic Tree
+
+```bash
+morph inspect [--entry src/App.mx] [--max-depth 4] [--screenshot preview.png]
+```
+
+Starts the app through the agent bridge if it isn't running (debug build if stale), prints its semantic tree, and optionally saves a full-window PNG. A human-friendly snapshot of what `morph agent tree` sees.
+
 ### `morph check` — Lint Source Files
 
 ```bash

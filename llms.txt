@@ -1,0 +1,26 @@
+# Morph
+
+> Morph is a compiler that translates `.mx`/`.tsx`/`.ts` UI source (HTML-like JSX + CSS + TypeScript logic) into a single native C++ binary with its own OpenGL/sokol renderer — no webview, no Node runtime, no browser engine. Apps are built with the `morph` CLI (`morph new`, `morph dev`, `morph build`, `morph run`); debug builds and `morph dev` also serve a token-gated agent inspection bridge that AI agents and CI scripts drive semantically (`morph agent …`).
+
+## Getting started
+
+- [Quick Start](docs/getting-started/quick-start.md): create, build, and run your first app.
+- [Configuration](docs/getting-started/configuration.md): every `morph.config.json` field (window, renderer, graphics fallback chain, accessibility engine, build, lint).
+- [Project Structure](docs/getting-started/project-structure.md): source layout, routes, layouts, and the `.morph/` build tree.
+- [CLI Commands](docs/cli/commands.md): every `morph` command and flag, including `morph agent` and `morph inspect`.
+
+## Building apps
+
+- Build profiles: `morph build` (debug profile, `.morph/bin/debug/`, includes the dev-only agent bridge) vs `morph build --release` (shippable binary, `.morph/bin/release/`, no agent code); add `--static` for a self-contained binary.
+- `morph dev` hot-reloads with the dev runtime and DevTools; `morph check` lints without building.
+
+## Agent inspection (for AI agents driving Morph apps)
+
+- [Agent Inspection](docs/future/tooling/agent-inspection.md): design record — dev-only token-gated NDJSON protocol over loopback TCP (`.morph/agent.json` + `.morph/agent.token`), semantic tree with generational handles, synthetic input by handle through real dispatch, cropped PNG screenshots, `diagnose`/`audit` checks, and the security model (release binaries never carry the bridge).
+- Drive a running app with the CLI: `morph agent start|status|tree|find|click|type|drag|screenshot|diagnose|batch|stop`; preview with `morph inspect`.
+
+## Internals and contributing
+
+- [AGENTS.md](AGENTS.md): build/test commands, docs layout, feature-gating discipline, and bridge hard rules for contributors.
+- [Dev architecture](docs/dev/architecture/overview.md) and the per-crate deep dives under `docs/dev/crates/`.
+- [Future plans index](docs/future/index.md): design records for upcoming work (test runner, time-travel debugger, accessibility engines, lean binaries).

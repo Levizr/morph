@@ -226,7 +226,7 @@ the user's consent, instead of through fragile screen scraping.
 | P3 | Synthetic input (click/hover/type/scroll/drag), `batch`, `wait_idle`, dialog stub — **landed** (`MorphWindow::inject*` = the GLFW callbacks' real dispatch path; dialogs blocked during synthetic dispatch) |
 | P4 | Cropped screenshot (Morph OpenGL + sokol GLCORE; native sokol pending a readback API), `highlight_bounds`; headless CI via Xvfb — **landed** |
 | P5 | `diagnose` + `audit` checks, readiness/`status` signal — **landed** |
-| P6 | `morph agent` CLI + `morph inspect` preview; `AGENTS.md` / `llms.txt` dev docs; parser-error sweep |
+| P6 | `morph agent` CLI + `morph inspect` preview; `AGENTS.md` / `llms.txt` dev docs; parser-error sweep — **landed** |
 | P7 | App-declared actions + safety hints/policies; MCP 2026 adapter |
 | P8 | Accessibility engines: `accesskit` binding, then Morph's own `morph` engine |
 
@@ -361,6 +361,25 @@ and `overlapping-nodes` (partial sibling overlaps; containment and
 zero-size pairs excluded) — capped with a `truncated` flag. `audit`
 adds per-code summary counts, coverage (nodes / interactive / labeled /
 windows), and a `ready` readiness signal. `status` now also reports
-`idle`, per-queue `pending` flags, window ids, and `uptime_ms`. The
-CLI/MCP adapters (P6+) do not exist yet. Nothing agent-side ships in
+`idle`, per-queue `pending` flags, window ids, and `uptime_ms`.
+
+**P6 has landed:** the `morph agent` CLI (`start`/`stop`/`status`/
+`tree`/`find`/`describe`/`click`/`hover`/`type`/`scroll`/`drag`/`key`/
+`resize`/`wait-for`/`screenshot`/`screenshot-region`/`highlight`/
+`diagnose`/`audit`/`wait-idle`/`batch` incl. stdin `-`, global `--json`,
+distinct exit codes per error class, `--session` isolation via suffixed
+discovery files + `MORPH_AGENT_SESSION` for parallel agents),
+`morph inspect` preview, and this repo's `AGENTS.md`/`llms.txt`. Bridge
+additions riding along: `key` (named keys + Ctrl/Shift/Alt/Meta specs,
+printable chars also fire char events), `resize`, `wait_for` predicates
+with `--gone`, modifier masks on pointer ops, `--submit` on type,
+offset drags, full-window region defaults, post-action deltas
+(focus/windows/issues in every input reply), and a stateless MCP
+adapter (`morph agent mcp`, stdio or loopback HTTP) aligned to MCP
+2026-07-28: no handshake, mandatory `server/discover`, per-request
+`_meta`, `resultType` on results, `ttlMs`/`cacheScope` on list results,
+legacy `initialize` answered for older clients; HTTP mode binds
+loopback only, rejects non-localhost `Origin` with 403, and requires
+the discovery token as a Bearer credential. App-declared actions with
+safety policies (P7) remain future work. Nothing agent-side ships in
 release builds until the security criteria above are met.

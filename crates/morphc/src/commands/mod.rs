@@ -1,3 +1,4 @@
+pub(crate) mod agent;
 pub(crate) mod build;
 pub(crate) mod cache;
 pub(crate) mod check;
